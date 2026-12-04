@@ -54,6 +54,12 @@ ESM 中文路径用 fileURLToPath。
   - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
 - 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
   （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行。
+- **已识别的①两处短板（第二轮调研照出，未修，下一轮优先）**：
+  1. 副本不带 gitignored 文件（.env/依赖），成员在副本跑环境相关 verify 会失败
+     → 补 include 清单机制（参考 Claude Code .worktreeinclude）；
+  2. cleanupTeamWorktrees 对"分支已合并但副本有未提交改动"的情况会 force 删除
+     → 删前查副本脏状态，脏则保留（参考官方清理规则）。
+  详见 docs/research-2026-12-04.md 第四节。
 
 ## 关键文件地图
 

@@ -97,7 +97,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         let spawnText = text
         if (team.isolation === 'worktree') {
           spawnCwd = await ensureWorktree(workspaceOf(captain), root, teamId, memberName)
-          spawnText = `${text}\n\n[Worktree isolation] You are working in an independent git copy at ${spawnCwd} (branch ${worktreeBranch(teamId, memberName)}). Report workspace-relative paths as usual against that copy root. Your branch lands in the main workspace only through agent_teams_land, after verification re-runs there.`
+          spawnText = `${text}\n\n[Worktree isolation] You are working in an independent git copy at ${spawnCwd} (branch ${worktreeBranch(teamId, memberName)}). Report workspace-relative paths as usual against that copy root. Your branch lands in the main workspace only through agent_teams_land, after verification re-runs there. Before you report a task complete, commit your work on that branch (git add -A && git commit -m "..."): landing refuses a copy with uncommitted changes, and uncommitted work is never landed.`
         }
         await spawnMember(ctx, memberRuntime(config), memberSelections, selection, captain, team, member, config.stateDir, signal, spawnText, member.toolFilter, memberRelaxableDeny(config, member), spawnCwd)
         orphan = { ...member }

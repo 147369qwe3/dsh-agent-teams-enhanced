@@ -56,6 +56,12 @@ export async function ensureWorktree(workspace: string, stateRoot: string, teamI
   return path
 }
 
+/** Porcelain status of one copy: empty means nothing would be lost if the copy is removed. */
+export async function uncommittedWork(worktree: string): Promise<string[]> {
+  const out = await git(worktree, ['status', '--porcelain'])
+  return out.split('\n').map(line => line.trim()).filter(line => line !== '')
+}
+
 export interface LandResult {
   ok: boolean
   commit?: string
@@ -63,11 +69,22 @@ export interface LandResult {
   reason?: string
 }
 
-/** Merge the member branch into the main workspace. Conflicts abort the merge and keep the branch. */
-export async function landMemberBranch(workspace: string, teamId: string, memberName: string): Promise<LandResult> {
+/**
+ * Merge the member branch into the main workspace. Conflicts abort the merge and keep the branch.
+ * A copy with uncommitted changes is refused: merging the branch would land only its commits and
+ * silently drop everything the member has not committed yet.
+ */
+export async function landMemberBranch(workspace: string, stateRoot: string, teamId: string, memberName: string): Promise<LandResult> {
   const branch = worktreeBranch(teamId, memberName)
   if (await git(workspace, ['branch', '--list', branch]) === '') {
     return { ok: false, reason: `no branch ${branch}: this member has no worktree work to land` }
+  }
+  const pending = await uncommittedWork(worktreePath(stateRoot, teamId, memberName)).catch(() => [])
+  if (pending.length > 0) {
+    return {
+      ok: false,
+      reason: `the member copy still has uncommitted changes (${pending.join(', ')}); commit them on branch ${branch} before landing`,
+    }
   }
   await assertGitReady(workspace)
   try {
@@ -87,11 +104,11 @@ export async function rollbackLand(workspace: string): Promise<void> {
 
 export interface WorktreeCleanup {
   removed: string[]
-  /** Unmerged branches are never deleted; the human decides their fate. */
+  /** Unmerged or still-dirty branches are never deleted; the human decides their fate. */
   kept: string[]
 }
 
-/** Archive-time cleanup: remove merged copies, keep unmerged branches. */
+/** Archive-time cleanup: remove merged and clean copies, keep branches with unlanded or uncommitted work. */
 export async function cleanupTeamWorktrees(workspace: string, stateRoot: string, teamId: string): Promise<WorktreeCleanup> {
   const root = join(stateRoot, 'worktrees', teamId)
   let names: string[]
@@ -107,13 +124,34 @@ export async function cleanupTeamWorktrees(workspace: string, stateRoot: string,
   const kept: string[] = []
   for (const name of names) {
     const branch = worktreeBranch(teamId, name)
-    if (merged.includes(branch)) {
-      await git(workspace, ['worktree', 'remove', '--force', worktreePath(stateRoot, teamId, name)]).catch(() => undefined)
-      await git(workspace, ['branch', '-d', branch]).catch(() => undefined)
-      removed.push(name)
-    } else {
+    if (!merged.includes(branch)) {
       kept.push(branch)
+      continue
     }
+    // A clean merged copy is safe to delete. Anything else may hold work that
+    // never reached a commit, so removal would lose it for good.
+    const copy = worktreePath(stateRoot, teamId, name)
+    let exists = true
+    try {
+      await access(copy)
+    } catch {
+      exists = false
+    }
+    let dirty = exists
+    if (exists) {
+      try {
+        dirty = (await uncommittedWork(copy)).length > 0
+      } catch {
+        dirty = true
+      }
+    }
+    if (dirty) {
+      kept.push(branch)
+      continue
+    }
+    await git(workspace, ['worktree', 'remove', '--force', copy]).catch(() => undefined)
+    await git(workspace, ['branch', '-d', branch]).catch(() => undefined)
+    removed.push(name)
   }
   return { removed, kept }
 }

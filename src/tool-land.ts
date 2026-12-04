@@ -49,7 +49,7 @@ export function registerLandTool(env: ToolEnv): void {
         if (fresh.isolation !== 'worktree') throw new Error('this team does not use worktree isolation; there is nothing to land')
         const member = fresh.members.find(item => item.name === memberName && item.status !== 'removed')
         if (member === undefined) throw new Error(`no active member "${memberName}" in this team`)
-        const merge = await landMemberBranch(workspace, fresh.id, member.name)
+        const merge = await landMemberBranch(workspace, stateRoot, fresh.id, member.name)
         if (!merge.ok || merge.commit === undefined) {
           const conflicts = merge.conflicts !== undefined && merge.conflicts.length > 0 ? ` Conflicting files: ${merge.conflicts.join(', ')}.` : ''
           throw new Error(`land failed for ${member.name}: ${merge.reason ?? 'unknown merge failure'}.${conflicts} Resolve on the branch or in the main workspace, then land again.`)

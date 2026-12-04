@@ -64,10 +64,32 @@ test('land merges the member branch into the main workspace', async (t) => {
   const stateRoot = join(workspace, '.agent-teams')
   const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
   await commitIn(path, 'file.txt', 'from worker\n')
-  const result = await landMemberBranch(workspace, 'demo', 'worker-a')
+  const result = await landMemberBranch(workspace, stateRoot, 'demo', 'worker-a')
   assert.equal(result.ok, true)
   assert.match(result.commit, /^[0-9a-f]{40}$/)
   assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'from worker\n')
+})
+
+test('land refuses uncommitted work instead of dropping it', async (t) => {
+  const workspace = await tempDir(t, 'wt-land-dirty-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
+  await writeFile(join(path, 'file.txt'), 'only in the copy\n')
+  const refused = await landMemberBranch(workspace, stateRoot, 'demo', 'worker-a')
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /uncommitted changes/u)
+  assert.match(refused.reason, /file\.txt/u)
+  // The copy is untouched, the main tree is untouched, the branch is still there.
+  assert.equal(await readFile(join(path, 'file.txt'), 'utf8'), 'only in the copy\n')
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'worker-a')]) !== '', true)
+  // Once the member commits, the same branch lands.
+  await git(path, ['add', '.'])
+  await git(path, ['commit', '-m', 'worker change'])
+  const landed = await landMemberBranch(workspace, stateRoot, 'demo', 'worker-a')
+  assert.equal(landed.ok, true)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'only in the copy\n')
 })
 
 test('a conflicting land aborts the merge and preserves the branch', async (t) => {
@@ -77,7 +99,7 @@ test('a conflicting land aborts the merge and preserves the branch', async (t) =
   const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
   await commitIn(path, 'file.txt', 'branch version\n')
   await commitIn(workspace, 'file.txt', 'main version\n')
-  const result = await landMemberBranch(workspace, 'demo', 'worker-a')
+  const result = await landMemberBranch(workspace, stateRoot, 'demo', 'worker-a')
   assert.equal(result.ok, false)
   assert.deepEqual(result.conflicts, ['file.txt'])
   assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'main version\n')
@@ -90,7 +112,7 @@ test('cleanup removes merged copies and keeps unmerged branches', async (t) => {
   const stateRoot = join(workspace, '.agent-teams')
   const mergedPath = await ensureWorktree(workspace, stateRoot, 'demo', 'merged-worker')
   await commitIn(mergedPath, 'merged.txt', 'merged\n')
-  await landMemberBranch(workspace, 'demo', 'merged-worker')
+  await landMemberBranch(workspace, stateRoot, 'demo', 'merged-worker')
   const unmergedPath = await ensureWorktree(workspace, stateRoot, 'demo', 'unmerged-worker')
   await commitIn(unmergedPath, 'unmerged.txt', 'pending\n')
   const cleanup = await cleanupTeamWorktrees(workspace, stateRoot, 'demo')
@@ -98,6 +120,23 @@ test('cleanup removes merged copies and keeps unmerged branches', async (t) => {
   assert.deepEqual(cleanup.kept, [worktreeBranch('demo', 'unmerged-worker')])
   assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'merged-worker')]), '')
   assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'unmerged-worker')]) !== '', true)
+})
+
+test('cleanup keeps a merged copy that still holds uncommitted work', async (t) => {
+  const workspace = await tempDir(t, 'wt-cleanup-dirty-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'landed\n')
+  assert.equal((await landMemberBranch(workspace, stateRoot, 'demo', 'worker-a')).ok, true)
+  // Everything committed was landed, but the copy now also holds a stray edit.
+  await writeFile(join(path, 'leftover.txt'), 'never committed\n')
+  const cleanup = await cleanupTeamWorktrees(workspace, stateRoot, 'demo')
+  assert.deepEqual(cleanup.removed, [])
+  assert.deepEqual(cleanup.kept, [worktreeBranch('demo', 'worker-a')])
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'worker-a')]) !== '', true)
+  await access(path)
+  assert.equal(await readFile(join(path, 'leftover.txt'), 'utf8'), 'never committed\n')
 })
 
 async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD } = {}) {
