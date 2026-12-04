@@ -48,8 +48,11 @@ ESM 中文路径用 fileURLToPath。
   静默跳过，随后 cleanup 把副本和分支一起删掉。修三处：land 前查副本 `git status`，
   脏则拒绝并列出文件（worktree.ts uncommittedWork/landMemberBranch）；隔离派工提示词
   要求收工前 commit（tools.ts）；cleanup 对仍有未提交改动的副本保留，不删分支
-  （worktree.ts cleanupTeamWorktrees）。worktree-isolation 测试 8→10 项；
-  `_realtest/probe-worktree-loss.mjs` 用真实 git 复现修复前后行为。
+  （worktree.ts cleanupTeamWorktrees）。worktree-isolation 测试 8→11 项（含合并失败
+  无冲突时返回 git 原始报错，不再误报冲突）；`_realtest/probe-worktree-loss.mjs`
+  用真实 git 复现修复前后行为。真实小团（IsoTrial，2 成员，隔离开）跑通：
+  未提交时 land 拒绝 → 提交后 land 成功 → 主树文件与合并提交都在；无 git 身份时
+  land 曾误报"冲突"，已修。
 
 ## 未完成 / 下一步
 

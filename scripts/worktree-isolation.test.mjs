@@ -3,7 +3,7 @@
 // 验收失败回滚、归档清理保留未合并分支、create 前置检查、durable 守卫。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, readFile, access } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile, access, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -103,6 +103,26 @@ test('a conflicting land aborts the merge and preserves the branch', async (t) =
   assert.equal(result.ok, false)
   assert.deepEqual(result.conflicts, ['file.txt'])
   assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'main version\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'worker-a')]) !== '', true)
+})
+
+test('a merge failure without conflicts reports the git error instead of a conflict', async (t) => {
+  const workspace = await tempDir(t, 'wt-hookfail-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'branch version\n')
+  // A failing pre-merge-commit hook stops the merge before any conflict exists,
+  // the same shape as a missing committer identity.
+  const hook = join(workspace, '.git', 'hooks', 'pre-merge-commit')
+  await writeFile(hook, '#!/bin/sh\necho "blocked by test hook" >&2\nexit 1\n')
+  await chmod(hook, 0o755)
+  const result = await landMemberBranch(workspace, stateRoot, 'demo', 'worker-a')
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.conflicts, [])
+  assert.match(result.reason, /blocked by test hook/)
+  assert.doesNotMatch(result.reason, /merge conflict/)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
   assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'worker-a')]) !== '', true)
 })
 
