@@ -1,6 +1,6 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：阶段四①②全部完成时。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：补完 worktree 落地安全缺口（未提交成果静默丢失）后。
 
 ## 产品与仓库事实
 
@@ -8,7 +8,8 @@
   源码 `D:\dsh开发\agent-teams-plugin`（main，无远端）。该目录以 junction 挂进
   运行中的 DSH：改 src 必须 `pnpm build` 才进 lib/，checkout 即时影响运行中插件。
 - 回退保险（tag）：`v0.1.30-enhanced.16-baseline`（拆分前原版）、
-  `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）。
+  `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）、
+  `stage-4-done`（阶段四收尾）。
 - 环境：Windows 本机，只能用 PowerShell（Bash 禁用）；node v22；pnpm 可用
   （若 PATH 没有则 `corepack enable pnpm`）。完全访问模式，不请求确认。
 - 用户偏好：汇报用大白话；一个阶段一次 commit；不动 UI/效率；goal-loop 插件本体
@@ -43,6 +44,12 @@ ESM 中文路径用 fileURLToPath。
   agent-teams/member-landed（event-types.ts）；协议第 5 条加隔离句。
   测试 scripts/worktree-isolation.test.mjs（8 项，真实 git 仓库，core.autocrlf=false）。
   设计差异记录在 docs/worktree-design.md 头部。基准一致。
+- 落地安全缺口修复（2026-12-04 晚，见本次提交）：实测发现成员未提交的改动会被 land
+  静默跳过，随后 cleanup 把副本和分支一起删掉。修三处：land 前查副本 `git status`，
+  脏则拒绝并列出文件（worktree.ts uncommittedWork/landMemberBranch）；隔离派工提示词
+  要求收工前 commit（tools.ts）；cleanup 对仍有未提交改动的副本保留，不删分支
+  （worktree.ts cleanupTeamWorktrees）。worktree-isolation 测试 8→10 项；
+  `_realtest/probe-worktree-loss.mjs` 用真实 git 复现修复前后行为。
 
 ## 未完成 / 下一步
 
@@ -53,14 +60,13 @@ ESM 中文路径用 fileURLToPath。
   - 版本号 bump（牵动 readme-version/release-metadata 一致性，需同步 README 与 release 记录）；
   - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
 - 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
-  （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行。
-- **已识别的①两处短板（第二轮调研照出，未修，下一轮优先）**：
+  （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行；
+  副本有未提交改动时 land 会拒绝，成员必须先 commit。
+- **已识别的短板（下一轮优先）**：
   1. 副本不带 gitignored 文件（.env/依赖），成员在副本跑环境相关 verify 会失败
      → 补 include 清单机制（参考 Claude Code .worktreeinclude）；
-  2. cleanupTeamWorktrees 对"分支已合并但副本有未提交改动"的情况会 force 删除
-     → 删前查副本脏状态，脏则保留（参考官方清理规则）。
+  2. ~~cleanup 对"分支已合并但副本有未提交改动"会 force 删除~~ 已修（见上）。
   详见 docs/research-2026-12-04.md 第四节。
-
 ## 关键文件地图
 
 - 协议文本：src/index.ts（约 219–226 行，capabilities 测试钉住部分正则，改前先看

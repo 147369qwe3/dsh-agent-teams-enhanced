@@ -23,7 +23,7 @@
 
 11. 零信任验收重跑（阶段四②，学 goal-loop 的门控自检，只搬这一个机制）：`agent_teams_create` 新增可选 `rerun_checks`（默认关）。开启后 verification 任务交活时，插件在主工作区**自己重跑** commandsRun（每条 120 秒超时），实际退出码与成员自报对不上即打回、任务不算完成；通过则把重跑记录持久化到 `task.rerun` 并在 `status` 可见。关闭时行为与旧版完全一致（真实数据基准逐字一致）。测试在 `scripts/rerun-checks.test.mjs`（6 项）。
 
-12. worktree 隔离与落地（阶段四①，按 `docs/worktree-design.md` 施工）：`agent_teams_create` 新增可选 `isolation:"worktree"`（默认关；要求 workspace 是 git 仓库且工作树干净，状态目录应被 gitignore）。开启后每个新派成员 spawn 进独立 git 副本（分支 `teams/<团队>/<成员>`，副本在状态目录 worktrees/ 下），首条派工提示词注明副本身份。新工具 `agent_teams_land`（队长专用，第 17 个工具）：合并成员分支回主工作区 → 在主树重跑该成员已完成 verification 的证据命令 → 全过才给任务打 landedAt/landedCommit；冲突中止合并、验收失败回滚合并，分支始终保留。归档时已合并副本清理、未合并分支保留并写进 summary.md 与返回。测试在 `scripts/worktree-isolation.test.mjs`（8 项，真实 git 仓库）。
+12. worktree 隔离与落地（阶段四①，按 `docs/worktree-design.md` 施工）：`agent_teams_create` 新增可选 `isolation:"worktree"`（默认关；要求 workspace 是 git 仓库且工作树干净，状态目录应被 gitignore）。开启后每个新派成员 spawn 进独立 git 副本（分支 `teams/<团队>/<成员>`，副本在状态目录 worktrees/ 下），首条派工提示词注明副本身份并要求收工前把工作 commit 到分支。新工具 `agent_teams_land`（队长专用，第 17 个工具）：先查成员副本是否干净（有未提交改动则拒绝并列出文件，主树和副本都不动）→ 合并成员分支回主工作区 → 在主树重跑该成员已完成 verification 的证据命令 → 全过才给任务打 landedAt/landedCommit；冲突中止合并、验收失败回滚合并，分支始终保留。归档时已合并且副本干净的清理，未合并或有未提交改动的分支保留并写进 summary.md 与返回。测试在 `scripts/worktree-isolation.test.mjs`（10 项，真实 git 仓库）。
 
 前三类属于分发与互斥，后九类属于门禁语义、默认上线、专家人设、计划轨迹、归档摘要、交接语义、验收重跑与工作区隔离。
 
