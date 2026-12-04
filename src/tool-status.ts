@@ -8,6 +8,7 @@ import { consultEnvelopeForMember, consultReferenceIds, filterConsultMessages } 
 import { sessionLeadsTeamAsync } from './lineage.ts'
 import { mailboxContent, readCurrentMailboxLocked } from './mailbox.ts'
 import { memberActivity } from './members.ts'
+import { memberUsesWorktree } from './worktree.ts'
 import { qualityGateSummary } from './quality-gates.ts'
 import { CAPTAIN_KEY, acknowledgeMailbox, buildCoverageMatrix, canDeclareDelivery, describeQualityLoop, readTaskToolPolicyRejections, readTeam, taskKindOf, type TaskToolPolicyRejectionRecord, withTeamLock } from './state.ts'
 import { participantIdentityOf, requireCaptain, requireFreshParticipant, requireParticipantTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
@@ -91,6 +92,7 @@ export function registerStatusTool(env: ToolEnv): void {
           capability: compareMemberCapabilitySnapshot(member),
           status: member.status,
           activity: member.id !== '' ? (activity.get(member.id) ?? 'unknown') : 'unspawned',
+          ...team.isolation !== 'worktree' ? {} : { worktree: memberUsesWorktree(team, member) ? 'copy' : 'main' },
           ...member.spawnError === undefined ? {} : { spawn_error: member.spawnError },
         }))
       // A refusal never reaches team.json, so the last one per task comes from

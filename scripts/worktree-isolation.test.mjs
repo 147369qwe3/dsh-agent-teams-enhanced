@@ -11,7 +11,8 @@ import { promisify } from 'node:util'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 import { createTeamDir, readTeam } from '../lib/state.js'
 import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
-import { ensureWorktree, worktreeBranch, worktreePath, landMemberBranch, cleanupTeamWorktrees, normalizeWorktreeInclude, parseWorktreeInclude } from '../lib/worktree.js'
+import { renderStatus } from '../lib/tools-profile.js'
+import { ensureWorktree, memberUsesWorktree, worktreeBranch, worktreePath, landMemberBranch, cleanupTeamWorktrees, normalizeWorktreeInclude, parseWorktreeInclude } from '../lib/worktree.js'
 
 const execFileAsync = promisify(execFile)
 const git = async (cwd, args) => (await execFileAsync('git', args, { cwd })).stdout.trim()
@@ -207,12 +208,21 @@ async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false,
     status: 'idle',
     session: { header: { cwd: workspace }, events: [], append: noop },
   }
+  // add_member/create resolve a member route from the live captain session; the
+  // fixture pins one mock route so roster tests stay offline.
+  captain.options = { provider: 'mock-provider', model: 'mock-model' }
+  captain.session.requestHeader = () => ({ config: { provider: 'mock-provider', model: 'mock-model' } })
   const ctx = {
     on: () => noop,
     effect: (setup) => setup(),
     logger: { warn: noop, debug: noop },
     tools: { register: (definition) => definitions.set(definition.name, definition) },
     agents: { get: (id) => (id === captain.id ? captain : undefined), list: () => [captain] },
+    llm: {
+      resolveCallConfig: async (request) => request,
+      listModels: async () => [{ id: 'mock-model' }],
+      listProviders: () => [{ id: 'mock-provider' }],
+    },
     subagents: { followup: async () => {}, registerContinuableSetup: () => noop },
   }
   registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} })
@@ -315,4 +325,119 @@ test('durable guard validates landed fields', () => {
   assert.equal(hasValidQualityTaskFields({ landedAt: 1.5 }), false)
   assert.equal(hasValidQualityTaskFields({ landedCommit: '' }), false)
   assert.equal(hasValidQualityTaskFields({}), true)
+})
+
+test('memberUsesWorktree defaults to a copy and honours the member opt-out', () => {
+  assert.equal(memberUsesWorktree({ isolation: 'worktree' }, {}), true)
+  assert.equal(memberUsesWorktree({ isolation: 'worktree' }, { worktree: true }), true)
+  assert.equal(memberUsesWorktree({ isolation: 'worktree' }, { worktree: false }), false)
+  // 没有 isolation 的团队一律留主工作区，成员标志不改变结果
+  assert.equal(memberUsesWorktree({}, { worktree: false }), false)
+  assert.equal(memberUsesWorktree({}, {}), false)
+  assert.equal(memberUsesWorktree({}, { worktree: true }), false)
+})
+
+test('create rejects plan members with worktree:false when isolation is off', async (t) => {
+  const plain = await toolFixture(t, { isolation: false })
+  await assert.rejects(
+    plain.call('agent_teams_create', {
+      name: 'Shared Reader Without Isolation',
+      plan: { members: [{ name: 'reader', role: 'reader', worktree: false }], tasks: [] },
+    }),
+    /sets worktree, but this team is not being created with isolation/u,
+  )
+})
+
+test('create rejects plan members with worktree:true when isolation is off', async (t) => {
+  const plain = await toolFixture(t, { isolation: false })
+  await assert.rejects(
+    plain.call('agent_teams_create', {
+      name: 'Explicit Copy Without Isolation',
+      plan: { members: [{ name: 'writer', role: 'writer', worktree: true }], tasks: [] },
+    }),
+    /sets worktree, but this team is not being created with isolation/u,
+  )
+})
+
+test('create persists worktree:false on an isolation team and status labels main vs copy', async (t) => {
+  const { stateRoot, call } = await toolFixture(t, { isolation: false })
+  const result = await call('agent_teams_create', {
+    name: 'Shared Reader',
+    isolation: 'worktree',
+    plan: {
+      members: [
+        { name: 'reader', role: 'reader', worktree: false },
+        { name: 'writer', role: 'writer' },
+      ],
+      tasks: [],
+    },
+  })
+  const saved = await readTeam(stateRoot, result.team_id)
+  assert.equal(saved.isolation, 'worktree')
+  assert.equal(saved.members.find((member) => member.name === 'reader').worktree, false)
+  assert.equal(saved.members.find((member) => member.name === 'writer').worktree, undefined)
+  const status = await call('agent_teams_status', {})
+  assert.equal(status.members.find((member) => member.name === 'reader').worktree, 'main')
+  assert.equal(status.members.find((member) => member.name === 'writer').worktree, 'copy')
+  // 渲染文本也要能直接看出谁在主树：captain 读的是文本，不是 JSON
+  const rendered = renderStatus(status)
+  assert.match(rendered, /reader \[reader\] idle\/unspawned.*worktree:main/u)
+  assert.match(rendered, /writer \[writer\] idle\/unspawned.*worktree:copy/u)
+})
+
+test('add_member refuses worktree:false without isolation', async (t) => {
+  const { call } = await toolFixture(t, { isolation: false })
+  await call('agent_teams_create', { name: 'Plain Team' })
+  await assert.rejects(
+    call('agent_teams_add_member', { name: 'reader', worktree: false }),
+    /worktree:false is only available on a worktree-isolation team/u,
+  )
+})
+
+test('add_member keeps a reader in the shared main workspace and land refuses it', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const added = await call('agent_teams_add_member', { name: 'reader', role: 'reader', worktree: false })
+  assert.equal(added.worktree, false)
+  const saved = await readTeam(stateRoot, 'wt-demo')
+  assert.equal(saved.members.find((member) => member.name === 'reader').worktree, false)
+  const status = await call('agent_teams_status', {})
+  assert.equal(status.members.find((member) => member.name === 'reader').worktree, 'main')
+
+  // 共享成员没有分支可落，land 必须明确拒绝且不动主树
+  await assert.rejects(
+    call('agent_teams_land', { member: 'reader' }),
+    /runs in the shared main workspace; land is not applicable/u,
+  )
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'reader')]), '')
+  await assert.rejects(access(worktreePath(stateRoot, 'wt-demo', 'reader')))
+})
+
+test('state validation accepts a boolean worktree flag and rejects other types', async (t) => {
+  const workspace = await tempDir(t, 'wt-state-')
+  const stateRoot = join(workspace, '.agent-teams')
+  const base = {
+    id: 'wt-state',
+    name: 'WT State',
+    captainSessionId: 'captain-wt',
+    createdAt: 1,
+    taskSeq: 0,
+    tasks: [],
+  }
+  await createTeamDir(stateRoot, {
+    ...base,
+    members: [{ id: '', name: 'reader', worktree: false, joinedAt: 1, status: 'idle' }],
+  })
+  const roundTrip = await readTeam(stateRoot, 'wt-state')
+  assert.equal(roundTrip.members[0].worktree, false)
+
+  // 手写一个坏值：durable 校验必须拒绝，而不是把它静默当成 true
+  await writeFile(
+    join(stateRoot, 'wt-state', 'team.json'),
+    JSON.stringify({
+      ...roundTrip,
+      members: [{ ...roundTrip.members[0], worktree: 'no' }],
+    }),
+  )
+  await assert.rejects(readTeam(stateRoot, 'wt-state'), /invalid AgentTeams state/u)
 })

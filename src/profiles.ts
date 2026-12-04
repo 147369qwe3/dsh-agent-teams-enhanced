@@ -20,7 +20,7 @@ export const PROFILE_PROTOCOL_PROMPT_LIMIT = 240
 
 const PROFILE_KEYS = ['description', 'protocol', 'executionPrompt', 'fallback', 'members', 'tasks', 'taskPlanning', 'reviewPolicy'] as const
 const REVIEW_POLICY_KEYS = ['requirementsMinRounds', 'requirementsMaxRounds', 'codeMaxRounds', 'maxRepairAttempts', 'requiredReviewers'] as const
-const MEMBER_KEYS = ['name', 'role', 'provider', 'model', 'reasoning_effort', 'executionPrompt', 'fallback', 'tool_policy', 'expert'] as const
+const MEMBER_KEYS = ['name', 'role', 'provider', 'model', 'reasoning_effort', 'executionPrompt', 'fallback', 'tool_policy', 'expert', 'worktree'] as const
 const FALLBACK_KEYS = ['provider', 'model'] as const
 const TASK_KEYS = ['id', 'subject', 'description', 'assignee', 'dependencies'] as const
 
@@ -45,6 +45,11 @@ export interface TeamProfileMemberConfig {
   tool_policy?: string
   /** Agency expert slug folded into this member's persona. */
   expert?: string
+  /**
+   * Worktree-isolation teams only: `false` keeps this member in the shared
+   * main workspace (read-only or shared-state work) instead of a private copy.
+   */
+  worktree?: boolean
 }
 
 /** One seed-task row in a named team-profile template (unresolved). */
@@ -85,6 +90,8 @@ export interface NormalizedProfileMember {
   toolPolicy?: string
   /** Agency expert slug to fold into this member's persona. */
   expert?: string
+  /** Omit = inherit the team's isolation; `false` keeps the member in the main workspace. */
+  worktree?: boolean
 }
 
 /** A profile seed task after assignee canonicalization; `sourceIndex` is the YAML order. */
@@ -472,10 +479,14 @@ function normalizeMember(
   const fallback = normalizeFallback(raw['fallback'], `${path}.fallback`)
   const toolPolicy = optionalNonEmptyString(raw['tool_policy'], `${path}.tool_policy`)
   const expert = optionalNonEmptyString(raw['expert'], `${path}.expert`)
+  const worktree = raw['worktree']
+  if (worktree !== undefined && typeof worktree !== 'boolean') {
+    throw new Error(`${path}.worktree must be a boolean`)
+  }
   if (provider !== undefined && model === undefined) {
     throw new Error(`profile member "${name}" sets provider without model`)
   }
-  return omitUndefined({ name, role, provider, model, reasoningEffort, executionPrompt, fallback, toolPolicy, expert })
+  return omitUndefined({ name, role, provider, model, reasoningEffort, executionPrompt, fallback, toolPolicy, expert, worktree: worktree as boolean | undefined })
 }
 
 function normalizeFallback(value: unknown, path: string): TeamModelFallbackConfig | undefined {

@@ -1,5 +1,15 @@
 export declare function worktreeBranch(teamId: string, memberName: string): string;
 export declare function worktreePath(stateRoot: string, teamId: string, memberName: string): string;
+/**
+ * Whether this member works in its own git copy. A member only gets a copy
+ * when the team opted into worktree isolation and the member did not opt out;
+ * a member with `worktree: false` runs in the team's shared main workspace.
+ */
+export declare function memberUsesWorktree(team: {
+    readonly isolation?: 'worktree';
+}, member: {
+    readonly worktree?: boolean;
+}): boolean;
 /** Optional file listing gitignored paths that every new member copy is seeded with. */
 export declare const WORKTREE_INCLUDE_FILE = ".worktreeinclude";
 export declare function parseWorktreeInclude(text: string): string[];

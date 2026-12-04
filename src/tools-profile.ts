@@ -28,6 +28,8 @@ export async function initializeProfileTeam(input: {
   teamId: string
   profileName: string
   inlinePlan?: import('./profiles.ts').TeamProfileConfig
+  /** Team-level isolation requested by the same create call. */
+  isolation?: 'worktree'
   description?: string
   staged: boolean
 }): Promise<{ committed: true; state: TeamState }> {
@@ -50,6 +52,14 @@ export async function initializeProfileTeam(input: {
   // One index read for the whole roster: an unresolvable slug fails here,
   // before the team directory exists, so a stored slug always resolved.
   assertKnownExperts(profile.members.map(member => member.expert))
+  // The flag only means something where copies exist; fail at roster creation
+  // instead of storing a value dispatch would ignore.
+  if (input.isolation !== 'worktree') {
+    const flagged = profile.members.find(member => member.worktree !== undefined)
+    if (flagged !== undefined) {
+      throw new Error(`member "${flagged.name}" sets worktree, but this team is not being created with isolation:"worktree"; without isolation every member already runs in the shared main workspace`)
+    }
+  }
   const selections: Awaited<ReturnType<typeof resolveMemberLlmSelection>>[] = []
   for (const template of profile.members) {
     selections.push(await resolveMemberLlmSelection(input.ctx, input.captain, {
@@ -78,6 +88,7 @@ export async function initializeProfileTeam(input: {
       ...profile.reviewPolicy === undefined ? {} : { reviewPolicy: profile.reviewPolicy },
     },
     ...profile.reviewPolicy === undefined ? {} : { reviewPolicy: profile.reviewPolicy },
+    ...input.isolation === 'worktree' ? { isolation: 'worktree' as const } : {},
     captainSessionId: input.captain.id,
     createdAt: now,
     ...input.staged ? { phase: 'staged' as const, planReviewState: 'awaiting_review' as const } : {},
@@ -97,6 +108,7 @@ export async function initializeProfileTeam(input: {
         ...selection.fallback === undefined ? {} : { fallback: selection.fallback },
         ...toolSelection,
         ...template.expert === undefined ? {} : { expert: template.expert },
+        ...template.worktree === undefined ? {} : { worktree: template.worktree },
         joinedAt: now,
         status: 'idle' as const,
       }
@@ -172,6 +184,8 @@ export function renderStatus(value: JsonValue): string {
       capability: MemberCapabilityComparison
       status: string
       activity: string
+      /** Present on worktree-isolation teams: "copy" or "main". */
+      worktree?: string
       spawn_error?: string
     }[]
     tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string; supersedes?: string[]; policy_rejection?: { reasonCode: string; operation: string; at: number; member: string | null }; consult?: { references: string[]; max_turns: number; turns: number; tokens?: number; token_budget?: number; deadline?: string; allowed_tools?: string[] } }[]
@@ -212,8 +226,9 @@ export function renderStatus(value: JsonValue): string {
       const effort = member.reasoning_effort ? ` · reasoning ${member.reasoning_effort}` : ''
       const failure = member.spawn_error === undefined ? '' : `\n      start failed: ${member.spawn_error.slice(0, 400)}`
       const policy = member.tool_policy ? ` · policy ${member.tool_policy}` : ''
+      const area = member.worktree === undefined ? '' : ` · worktree:${member.worktree}`
       const drift = capabilityDriftLine(member)
-      return `  - ${member.name} [${member.role}] ${member.status}/${member.activity}${route}${effort}${policy}${failure}${drift === undefined ? '' : `\n${drift}`}`
+      return `  - ${member.name} [${member.role}] ${member.status}/${member.activity}${route}${effort}${policy}${area}${failure}${drift === undefined ? '' : `\n${drift}`}`
     }),
     `Tasks (${team.tasks.length}):`,
     ...team.tasks.map((task) => {

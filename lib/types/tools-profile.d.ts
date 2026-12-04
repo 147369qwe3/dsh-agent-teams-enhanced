@@ -19,6 +19,8 @@ export declare function initializeProfileTeam(input: {
     teamId: string;
     profileName: string;
     inlinePlan?: import('./profiles.ts').TeamProfileConfig;
+    /** Team-level isolation requested by the same create call. */
+    isolation?: 'worktree';
     description?: string;
     staged: boolean;
 }): Promise<{

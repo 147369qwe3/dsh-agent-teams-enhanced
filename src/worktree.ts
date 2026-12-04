@@ -29,6 +29,18 @@ export function worktreePath(stateRoot: string, teamId: string, memberName: stri
   return join(stateRoot, 'worktrees', teamId, memberName)
 }
 
+/**
+ * Whether this member works in its own git copy. A member only gets a copy
+ * when the team opted into worktree isolation and the member did not opt out;
+ * a member with `worktree: false` runs in the team's shared main workspace.
+ */
+export function memberUsesWorktree(
+  team: { readonly isolation?: 'worktree' },
+  member: { readonly worktree?: boolean },
+): boolean {
+  return team.isolation === 'worktree' && member.worktree !== false
+}
+
 /** Optional file listing gitignored paths that every new member copy is seeded with. */
 export const WORKTREE_INCLUDE_FILE = '.worktreeinclude'
 

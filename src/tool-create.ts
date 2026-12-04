@@ -34,6 +34,7 @@ export function registerCreateTool(env: ToolEnv): void {
             name: { type: 'string', required: true }, role: { type: 'string' },
             provider: { type: 'string' }, model: { type: 'string' }, reasoning_effort: { type: 'string' },
             tool_policy: { type: 'string', description: 'Optional owner-declared tool-policy id for this member.' },
+            worktree: { type: 'boolean', description: 'Worktree-isolation teams only: set false to keep this member in the shared main workspace (read-only or shared-state work) instead of giving it a private git copy. Omit to inherit the team. Rejected when the team does not use isolation:"worktree".' },
             expert: { type: 'string', description: 'Optional Agency expert slug (see agent_teams_find_expert). Its identity and core mission are folded into this member\'s persona. An unknown slug is rejected before the team directory exists.' },
           } } },
           tasks: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
@@ -55,7 +56,7 @@ export function registerCreateTool(env: ToolEnv): void {
       isolation: {
         type: 'string',
         enum: ['worktree'],
-        description: 'Opt-in worktree isolation: members work in independent git copies; results land through agent_teams_land with verification re-run in the main workspace. Requires a git repository with a clean tree. Defaults to off.',
+        description: 'Opt-in worktree isolation: members work in independent git copies; results land through agent_teams_land with verification re-run in the main workspace. A member may set worktree:false (inline plan or later add_member) to stay in the shared main workspace for read-only or shared-state work. Requires a git repository with a clean tree. Defaults to off.',
       },
       worktree_include: {
         type: 'array',
@@ -185,6 +186,7 @@ export function registerCreateTool(env: ToolEnv): void {
             teamId,
             profileName: profileName ?? 'inline-plan',
             inlinePlan,
+            isolation: args.isolation,
             description: args.description,
             staged,
           })

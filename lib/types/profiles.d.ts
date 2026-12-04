@@ -34,6 +34,11 @@ export interface TeamProfileMemberConfig {
     tool_policy?: string;
     /** Agency expert slug folded into this member's persona. */
     expert?: string;
+    /**
+     * Worktree-isolation teams only: `false` keeps this member in the shared
+     * main workspace (read-only or shared-state work) instead of a private copy.
+     */
+    worktree?: boolean;
 }
 /** One seed-task row in a named team-profile template (unresolved). */
 export interface TeamProfileTaskConfig {
@@ -71,6 +76,8 @@ export interface NormalizedProfileMember {
     toolPolicy?: string;
     /** Agency expert slug to fold into this member's persona. */
     expert?: string;
+    /** Omit = inherit the team's isolation; `false` keeps the member in the main workspace. */
+    worktree?: boolean;
 }
 /** A profile seed task after assignee canonicalization; `sourceIndex` is the YAML order. */
 export interface NormalizedProfileTask {

@@ -415,6 +415,13 @@ export interface TeamMember {
    * authority that reapplies the filter to a cold-resumed child.
    */
   toolFilter?: MemberToolFilter
+  /**
+   * Per-member worktree choice on a worktree-isolation team. Omitted inherits
+   * the team (the member works in its own git copy); explicit `false` keeps
+   * this member in the shared main workspace, for read-only or shared-state
+   * work. A team without `isolation:"worktree"` rejects the flag.
+   */
+  worktree?: boolean
   /** Exact child-scoped setup restored on hosts with managed activations. */
   runtimeSetup?: { persona: string; toolFilter: MemberToolFilter }
   /** Immutable creation-time capability evidence; absent on legacy records. */

@@ -1,14 +1,20 @@
 # worktree 隔离落地设计（阶段三①设计，阶段四①已实施）
 
-状态：**已实施**（阶段四①，测试 scripts/worktree-isolation.test.mjs 14 项）。
+状态：**已实施**（阶段四①，测试 scripts/worktree-isolation.test.mjs 21 项）。
 实施与设计的差异：
-1. 副本对**所有新派成员**开启，不区分写/读成员（读成员拿到的是 spawn 时刻的快照；
-   按工具策略判定读成员留作后续改进）。
+1. 副本默认对**所有新派成员**开启；成员可用 `worktree:false` 显式留在共享主工作区
+   （见差异 5，替代设计里"按工具策略判定只读成员"的自动方案）。
 2. 落地验收失败时**回滚合并**（主树合并前已验证干净，reset --hard ORIG_HEAD 无损），
    比设计更严格地满足"通过才算落地"。
 3. 状态目录（.agent-teams）必须被 gitignore，否则干净树检查会被状态文件本身挡下；
    测试与真实用法均如此配置。
 4. 下游副本刷新靠协议提示队长转告成员手动 merge，不做自动刷新（与设计一致）。
+5. 成员级 `worktree:false`：隔离团队的成员可在 inline plan 或 `agent_teams_add_member`
+   时显式留在共享主工作区（只读、需要看到主树共享状态的成员），派工时跳过
+   `ensureWorktree`、不建副本，派工提示词标明"共享主工作区"；`status` 对隔离团队
+   每个成员标注 `worktree:"copy"` 或 `worktree:"main"`；`agent_teams_land` 对该成员
+   明确拒绝（没有分支可落）。非隔离团队传该标志会被 create/add_member 拒绝——那里
+   所有人本来就在主工作区，标志没有意义。
 
 参考：DawnFz/dsh-antigravity-preset 的 `swarm-worktree.js`（MIT，机制已全文审读，见 STAGE3.md ①）。
 
@@ -41,7 +47,9 @@ worktree 的思路：给每个写成员一份**独立的 git 工作副本**，�
 
 ### 4.1 开关与范围
 - 团队级 opt-in：`agent_teams_create` 加 `isolation: "worktree"`（默认关闭，行为与现在完全一致）。
-- 仅对**写成员**开副本；只读成员（read/glob/grep 策略）留在主工作区。
+- 默认每个新派成员开副本；成员级 opt-out：`worktree:false` 让只读或需要共享状态的成员
+  留在共享主工作区（不建副本、直接写主树，`land` 不适用）。该标志仅在隔离团队可用，
+  非隔离团队没有副本可退，create/add_member 阶段直接拒绝。
 - 前置检查：workspace 必须是 git 仓库且工作树干净（脏树拒绝开启，提示先 commit/stash）。
 
 ### 4.2 副本生命周期
@@ -90,6 +98,9 @@ worktree 的思路：给每个写成员一份**独立的 git 工作副本**，�
 6. 新增测试：开关默认值、脏树拒绝、落地冲突保留、未合并分支不删、未提交副本拒绝落地/不被清理（≥6 项）。
 7. include：文件与参数合并去重、非法路径拒绝、新副本补种文件/目录、缺失条目跳过、
    复用副本不重复补种、create 落 state 并回显。
+8. 成员级 worktree:false：默认继承团队（有副本）；显式 false 不建副本、dispatch 到主工作区、
+   status 标 `main`、land 拒绝；非隔离团队 create/add_member 传 worktree:true/false 都被拒绝；
+   state 持久化与 isTeamState 校验覆盖该字段。
 
 ## 6. 开放问题（实施前要先回答）
 

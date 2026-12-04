@@ -49,6 +49,12 @@ export function registerLandTool(env: ToolEnv): void {
         if (fresh.isolation !== 'worktree') throw new Error('this team does not use worktree isolation; there is nothing to land')
         const member = fresh.members.find(item => item.name === memberName && item.status !== 'removed')
         if (member === undefined) throw new Error(`no active member "${memberName}" in this team`)
+        // A member that opted out of isolation edits the main workspace directly:
+        // there is no branch to merge, and running the landing re-runs would
+        // misreport already-visible work as freshly landed.
+        if (member.worktree === false) {
+          throw new Error(`member "${member.name}" runs in the shared main workspace; land is not applicable`)
+        }
         const merge = await landMemberBranch(workspace, stateRoot, fresh.id, member.name)
         if (!merge.ok || merge.commit === undefined) {
           const conflicts = merge.conflicts !== undefined && merge.conflicts.length > 0 ? ` Conflicting files: ${merge.conflicts.join(', ')}.` : ''

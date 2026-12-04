@@ -23,7 +23,7 @@
 
 11. 零信任验收重跑（阶段四②，学 goal-loop 的门控自检，只搬这一个机制）：`agent_teams_create` 新增可选 `rerun_checks`（默认关）。开启后 verification 任务交活时，插件在主工作区**自己重跑** commandsRun（每条 120 秒超时），实际退出码与成员自报对不上即打回、任务不算完成；通过则把重跑记录持久化到 `task.rerun` 并在 `status` 可见。关闭时行为与旧版完全一致（真实数据基准逐字一致）。测试在 `scripts/rerun-checks.test.mjs`（6 项）。
 
-12. worktree 隔离与落地（阶段四①，按 `docs/worktree-design.md` 施工）：`agent_teams_create` 新增可选 `isolation:"worktree"`（默认关；要求 workspace 是 git 仓库且工作树干净，状态目录应被 gitignore）。开启后每个新派成员 spawn 进独立 git 副本（分支 `teams/<团队>/<成员>`，副本在状态目录 worktrees/ 下），首条派工提示词注明副本身份并要求收工前把工作 commit 到分支；新建副本可用 `worktree_include` 参数和已提交的 `.worktreeinclude` 补种被 gitignore 的本地前置（合并去重、路径校验、缺失跳过、复用副本不重复）。新工具 `agent_teams_land`（队长专用，第 17 个工具）：先查成员副本是否干净（有未提交改动则拒绝并列出文件，主树和副本都不动）→ 合并成员分支回主工作区 → 在主树重跑该成员已完成 verification 的证据命令 → 全过才给任务打 landedAt/landedCommit；冲突中止合并、验收失败回滚合并，分支始终保留；合并失败但没有冲突时（缺 git 提交身份、hook 拒绝）返回 git 原始报错，不再一律报"冲突"。归档时已合并且副本干净的清理，未合并或有未提交改动的分支保留并写进 summary.md 与返回。测试在 `scripts/worktree-isolation.test.mjs`（14 项，真实 git 仓库）。
+12. worktree 隔离与落地（阶段四①，按 `docs/worktree-design.md` 施工）：`agent_teams_create` 新增可选 `isolation:"worktree"`（默认关；要求 workspace 是 git 仓库且工作树干净，状态目录应被 gitignore）。开启后默认每个新派成员 spawn 进独立 git 副本（分支 `teams/<团队>/<成员>`，副本在状态目录 worktrees/ 下），首条派工提示词注明副本身份并要求收工前把工作 commit 到分支；新建副本可用 `worktree_include` 参数和已提交的 `.worktreeinclude` 补种被 gitignore 的本地前置（合并去重、路径校验、缺失跳过、复用副本不重复）。新工具 `agent_teams_land`（队长专用，第 17 个工具）：先查成员副本是否干净（有未提交改动则拒绝并列出文件，主树和副本都不动）→ 合并成员分支回主工作区 → 在主树重跑该成员已完成 verification 的证据命令 → 全过才给任务打 landedAt/landedCommit；冲突中止合并、验收失败回滚合并，分支始终保留；合并失败但没有冲突时（缺 git 提交身份、hook 拒绝）返回 git 原始报错，不再一律报"冲突"。归档时已合并且副本干净的清理，未合并或有未提交改动的分支保留并写进 summary.md 与返回。隔离团队里只读或需要共享状态的成员可显式声明 `worktree:false`（create 的 inline plan 或 `agent_teams_add_member`）：派工跳过 `ensureWorktree`、不建副本，直接跑在团队共享主工作区，派工提示词改用「Shared main workspace」段；`agent_teams_status` 对隔离团队每个成员标 `worktree:"copy"` 或 `"main"`；`agent_teams_land` 对该成员返回 "runs in the shared main workspace; land is not applicable" 且不改主树；非隔离团队传该标志在 create/add_member 阶段被拒绝（那里所有人本来就在主工作区）。测试在 `scripts/worktree-isolation.test.mjs`（21 项，真实 git 仓库）。
 
 前三类属于分发与互斥，后九类属于门禁语义、默认上线、专家人设、计划轨迹、归档摘要、交接语义、验收重跑与工作区隔离。
 
@@ -62,7 +62,7 @@
 pnpm install --frozen-lockfile
 pnpm build
 pnpm pack
-dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.16.tgz
+dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.17.tgz
 ```
 
 把 `web` 换成实际使用的 profile。安装后停止并重启该 profile 的 Harness 进程，再刷新浏览器。
@@ -109,7 +109,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.16
 
 `dev-general` 与 `code-review` 的协议文本已按实际实现改写：`kind=review` 必须填 `reviewedTaskId`，目标任务必须是同队未完成的 implementation/repair，依赖图里要有这条边，评审人不能是实现者本人，也不能出现在被评审任务的 `writeAuthors` 里。claim、reassign、完成三个阶段都会校验，不满足时当场拒绝，不再写成“团队纪律”。
 
-三份模板文件本身没有版本字段，`src/profiles.ts` 和 `src/index.ts` 里 `profiles` 的 zod schema 也不校验版本。宿主按 schema 校验的是 profile 的内容（成员、策略引用、任务契约），不比对插件版本，所以模板源自上游 `0.1.30`、构建版本是 `0.1.30-enhanced.16` 这件事不会让安装或激活失败。整套路径上唯一的版本断言在 `templates/validate.mjs:16`（`manifest.version === '0.1.30'`），它对着被检查包自己的 manifest 断言，所以那份上游文件保持原样没改，本构建另用 `scripts/template-profiles.test.mjs` 对同一批模板跑同样的检查。
+三份模板文件本身没有版本字段，`src/profiles.ts` 和 `src/index.ts` 里 `profiles` 的 zod schema 也不校验版本。宿主按 schema 校验的是 profile 的内容（成员、策略引用、任务契约），不比对插件版本，所以模板源自上游 `0.1.30`、构建版本是 `0.1.30-enhanced.17` 这件事不会让安装或激活失败。整套路径上唯一的版本断言在 `templates/validate.mjs:16`（`manifest.version === '0.1.30'`），它对着被检查包自己的 manifest 断言，所以那份上游文件保持原样没改，本构建另用 `scripts/template-profiles.test.mjs` 对同一批模板跑同样的检查。
 
 ## 消息来源身份
 
@@ -121,7 +121,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.16
 
 ## 版本与发布通道
 
-版本号 `0.1.30-enhanced.16` 由 `scripts/release-metadata.mjs` 解析：`enhanced` 后缀表示“派生自某个已发布上游版本的本地构建”，映射到预览通道 `next`，不会被当成稳定版。`0.1.16-dev.1`、`0.1.16-alpha.01`、末尾带换行的版本、`v0.1.16`、`0.1` 仍然照旧被判为非法。
+版本号 `0.1.30-enhanced.17` 由 `scripts/release-metadata.mjs` 解析：`enhanced` 后缀表示“派生自某个已发布上游版本的本地构建”，映射到预览通道 `next`，不会被当成稳定版。`0.1.16-dev.1`、`0.1.16-alpha.01`、末尾带换行的版本、`v0.1.16`、`0.1` 仍然照旧被判为非法。
 
 新增一条约束：`private: true` 的包不能声明 `publishConfig.access = "public"`。
 
@@ -170,7 +170,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.16
 - `node scripts/check-install-channel.test.mjs`：2 项通过，用随附 pnpm 11.28.5 完成真实 registry 解析（冷却期内选中旧版本、到期后选中新版本），并验证本构建的包名被当场拒绝。需要 `DESKTOP_PNPM_CLI`。
 - `node scripts/harness-artifact-identity.test.mjs`：5 项通过。
 - `node scripts/harness-validation.test.mjs`：13 项通过，含“每个必需场景逐项复核而非只看汇总标志”与“同一场景的重复运行被拒”。
-- `node scripts/readme-version.mjs`：输出 `README version references match 0.1.30-enhanced.16`。
+- `node scripts/readme-version.mjs`：输出 `README version references match 0.1.30-enhanced.17`。
 - `node scripts/cordis-patch.mjs --check`：输出补丁与 manifest 及三份模板一致。
 
 构建与全仓：

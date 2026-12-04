@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-agent-teams-enhanced",
-  "version": "0.1.30-enhanced.16",
+  "version": "0.1.30-enhanced.17",
   "private": true,
   "description": "Enhanced local build of AgentTeams for DeepSeek Harness: multi-agent team collaboration (captain, members, tasks with dependencies, messaging) with quality gates, an activation guard, and five merged team templates",
   "type": "module",

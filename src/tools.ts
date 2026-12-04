@@ -44,7 +44,7 @@ import { registerStatusTool } from './tool-status.ts'
 import { registerResumeTool } from './tool-resume.ts'
 import { registerDeleteTool } from './tool-delete.ts'
 import { registerLandTool } from './tool-land.ts'
-import { ensureWorktree, worktreeBranch } from './worktree.ts'
+import { ensureWorktree, memberUsesWorktree, worktreeBranch } from './worktree.ts'
 
 export { steerCaptainReport } from './members.ts'
 export type { ToolsConfig, StagedPlanMutation, AgentTeamsRuntime } from './tools-types.ts'
@@ -91,13 +91,18 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         const selection = await resolveMemberLlmSelection(ctx, captain, {
           provider: member.provider, model: member.model, reasoningEffort: member.reasoningEffort, fallback: member.fallback,
         }, signal)
-        // Worktree isolation (opt-in): spawn the member into its own git copy.
-        // The notice rides the first prompt; later deliveries need no repeat.
+        // Worktree isolation (opt-in): members with a private copy are spawned
+        // into it. A member that opted out (worktree:false) stays in the shared
+        // main workspace; the notice rides the first prompt only.
         let spawnCwd: string | undefined
         let spawnText = text
-        if (team.isolation === 'worktree') {
-          spawnCwd = await ensureWorktree(workspaceOf(captain), root, teamId, memberName, team.isolationInclude ?? [])
+        const workspace = workspaceOf(captain)
+        if (memberUsesWorktree(team, member)) {
+          spawnCwd = await ensureWorktree(workspace, root, teamId, memberName, team.isolationInclude ?? [])
           spawnText = `${text}\n\n[Worktree isolation] You are working in an independent git copy at ${spawnCwd} (branch ${worktreeBranch(teamId, memberName)}). Report workspace-relative paths as usual against that copy root. Your branch lands in the main workspace only through agent_teams_land, after verification re-runs there. Before you report a task complete, commit your work on that branch (git add -A && git commit -m "..."): landing refuses a copy with uncommitted changes, and uncommitted work is never landed.`
+        } else if (team.isolation === 'worktree') {
+          spawnCwd = workspace
+          spawnText = `${text}\n\n[Shared main workspace] You are working directly in the team's shared main workspace at ${spawnCwd}; no private git copy was created for you. Report workspace-relative paths as usual against this root. agent_teams_land does not apply to this member, so commit nothing: your edits are visible to the captain immediately, and copy-isolated members see them only after they refresh from the main branch.`
         }
         await spawnMember(ctx, memberRuntime(config), memberSelections, selection, captain, team, member, config.stateDir, signal, spawnText, member.toolFilter, memberRelaxableDeny(config, member), spawnCwd)
         orphan = { ...member }
