@@ -1,0 +1,338 @@
+/**
+ * qg-create-completion: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
+ * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
+ */
+
+import {
+  TASK_KINDS,
+  type AcceptanceResult,
+  type CommandResult,
+  type ReviewFinding,
+  type ReviewVerdict,
+  type TaskKind,
+  type TaskStatus,
+  type TeamState,
+  type TeamTask,
+} from './types.ts'
+
+import { OPEN_STATUSES, WRITE_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
+import { classifyChangedPath, inScopeOverlap } from './qg-paths.ts'
+import { authorLineage, reviewEligibilityError, supersedes } from './qg-review-chain.ts'
+import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList, openHighFindings } from './qg-shared.ts'
+
+export interface CreateTaskInput {
+  subject: string
+  description?: string
+  dependencies?: string[]
+  assignee?: string
+  kind?: TaskKind
+  round?: number
+  objective?: string
+  inScope?: string[]
+  outOfScope?: string[]
+  acceptance?: string[]
+  verify?: string[]
+  deliverables?: string[]
+  nonGoals?: string[]
+  reviewedTaskId?: string
+  sourceTaskId?: string
+  sourceFindingIds?: string[]
+  supersedes?: string[]
+  coverageOf?: string[]
+  resume?: boolean
+  resumeReason?: string
+}
+
+export interface ValidateCreateTaskResult {
+  ok: boolean
+  error?: string
+  kind?: TaskKind
+  task?: Partial<TeamTask>
+  team?: TeamState
+}
+
+export interface QualityCompletionUpdate {
+  status?: TaskStatus
+  output?: string
+  verdict?: ReviewVerdict
+  findings?: ReviewFinding[]
+  changedPaths?: string[]
+  acceptanceResults?: AcceptanceResult[]
+  commandsRun?: CommandResult[]
+}
+
+export interface QualityCompletionResult {
+  ok: boolean
+  error?: string
+  requiredStatus?: TaskStatus
+}
+
+export function validateCreateTask(team: TeamState, input: CreateTaskInput): ValidateCreateTaskResult {
+  const kind = input.kind ?? 'work'
+  if (!(TASK_KINDS as readonly string[]).includes(kind)) {
+    return { ok: false, error: `unknown task kind "${String(kind)}"` }
+  }
+
+  if (team.halted === true) {
+    const reason = input.resumeReason?.trim() ?? ''
+    if (input.resume !== true || reason === '') {
+      return { ok: false, error: 'team is halted; resume with a non-empty reason before create_task' }
+    }
+  }
+
+  if (isQualityKind(kind)) {
+    const duplicate = contractKeyError(input.acceptance, 'acceptance') ?? contractKeyError(input.verify, 'verify')
+    if (duplicate !== undefined) return { ok: false, error: duplicate }
+    const reviewError = reviewEligibilityError(team, input)
+    if (reviewError !== undefined) return { ok: false, error: reviewError }
+    if (!nonemptyString(input.objective)) {
+      return { ok: false, error: `${kind} tasks require a non-empty objective` }
+    }
+    if (!nonemptyStringList(input.acceptance)) {
+      return { ok: false, error: `${kind} tasks require at least one acceptance criterion` }
+    }
+  }
+  if (WRITE_KINDS.includes(kind)) {
+    if (!nonemptyStringList(input.inScope)) {
+      return { ok: false, error: `${kind} tasks require a non-empty inScope` }
+    }
+    if (!nonemptyStringList(input.verify)) {
+      return { ok: false, error: `${kind} tasks require a non-empty verify list` }
+    }
+  }
+  if (kind === 'review') {
+    if (!nonemptyString(input.reviewedTaskId)) {
+      return { ok: false, error: 'review tasks require reviewedTaskId' }
+    }
+    if (!team.tasks.some((item) => item.id === input.reviewedTaskId)) {
+      return { ok: false, error: `reviewed task "${input.reviewedTaskId}" does not exist` }
+    }
+  }
+  if (kind === 'repair') {
+    if (!nonemptyString(input.sourceTaskId) || !nonemptyStringList(input.sourceFindingIds)) {
+      return { ok: false, error: 'repair tasks require sourceTaskId and at least one sourceFindingId' }
+    }
+    if (!team.tasks.some((item) => item.id === input.sourceTaskId)) {
+      return { ok: false, error: `source task "${input.sourceTaskId}" does not exist` }
+    }
+    // Same predicate the causal walk uses (`authorLineage` -> `invalid source`):
+    // a repair whose source is a review/verification creates a chain no review
+    // can ever judge, and terminal records cannot be withdrawn afterwards (F5).
+    const source = team.tasks.find((item) => item.id === input.sourceTaskId)
+    if (source === undefined || !WRITE_KINDS.includes(taskKindOf(source))) {
+      return { ok: false, error: `task ${input.sourceTaskId} has invalid source ${input.sourceTaskId} (a repair must fix an implementation or a repair, not a ${taskKindOf(source)} task)` }
+    }
+    const duplicate = team.tasks.find(item => taskKindOf(item) === 'repair'
+      && OPEN_STATUSES.includes(item.status) && item.sourceTaskId === input.sourceTaskId
+      && findingKey(item.sourceFindingIds ?? []) === findingKey(input.sourceFindingIds ?? []))
+    if (duplicate !== undefined) return { ok: false, error: `repair task ${duplicate.id} already covers these findings; use that task instead of creating duplicate work` }
+
+  }
+
+  for (const replaced of input.supersedes ?? []) {
+    const previous = team.tasks.find((item) => item.id === replaced)
+    if (previous === undefined) {
+      return { ok: false, error: `superseded task "${replaced}" does not exist` }
+    }
+    if (previous.status !== 'cancelled' && previous.status !== 'failed') {
+      return {
+        ok: false,
+        error: `task ${replaced} is ${previous.status}; only a cancelled or failed task can be superseded — depend on it, or retry it, instead`,
+      }
+    }
+  }
+
+  const dependencies = input.dependencies ?? []
+  for (const dependency of dependencies) {
+    const upstream = team.tasks.find((item) => item.id === dependency)
+    if (upstream === undefined) {
+      return { ok: false, error: `dependency "${dependency}" does not exist` }
+    }
+    if ((kind === 'repair' || kind === 'review') && (upstream.status === 'failed' || upstream.status === 'cancelled')) {
+      return { ok: false, error: `${kind} must not depend on ${upstream.status} task "${dependency}"` }
+    }
+  }
+
+  if (WRITE_KINDS.includes(kind) && nonemptyStringList(input.inScope)) {
+    for (const other of team.tasks) {
+      if (!WRITE_KINDS.includes(taskKindOf(other))) continue
+      if (!OPEN_STATUSES.includes(other.status)) continue
+      if (dependencies.includes(other.id) || other.dependencies.includes('pending-new')) continue
+      if (dependencies.includes(other.id)) continue
+      const overlap = inScopeOverlap(input.inScope, other.inScope)
+      if (overlap.length > 0) {
+        return {
+          ok: false,
+          error: `inScope overlaps ${other.id} at ${overlap.join(', ')}; serialize these tasks or split the paths`,
+        }
+      }
+    }
+  }
+
+  if (kind === 'implementation') {
+    const requirements = team.tasks.filter((item) => taskKindOf(item) === 'requirements')
+    const passed = requirements.some((item) => item.status === 'completed' && item.verdict === 'pass')
+    const behindRequirements = requirements.some((item) => (
+      dependencyClosureContains(team.tasks, dependencies, item.id)
+    ))
+    // Planning an implementation is safe in either approval mode when its
+    // dependency chain fences execution behind requirements. Scheduling and
+    // claiming still wait for successful dependency completion.
+    if (requirements.length > 0 && !passed && !behindRequirements) {
+      return {
+        ok: false,
+        error: 'implementation must depend on a requirements task until requirements completes with verdict=pass',
+      }
+    }
+  }
+
+  const nextTeam = team.halted === true && input.resume === true
+    ? { ...team, halted: false, haltedAt: undefined }
+    : team
+  return {
+    ok: true,
+    kind,
+    team: nextTeam,
+    task: {
+      subject: input.subject,
+      kind,
+      ...input.description === undefined ? {} : { description: input.description },
+      ...input.assignee === undefined ? {} : { assignee: input.assignee },
+      dependencies,
+      ...input.round === undefined ? {} : { round: input.round },
+      ...input.objective === undefined ? {} : { objective: input.objective },
+      ...input.inScope === undefined ? {} : { inScope: input.inScope },
+      ...input.outOfScope === undefined ? {} : { outOfScope: input.outOfScope },
+      ...input.acceptance === undefined ? {} : { acceptance: input.acceptance },
+      ...input.verify === undefined ? {} : { verify: input.verify },
+      ...input.deliverables === undefined ? {} : { deliverables: input.deliverables },
+      ...input.nonGoals === undefined ? {} : { nonGoals: input.nonGoals },
+      ...input.reviewedTaskId === undefined ? {} : { reviewedTaskId: input.reviewedTaskId },
+      ...input.sourceTaskId === undefined ? {} : { sourceTaskId: input.sourceTaskId },
+      ...input.sourceFindingIds === undefined ? {} : { sourceFindingIds: input.sourceFindingIds },
+      ...input.supersedes === undefined ? {} : { supersedes: input.supersedes },
+      ...input.coverageOf === undefined ? {} : { coverageOf: input.coverageOf },
+    },
+  }
+}
+
+const STATUS_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
+  pending: ['claimed', 'cancelled'],
+  claimed: ['in_progress', 'failed', 'cancelled'],
+  in_progress: ['completed', 'failed', 'cancelled'],
+  completed: [],
+  failed: [],
+  cancelled: [],
+}
+
+function evidenceError<T extends { status: string }>(
+  required: readonly string[] | undefined, results: readonly T[] | undefined,
+  keyOf: (item: T) => string, label: string,
+): string | undefined {
+  const invalid = contractKeyError(required, label)
+  if (invalid !== undefined) return invalid
+  if (results === undefined) return `${label} missing evidence`
+  const expected = new Set((required ?? []).map(item => item.trim()))
+  const seen = new Set<string>()
+  for (const item of results) {
+    const key = keyOf(item).trim()
+    if (seen.has(key)) return `${label} duplicate evidence: ${key}`
+    if (!expected.has(key)) return `${label} unknown evidence: ${key}`
+    if (item.status !== 'passed') return `${label} failed evidence: ${key}`
+    seen.add(key)
+  }
+  const missing = [...expected].filter(key => !seen.has(key))
+  return missing.length === 0 ? undefined : `${label} missing evidence: ${missing.join(', ')}`
+}
+
+/** Audits the effective, whole result, including persisted legacy results. */
+
+export function taskEvidenceError(task: TeamTask, update: QualityCompletionUpdate = {}): string | undefined {
+  if (!['implementation', 'repair', 'verification', 'integration'].includes(taskKindOf(task))) return undefined
+  const acceptance = evidenceError(task.acceptance, update.acceptanceResults ?? task.acceptanceResults, item => item.criterion, 'acceptanceResults')
+  if (acceptance !== undefined) return acceptance
+  const commands = update.commandsRun ?? task.commandsRun
+  const error = evidenceError(task.verify, commands, item => item.command, 'commandsRun')
+  if (error !== undefined) return error
+  const contradictory = commands?.find(item => item.status === 'passed' && item.exitCode !== undefined && item.exitCode !== 0)
+  return contradictory === undefined ? undefined : `commandsRun passed with nonzero exitCode: ${contradictory.command} (${contradictory.exitCode})`
+}
+
+export function evaluateQualityCompletion(
+  task: TeamTask,
+  update: QualityCompletionUpdate,
+  team?: TeamState,
+): QualityCompletionResult {
+  const nextStatus = update.status
+  if (nextStatus !== undefined && nextStatus !== task.status) {
+    if (!STATUS_TRANSITIONS[task.status].includes(nextStatus)) {
+      return { ok: false, error: `task status cannot move from "${task.status}" to "${nextStatus}"` }
+    }
+  }
+
+  const kind = taskKindOf(task)
+  // A verdict is the review gate's judgement, not a general-purpose note. Until
+  // now a kind=work task accepted one: `update_task` stored `args.verdict` and
+  // this function returned ok before ever looking at the verdict, so a team
+  // could show `verdict pass` on a task that bound no bytes and that no gate
+  // judged. Two days of real usage left six such records. Refuse it here, where
+  // every completion is judged, and name the way out instead of dropping it.
+  if (update.verdict !== undefined && kind !== 'review' && kind !== 'requirements') {
+    return {
+      ok: false,
+      error: `${kind} tasks cannot record a verdict: verdict belongs to the review gate. `
+        + (kind === 'work'
+          ? 'This task has no quality kind, so nothing bound its evidence either. If it judges another task, cancel it and recreate it as kind=review with reviewedTaskId; a re-check of the change itself is kind=verification with acceptance + verify.'
+          : `Create a kind=review task with reviewedTaskId pointing at this ${kind} task instead.`),
+    }
+  }
+  if (kind === 'work') return { ok: true }
+
+  const verdict = update.verdict ?? task.verdict
+  const findings = update.findings ?? task.findings
+  if (kind === 'review' || kind === 'requirements') {
+    if (nextStatus === 'completed') {
+      if (kind === 'review') {
+        const error = team === undefined ? 'review completion requires team context' : reviewEligibilityError(team, task, task.assignee, true)
+        if (error !== undefined) return { ok: false, error }
+      }
+      if (verdict === undefined) return { ok: false, error: `${kind} cannot complete without verdict=pass` }
+      if (verdict !== 'pass') return { ok: false, error: `${kind} with verdict=${verdict} cannot complete` }
+      if (openHighFindings(findings).length > 0) {
+        return { ok: false, error: `${kind} pass cannot leave unresolved high/blocker findings` }
+      }
+    }
+    if (nextStatus === 'failed' && (verdict === 'needs_revision' || verdict === 'reject')) {
+      if ((findings ?? []).length < 1) {
+        return { ok: false, error: `${kind} ${verdict} requires at least one finding` }
+      }
+    }
+    return { ok: true }
+  }
+
+  if (kind === 'implementation' || kind === 'repair' || kind === 'verification' || kind === 'integration') {
+    const commands = update.commandsRun ?? task.commandsRun
+    if (commands?.some((item) => item.status === 'failed') === true) {
+      if (nextStatus === 'completed') {
+        return { ok: false, error: 'verify failure must fail the task', requiredStatus: 'failed' }
+      }
+    }
+    if (nextStatus !== 'completed') return { ok: true }
+    const evidence = taskEvidenceError(task, update)
+    if (evidence !== undefined) return { ok: false, error: `${kind} completion requires exact passed evidence: ${evidence}` }
+    if (kind === 'implementation' || kind === 'repair') {
+      const changed = update.changedPaths ?? task.changedPaths
+      if (changed === undefined) {
+        return { ok: false, error: `${kind} completion requires changedPaths` }
+      }
+      for (const path of changed) {
+        const classification = classifyChangedPath(path, task.inScope ?? [], task.outOfScope ?? [])
+        if (classification !== 'in_scope') {
+          return { ok: false, error: `${kind} cannot complete: ${path} is ${classification}` }
+        }
+      }
+    }
+  }
+  return { ok: true }
+}
+

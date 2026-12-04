@@ -1,0 +1,285 @@
+/**
+ * qg-guards: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
+ * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
+ */
+
+import {
+  FINDING_SEVERITIES,
+  REVIEW_VERDICTS,
+  TASK_KINDS,
+  TERMINAL_TASK_STATUSES,
+  type AcceptanceResult,
+  type ArtifactDigest,
+  type ArtifactScopeGap,
+  type ArtifactSnapshot,
+  type CommandResult,
+  type ReviewFinding,
+  type TaskEvidence,
+  type TaskRevision,
+  type TeamTask,
+} from './types.ts'
+
+import { type QualityCompletionUpdate } from './qg-create-completion.ts'
+import { normalizeWorkspacePath } from './qg-paths.ts'
+import { supersedes } from './qg-review-chain.ts'
+import { isRecord, nonemptyString, nonemptyStringList } from './qg-shared.ts'
+
+export function isValidFindingLine(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
+export function isReviewFinding(value: unknown): value is ReviewFinding {
+  if (!isRecord(value)) return false
+  return nonemptyString(value['id'])
+    && (FINDING_SEVERITIES as readonly string[]).includes(value['severity'] as string)
+    && nonemptyString(value['problem'])
+    && nonemptyString(value['requiredFix'])
+    && (value['file'] === undefined || nonemptyString(value['file']))
+    && (value['line'] === undefined || isValidFindingLine(value['line']))
+    && (value['resolved'] === undefined || typeof value['resolved'] === 'boolean')
+}
+
+export function isAcceptanceResult(value: unknown): value is AcceptanceResult {
+  if (!isRecord(value)) return false
+  return nonemptyString(value['criterion'])
+    && (value['status'] === 'passed' || value['status'] === 'failed')
+    && (value['evidence'] === undefined || typeof value['evidence'] === 'string')
+}
+
+export function isCommandResult(value: unknown): value is CommandResult {
+  if (!isRecord(value)) return false
+  return nonemptyString(value['command'])
+    && (value['status'] === 'passed' || value['status'] === 'failed')
+    && (value['exitCode'] === undefined || (Number.isSafeInteger(value['exitCode'])))
+    && (value['evidence'] === undefined || typeof value['evidence'] === 'string')
+}
+
+export function isTaskRevision(value: unknown): value is TaskRevision {
+  if (!isRecord(value)) return false
+  return Number.isSafeInteger(value['at'])
+    && nonemptyString(value['by'])
+    && nonemptyString(value['reason'])
+    && nonemptyStringList(value['fields'])
+    && isRecord(value['previous'])
+}
+
+export function isArtifactDigest(value: unknown): value is ArtifactDigest {
+  if (!isRecord(value)) return false
+  if (!nonemptyString(value['path']) || normalizeWorkspacePath(value['path'] as string) === undefined) return false
+  if (typeof value['present'] !== 'boolean') return false
+  if (value['sha256'] !== undefined && !(typeof value['sha256'] === 'string' && /^[0-9a-f]{64}$/u.test(value['sha256']))) return false
+  if (value['size'] !== undefined && !(Number.isSafeInteger(value['size']) && (value['size'] as number) >= 0)) return false
+  if (value['mtimeMs'] !== undefined && !(typeof value['mtimeMs'] === 'number' && Number.isFinite(value['mtimeMs']))) return false
+  if (value['unreadable'] !== undefined && typeof value['unreadable'] !== 'boolean') return false
+  if (value['reason'] !== undefined && !nonemptyString(value['reason'])) return false
+  if (value['present'] === true && value['sha256'] === undefined) return false
+  return true
+}
+
+export function isArtifactScopeGap(value: unknown): value is ArtifactScopeGap {
+  return isRecord(value) && nonemptyString(value['pattern']) && nonemptyString(value['reason'])
+}
+
+export function isArtifactSnapshot(value: unknown): value is ArtifactSnapshot {
+  if (!isRecord(value)) return false
+  if (!Number.isSafeInteger(value['at']) || (value['at'] as number) < 0) return false
+  if (!Array.isArray(value['artifacts']) || !value['artifacts'].every(isArtifactDigest)) return false
+  return value['gaps'] === undefined
+    || (Array.isArray(value['gaps']) && value['gaps'].length > 0 && value['gaps'].every(isArtifactScopeGap))
+}// Optional fields whose persisted values must be non-empty when present
+// (mirrors the checks in hasValidQualityTaskFields). Some models materialize
+// optional tool parameters as "" instead of omitting them (e.g. GPT-5.6
+// sending reviewedTaskId:"" or profile:""), which would otherwise be written
+// to team.json and then brick the whole team state on reload.
+
+const BLANK_SENSITIVE_STRING_FIELDS = ['objective', 'reviewedTaskId', 'sourceTaskId', 'toolPolicy'] as const
+
+const BLANK_SENSITIVE_STRING_LIST_FIELDS = [
+  'inScope',
+  'outOfScope',
+  'acceptance',
+  'verify',
+  'deliverables',
+  'nonGoals',
+  'changedPaths',
+  'sourceFindingIds',
+  'supersedes',
+  'coverageOf',
+] as const
+
+/**
+ * Normalize blank optional task fields to omitted ("blank means absent").
+ * Blank string scalars are deleted; string lists have blank entries filtered
+ * out, and a list that only contained blanks is omitted entirely. Non-blank
+ * values and every other field are passed through untouched, so durable-state
+ * validation stays strict.
+ */
+
+export function normalizeBlankOptionalTaskFields<T extends object>(task: T): T {
+  const next = { ...task } as Record<string, unknown>
+  for (const key of BLANK_SENSITIVE_STRING_FIELDS) {
+    const value = next[key]
+    if (typeof value === 'string' && value.trim() === '') delete next[key]
+  }
+  for (const key of BLANK_SENSITIVE_STRING_LIST_FIELDS) {
+    const value = next[key]
+    if (!Array.isArray(value)) continue
+    const kept = value.filter((item) => !(typeof item === 'string' && item.trim() === ''))
+    if (kept.length === value.length) continue
+    if (kept.length === 0) delete next[key]
+    else next[key] = kept
+  }
+  return normalizeSentinelNumericTaskFields(next) as T
+}
+
+/**
+ * Numeric task fields whose durable contract is a bounded range, paired with
+ * their minimum (`Number.isSafeInteger` plus the lower bound). Some models
+ * materialize "no value" as a numeric sentinel (`line: -1`, `round: 0`,
+ * `reviewedAttempt: -1`) that the write side used to persist verbatim and the
+ * durable validator then rejected — bricking the whole team on the next read
+ * (issue #188, #105 class).
+ */
+
+const SENTINEL_NUMERIC_TASK_FIELDS = [
+  ['round', 1],
+  ['reviewedAttempt', 0],
+  ['attempt', 0],
+] as const satisfies readonly (readonly [string, number])[]
+
+/**
+ * Treat an out-of-contract **numeric** sentinel as absent, including
+ * `findings[].line` (contract: `isValidFindingLine`).
+ *
+ * Only numbers are healed. A value of any other type (`round: "oops"`,
+ * `attempt: {}`, `line: "12"`) is left exactly as written and stays a hard,
+ * named validation failure, so genuine corruption is never silently swallowed
+ * while `-1`-style sentinels — the #188 brick — self-heal. Field order, unknown
+ * fields and every in-range value are preserved.
+ */
+
+export function normalizeSentinelNumericTaskFields<T extends object>(task: T): T {
+  const next = { ...task } as Record<string, unknown>
+  let changed = false
+  for (const [key, minimum] of SENTINEL_NUMERIC_TASK_FIELDS) {
+    const value = next[key]
+    if (typeof value !== 'number') continue
+    if (Number.isSafeInteger(value) && value >= minimum) continue
+    delete next[key]
+    changed = true
+  }
+  if (Array.isArray(next['findings'])) {
+    let findingsChanged = false
+    const findings = (next['findings'] as unknown[]).map((finding) => {
+      if (!isRecord(finding)) return finding
+      const line = finding['line']
+      if (typeof line !== 'number' || isValidFindingLine(line)) return finding
+      const cleaned = { ...finding }
+      delete cleaned['line']
+      findingsChanged = true
+      return cleaned
+    })
+    if (findingsChanged) {
+      next['findings'] = findings
+      changed = true
+    }
+  }
+  return (changed ? next : task) as T
+}
+
+export function hasValidQualityTaskFields(value: Record<string, unknown>): boolean {
+  if (value['writeAuthorsComplete'] !== undefined && typeof value['writeAuthorsComplete'] !== 'boolean') return false
+  if (value['writeAuthors'] !== undefined && (!Array.isArray(value['writeAuthors']) || !value['writeAuthors'].every(nonemptyString) || new Set(value['writeAuthors']).size !== value['writeAuthors'].length)) return false
+  if (value['kind'] !== undefined && !(TASK_KINDS as readonly string[]).includes(value['kind'] as string)) return false
+  if (value['verdict'] !== undefined && !(REVIEW_VERDICTS as readonly string[]).includes(value['verdict'] as string)) return false
+  if (value['round'] !== undefined && !(Number.isSafeInteger(value['round']) && (value['round'] as number) >= 1)) return false
+  if (value['objective'] !== undefined && !nonemptyString(value['objective'])) return false
+  if (value['reviewedTaskId'] !== undefined && !nonemptyString(value['reviewedTaskId'])) return false
+  if (value['sourceTaskId'] !== undefined && !nonemptyString(value['sourceTaskId'])) return false
+  if (value['reviewedAttempt'] !== undefined && !(Number.isSafeInteger(value['reviewedAttempt']) && (value['reviewedAttempt'] as number) >= 0)) {
+    return false
+  }
+  const stringLists = ['inScope', 'outOfScope', 'acceptance', 'verify', 'deliverables', 'nonGoals', 'changedPaths', 'sourceFindingIds', 'findingSourceTaskIds', 'supersedes', 'coverageOf'] as const
+  for (const key of stringLists) {
+    if (value[key] === undefined) continue
+    if (!Array.isArray(value[key]) || !(value[key] as unknown[]).every(nonemptyString)) return false
+  }
+  if (value['findings'] !== undefined) {
+    if (!Array.isArray(value['findings']) || !value['findings'].every(isReviewFinding)) return false
+    const ids = (value['findings'] as ReviewFinding[]).map((finding) => finding.id)
+    if (new Set(ids).size !== ids.length) return false
+  }
+  if (value['acceptanceResults'] !== undefined) {
+    if (!Array.isArray(value['acceptanceResults']) || !value['acceptanceResults'].every(isAcceptanceResult)) return false
+  }
+  if (value['commandsRun'] !== undefined) {
+    if (!Array.isArray(value['commandsRun']) || !value['commandsRun'].every(isCommandResult)) return false
+  }
+  if (value['supplementalEvidence'] !== undefined && (!Array.isArray(value['supplementalEvidence']) || !value['supplementalEvidence'].every(isTaskEvidence))) return false
+  if (value['revisions'] !== undefined) {
+    if (!Array.isArray(value['revisions']) || !value['revisions'].every(isTaskRevision)) return false
+  }
+  if (value['reviewedArtifacts'] !== undefined
+    && (!Array.isArray(value['reviewedArtifacts']) || !value['reviewedArtifacts'].every(isArtifactDigest))) return false
+  if (value['reviewedGaps'] !== undefined
+    && (!Array.isArray(value['reviewedGaps']) || value['reviewedGaps'].length === 0 || !value['reviewedGaps'].every(isArtifactScopeGap))) return false
+  if (value['reviewedScope'] !== undefined && !nonemptyStringList(value['reviewedScope'])) return false
+  if (value['reviewedDuringDrift'] !== undefined && !nonemptyStringList(value['reviewedDuringDrift'])) return false
+  if (value['contractSnapshot'] !== undefined && !isArtifactSnapshot(value['contractSnapshot'])) return false
+  if (value['verdictStartSnapshot'] !== undefined && !isArtifactSnapshot(value['verdictStartSnapshot'])) return false
+  return true
+}
+
+export function isTaskEvidence(value: unknown): value is TaskEvidence {
+  if (!isRecord(value)) return false
+  return typeof value['at'] === 'number' && Number.isFinite(value['at'])
+    && nonemptyString(value['by']) && Number.isSafeInteger(value['attempt']) && (value['attempt'] as number) >= 0
+    && (value['attemptId'] === undefined || nonemptyString(value['attemptId']))
+    && (value['note'] === undefined || nonemptyString(value['note']))
+    && (value['acceptanceResults'] === undefined || (Array.isArray(value['acceptanceResults']) && value['acceptanceResults'].every(isAcceptanceResult)))
+    && (value['commandsRun'] === undefined || (Array.isArray(value['commandsRun']) && value['commandsRun'].every(isCommandResult)))
+    && (value['note'] !== undefined || (Array.isArray(value['acceptanceResults']) && value['acceptanceResults'].length > 0) || (Array.isArray(value['commandsRun']) && value['commandsRun'].length > 0))
+}
+
+/** Append observations without mutating the original result or its completion time. */
+
+export function appendTaskEvidence(task: TeamTask, input: QualityCompletionUpdate & { evidence_note?: string }, by: string): boolean {
+  if (!TERMINAL_TASK_STATUSES.includes(task.status)) throw new Error('supplemental evidence requires a terminal task')
+  // Key order must not turn a retried JSON object into a different observation.
+  const stable = (value: unknown): string => JSON.stringify(value, (_key, item) =>
+    typeof item === 'object' && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)
+  for (const key of ['status', 'output', 'verdict', 'findings', 'changedPaths'] as const) {
+    if (input[key] !== undefined && stable(input[key]) !== stable(task[key])) {
+      throw new Error(`terminal task ${task.id} is immutable: cannot change ${key}; append evidence with evidence_note, acceptanceResults or commandsRun instead. Do not reclaim or redo completed work.`)
+    }
+  }
+  const prior = (task.supplementalEvidence ?? []).filter(row => row.by === by && row.attempt === (task.attempt ?? 0) && row.attemptId === task.attemptId)
+  const freshItems = <T>(items: T[] | undefined, existing: T[]): T[] => {
+    const seen = new Set(existing.map(stable))
+    return (items ?? []).filter(item => { const key = stable(item); if (seen.has(key)) return false; seen.add(key); return true })
+  }
+  const acceptanceResults = freshItems(input.acceptanceResults, [...task.acceptanceResults ?? [], ...prior.flatMap(row => row.acceptanceResults ?? [])])
+  const commandsRun = freshItems(input.commandsRun, [...task.commandsRun ?? [], ...prior.flatMap(row => row.commandsRun ?? [])])
+  const trimmed = input.evidence_note?.trim()
+  const note = trimmed && !prior.some(row => row.note === trimmed) ? trimmed : undefined
+  if (!note && acceptanceResults.length === 0 && commandsRun.length === 0) return false
+  // Name the offending field instead of the aggregate `isTaskEvidence` verdict:
+  // a rejected append must tell the caller which value to fix, exactly as the
+  // tool parser does before this point (CORE-D).
+  for (const item of commandsRun) {
+    if (item.exitCode !== undefined && !Number.isSafeInteger(item.exitCode)) {
+      throw new Error(`commandsRun[${commandsRun.indexOf(item)}].exitCode must be a safe integer (got ${JSON.stringify(item.exitCode)})`)
+    }
+  }
+  const entry: TaskEvidence = { at: Date.now(), by, attempt: task.attempt ?? 0,
+    ...task.attemptId === undefined ? {} : { attemptId: task.attemptId },
+    ...note === undefined ? {} : { note },
+    ...acceptanceResults.length === 0 ? {} : { acceptanceResults },
+    ...commandsRun.length === 0 ? {} : { commandsRun },
+  }
+  if (!isTaskEvidence(entry)) throw new Error('invalid supplemental evidence')
+  task.supplementalEvidence = [...task.supplementalEvidence ?? [], entry]
+  return true
+}
+
