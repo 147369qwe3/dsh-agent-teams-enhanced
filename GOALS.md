@@ -41,10 +41,18 @@
 
 修复后全套验收（pnpm verify）通过。产品行为未变，只更新了测试刻度。
 
-## 阶段三（下一阶段，暂不启动）
+## 阶段三（已完成本轮范围）
 
-学习外部机制，只学四个：antigravity-preset 的工作目录隔离、OpenAI Agents SDK 的交接语义、
-spec-kit 的需求转任务、goal-loop 的验收接入。输出是判断，不是代码。
+学习外部机制，判断见 `STAGE3.md`。实施按用户批准顺序 ③ → ④ → ①，各一次提交：
+
+- [x] ③ 结构化交接单：`reassign_task` 可选 handoff 信封（done/remaining/pitfalls），
+  持久化 + 注入继任者提示词 + status 可见；bare reassign 清除旧简报（提交 3f50162）
+- [x] ④ 拆任务纪律进协议：阶段结构 / 并行判据（文件不相交）/ 确切路径 / MVP 首切片先验，
+  进 qualityPlanningPrompt 与协议第 3 条（提交 8c05f90）
+- [x] ① worktree 隔离：只出设计文档 `docs/worktree-design.md`，不实施（大手术，先有落地/合并工序设计）
+- [—] goal-loop 验收接入：用户明确搁置，不做任何开发
+
+每步验收：pnpm build → 真实数据基准一致 → pnpm verify 全绿。
 
 ---
 
