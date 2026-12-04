@@ -3,7 +3,7 @@
 // 验收失败回滚、归档清理保留未合并分支、create 前置检查、durable 守卫。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, readFile, access, chmod } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile, access, chmod, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 import { createTeamDir, readTeam } from '../lib/state.js'
 import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
-import { ensureWorktree, worktreeBranch, worktreePath, landMemberBranch, cleanupTeamWorktrees } from '../lib/worktree.js'
+import { ensureWorktree, worktreeBranch, worktreePath, landMemberBranch, cleanupTeamWorktrees, normalizeWorktreeInclude, parseWorktreeInclude } from '../lib/worktree.js'
 
 const execFileAsync = promisify(execFile)
 const git = async (cwd, args) => (await execFileAsync('git', args, { cwd })).stdout.trim()
@@ -159,8 +159,44 @@ test('cleanup keeps a merged copy that still holds uncommitted work', async (t) 
   assert.equal(await readFile(join(path, 'leftover.txt'), 'utf8'), 'never committed\n')
 })
 
-async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD } = {}) {
-  const workspace = await tempDir(t, 'wt-tool-')
+test('parseWorktreeInclude ignores blank lines and comments', () => {
+  assert.deepEqual(parseWorktreeInclude('# local prerequisites\n\n.env\n  deps/  \n# trailing\n'), ['.env', 'deps/'])
+})
+
+test('normalizeWorktreeInclude keeps unique relative entries and refuses escapes', () => {
+  const workspace = join(tmpdir(), 'wt-norm-workspace')
+  const stateRoot = join(workspace, '.agent-teams')
+  assert.deepEqual(
+    normalizeWorktreeInclude(workspace, stateRoot, [' .env ', 'deps/', './.env.local', 'deps', 'assets\\generated']),
+    ['.env', 'deps', '.env.local', 'assets/generated'],
+  )
+  assert.throws(() => normalizeWorktreeInclude(workspace, stateRoot, ['../outside']), /inside the workspace/u)
+  assert.throws(() => normalizeWorktreeInclude(workspace, stateRoot, [join(workspace, '.env')]), /absolute path/u)
+  assert.throws(() => normalizeWorktreeInclude(workspace, stateRoot, ['.git/config']), /\.git/u)
+  assert.throws(() => normalizeWorktreeInclude(workspace, stateRoot, ['.agent-teams/state.json']), /state directory/u)
+})
+
+test('ensureWorktree seeds included ignored files and directories into a fresh copy', async (t) => {
+  const workspace = await tempDir(t, 'wt-include-')
+  await initRepo(workspace)
+  // Local exclude keeps the prerequisites out of git without dirtying the tree.
+  await writeFile(join(workspace, '.git', 'info', 'exclude'), '.env\ndeps/\n')
+  await writeFile(join(workspace, '.env'), 'SECRET=42\n')
+  await mkdir(join(workspace, 'deps'), { recursive: true })
+  await writeFile(join(workspace, 'deps', 'lib.txt'), 'dependency\n')
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a', ['.env', 'deps', 'missing.txt'])
+  assert.equal(await readFile(join(path, '.env'), 'utf8'), 'SECRET=42\n')
+  assert.equal(await readFile(join(path, 'deps', 'lib.txt'), 'utf8'), 'dependency\n')
+  assert.equal(await readFile(join(path, 'file.txt'), 'utf8'), 'base\n')
+  await assert.rejects(access(join(path, 'missing.txt')))
+  // A reused copy keeps its own state; seeding is a creation-time step only.
+  await writeFile(join(path, '.env'), 'CHANGED\n')
+  assert.equal(await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a', ['.env']), path)
+  assert.equal(await readFile(join(path, '.env'), 'utf8'), 'CHANGED\n')
+})
+
+async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD } = {}) {  const workspace = await tempDir(t, 'wt-tool-')
   if (gitRepo) {
     await initRepo(workspace)
     if (dirty) await writeFile(join(workspace, 'dirty.txt'), 'uncommitted\n')
@@ -222,10 +258,25 @@ test('create rejects isolation without a git repo or with a dirty tree, accepts 
     dirty.call('agent_teams_create', { name: 'Dirty Git', isolation: 'worktree' }),
     /clean git tree/u,
   )
+  const noIsolation = await toolFixture(t, { isolation: false })
+  await assert.rejects(
+    noIsolation.call('agent_teams_create', { name: 'Include Without Isolation', worktree_include: ['.env'] }),
+    /only available with isolation/u,
+  )
   const clean = await toolFixture(t, { isolation: false })
   const result = await clean.call('agent_teams_create', { name: 'Clean Git', isolation: 'worktree' })
   assert.equal(result.isolation, 'worktree')
   assert.equal((await readTeam(clean.stateRoot, result.team_id)).isolation, 'worktree')
+
+  const include = await toolFixture(t, { isolation: false })
+  await writeFile(join(include.workspace, '.git', 'info', 'exclude'), '.env\n')
+  await writeFile(join(include.workspace, '.env'), 'SECRET=1\n')
+  await writeFile(join(include.workspace, '.worktreeinclude'), '# seed\n.env\n\nassets/\n')
+  await git(include.workspace, ['add', '.worktreeinclude'])
+  await git(include.workspace, ['commit', '-m', 'add worktree include'])
+  const included = await include.call('agent_teams_create', { name: 'Include Team', isolation: 'worktree', worktree_include: ['local/'] })
+  assert.deepEqual(included.worktree_include, ['.env', 'assets', 'local'])
+  assert.deepEqual((await readTeam(include.stateRoot, included.team_id)).isolationInclude, ['.env', 'assets', 'local'])
 })
 
 test('land tool marks tasks landed only after main-tree verification passes', async (t) => {

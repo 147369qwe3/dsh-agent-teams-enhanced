@@ -11,7 +11,7 @@ import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { isEmptyInlinePlan } from './tools-plan.ts'
 import { extractCleanPlan, loadPreflightApproval, loadPreflightDraft } from './tools-preflight.ts'
 import { initializeProfileTeam } from './tools-profile.ts'
-import { assertGitReady } from './worktree.ts'
+import { assertGitReady, normalizeWorktreeInclude, readWorktreeInclude } from './worktree.ts'
 import { type TeamState } from './types.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
@@ -57,6 +57,11 @@ export function registerCreateTool(env: ToolEnv): void {
         enum: ['worktree'],
         description: 'Opt-in worktree isolation: members work in independent git copies; results land through agent_teams_land with verification re-run in the main workspace. Requires a git repository with a clean tree. Defaults to off.',
       },
+      worktree_include: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Workspace-relative gitignored files or directories (for example .env or local generated assets) to copy into every new member copy. Requires isolation:"worktree". Entries from a committed .worktreeinclude file are added too.',
+      },
     },
     output: {
       schema: {
@@ -70,6 +75,7 @@ export function registerCreateTool(env: ToolEnv): void {
           phase: { type: 'string', required: true },
           rerun_checks: { type: 'boolean' },
           isolation: { type: 'string' },
+          worktree_include: { type: 'array', items: { type: 'string' } },
           profile: { type: 'string' },
           task_planning: { type: 'string' },
           quality_gates: { type: 'string' },
@@ -84,6 +90,7 @@ export function registerCreateTool(env: ToolEnv): void {
           : `Team "${value.team_name}" created (id ${value.team_id}) under ${value.state_dir}. You are the captain.`)
           + (value.rerun_checks === true ? '\nVerification rerun: on — the plugin re-runs verification commands itself; self-reported results are not trusted.' : '')
           + (value.isolation === 'worktree' ? '\nWorktree isolation: on — members work in independent git copies; land results with agent_teams_land.' : '')
+          + (value.worktree_include === undefined ? '' : `\nWorktree include: ${value.worktree_include.join(', ')} — copied into every new member copy.`)
           + (value.quality_gates === undefined ? '' : `\nQuality gates: ${value.quality_gates}`)
           + (value.tasks === undefined ? '' : '\n' + value.tasks.map(task => `${task.task_id} [${task.seed_id}]: ${task.subject}; assignee=${task.assignee ?? 'unassigned'}; dependencies=${task.dependencies.join(',')}`).join('\n')),
       }],
@@ -114,6 +121,13 @@ export function registerCreateTool(env: ToolEnv): void {
       const teamId = sanitizeKey(teamName)
       // Isolation is a physical precondition, checked before anything is written.
       if (args.isolation === 'worktree') await assertGitReady(workspace)
+      if (args.worktree_include !== undefined && args.isolation !== 'worktree') throw new Error('worktree_include is only available with isolation:"worktree"')
+      const worktreeInclude = args.isolation === 'worktree'
+        ? normalizeWorktreeInclude(workspace, stateRoot, [
+            ...await readWorktreeInclude(workspace),
+            ...args.worktree_include ?? [],
+          ])
+        : []
       const staged = args.approval === 'required'
       const approved = await loadPreflightApproval(stateRoot, captain.id)
       const outstandingDraft = await loadPreflightDraft(stateRoot, captain.id)
@@ -188,6 +202,10 @@ export function registerCreateTool(env: ToolEnv): void {
           created.state.isolation = 'worktree'
           flagsChanged = true
         }
+        if (worktreeInclude.length > 0 && created.state.isolationInclude === undefined) {
+          created.state.isolationInclude = worktreeInclude
+          flagsChanged = true
+        }
         if (flagsChanged) await writeTeam(stateRoot, created.state)
         try {
           await scheduler.kickTeam(workspace, created.state.id, await liveLeadAnchorAgent(ctx, created.state, captain))
@@ -240,6 +258,7 @@ export function registerCreateTool(env: ToolEnv): void {
           phase: snapshot.phase ?? 'running',
           ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
           ...snapshot.isolation === undefined ? {} : { isolation: snapshot.isolation },
+          ...snapshot.isolationInclude === undefined ? {} : { worktree_include: snapshot.isolationInclude },
           // A bare team carries no profile: no protocol excerpt reaches its
           // members, and every task it creates defaults to kind=work. Say it
           // once, at creation, instead of letting 17 ungated tasks later read
@@ -255,6 +274,7 @@ export function registerCreateTool(env: ToolEnv): void {
         phase: snapshot.phase ?? 'running',
         ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
         ...snapshot.isolation === undefined ? {} : { isolation: snapshot.isolation },
+        ...snapshot.isolationInclude === undefined ? {} : { worktree_include: snapshot.isolationInclude },
         ...snapshot.profile === undefined ? {} : { profile: snapshot.profile.name },
         task_planning: snapshot.profile?.taskPlanning ?? 'seed',
         members: snapshot.members.map((member) => ({

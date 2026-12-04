@@ -1,6 +1,6 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：补完 worktree 落地安全缺口（未提交成果静默丢失）后。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：补完落地安全缺口与副本补种（include）后。
 
 ## 产品与仓库事实
 
@@ -53,6 +53,13 @@ ESM 中文路径用 fileURLToPath。
   用真实 git 复现修复前后行为。真实小团（IsoTrial，2 成员，隔离开）跑通：
   未提交时 land 拒绝 → 提交后 land 成功 → 主树文件与合并提交都在；无 git 身份时
   land 曾误报"冲突"，已修。
+- worktree 副本补种（2026-12-04 晚，见本次提交）：新副本只含 git 跟踪的文件，被 ignore
+  的本地前置（.env、本地配置、生成物）默认缺失。create 新增 `worktree_include` 参数，
+  并读取 workspace 根下已提交的 `.worktreeinclude`（每行一个相对路径，`#` 注释），两者
+  合并去重后快照进 `state.isolationInclude`，派工时传给 `ensureWorktree`，只在新建副本
+  时复制一次。路径校验拒绝绝对路径、`..` 逃逸、`.git` 与状态目录；缺失条目跳过；目录
+  递归合并、已有条目（含被跟踪文件）不覆盖；符号链接按链接复制。status/create 返回都
+  带 `worktree_include`；state 守卫校验其形状。测试 `worktree-isolation.test.mjs` 11→14 项。
 
 ## 未完成 / 下一步
 
@@ -64,10 +71,12 @@ ESM 中文路径用 fileURLToPath。
   - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
 - 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
   （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行；
-  副本有未提交改动时 land 会拒绝，成员必须先 commit。
+  副本有未提交改动时 land 会拒绝，成员必须先 commit；include 只在新建副本时补种，
+  之后主工作区的改动不会自动同步进副本，符号链接按链接复制（pnpm 的相对链接布局可用，
+  绝对链接或原生依赖可能需要在副本里重装）。
 - **已识别的短板（下一轮优先）**：
-  1. 副本不带 gitignored 文件（.env/依赖），成员在副本跑环境相关 verify 会失败
-     → 补 include 清单机制（参考 Claude Code .worktreeinclude）；
+  1. ~~副本不带 gitignored 文件（.env/依赖），成员在副本跑环境相关 verify 会失败~~
+     已修（include 机制，见上）；node_modules 这类大目录会被整份复制，耗时需实测。
   2. ~~cleanup 对"分支已合并但副本有未提交改动"会 force 删除~~ 已修（见上）。
   详见 docs/research-2026-12-04.md 第四节。
 ## 关键文件地图

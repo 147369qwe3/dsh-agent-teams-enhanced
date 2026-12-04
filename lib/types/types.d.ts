@@ -474,6 +474,13 @@ export interface TeamState {
      * compatibility with older teams).
      */
     isolation?: 'worktree';
+    /**
+     * Opt-in worktree isolation seed: workspace-relative ignored files and
+     * directories copied into every new member copy (`.env`, local config,
+     * generated assets). Snapshotted at creation; later edits do not affect
+     * existing copies. Missing means none.
+     */
+    isolationInclude?: string[];
 }
 /** Consult Envelope 版本。 */
 export type ConsultEnvelopeVersion = '0.1.0';

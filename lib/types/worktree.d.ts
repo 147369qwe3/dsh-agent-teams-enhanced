@@ -1,9 +1,22 @@
 export declare function worktreeBranch(teamId: string, memberName: string): string;
 export declare function worktreePath(stateRoot: string, teamId: string, memberName: string): string;
+/** Optional file listing gitignored paths that every new member copy is seeded with. */
+export declare const WORKTREE_INCLUDE_FILE = ".worktreeinclude";
+export declare function parseWorktreeInclude(text: string): string[];
+export declare function readWorktreeInclude(workspace: string): Promise<string[]>;
+/**
+ * Workspace-relative paths only: absolute paths, `..` escapes and `.git` are
+ * refused, and the team state directory never rides along into a copy.
+ */
+export declare function normalizeWorktreeInclude(workspace: string, stateRoot: string, entries: readonly string[]): string[];
 /** The workspace must be a git repository with a clean tree before isolation or landing. */
 export declare function assertGitReady(workspace: string): Promise<void>;
-/** Idempotent: reuse an existing copy, recreate a missing one from the branch or HEAD. */
-export declare function ensureWorktree(workspace: string, stateRoot: string, teamId: string, memberName: string): Promise<string>;
+/**
+ * Idempotent: reuse an existing copy, recreate a missing one from the branch or
+ * HEAD. A fresh copy is seeded with the ignored prerequisites listed in
+ * `include`; a reused copy keeps whatever it already has.
+ */
+export declare function ensureWorktree(workspace: string, stateRoot: string, teamId: string, memberName: string, include?: readonly string[]): Promise<string>;
 /** Porcelain status of one copy: empty means nothing would be lost if the copy is removed. */
 export declare function uncommittedWork(worktree: string): Promise<string[]>;
 export interface LandResult {
