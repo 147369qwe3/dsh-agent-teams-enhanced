@@ -492,11 +492,29 @@ try {
   check('failed upstream does not unlock the next configured stage',
     (await readTeam(stateRoot, 'profile-demo'))?.tasks[1]?.status === 'pending'
       && !deliveries.some(delivery => delivery.childId === implementer?.id && String(delivery.content?.[0]?.text ?? '').includes('Implement')))
-  await call('agent_teams_reassign_task', { task_id: firstSeed.id, assignee: 'analyst', reason: 'retry after user answer' })
-  const retryClaim = await call('agent_teams_claim_task', { task_id: firstSeed.id }, analyst)
-  await call('agent_teams_update_task', { task_id: firstSeed.id, status: 'in_progress', attempt_id: retryClaim.attempt_id }, analyst)
+  // 本产品规则：终态任务不可改派（ENHANCED #8）。失败任务的重试正路是
+  // supersedes 开新一轮：先钉住拒绝改派，再走 建替代任务 → 改下游依赖 → 完成替代。
+  let reassignRejection = ''
+  try {
+    await call('agent_teams_reassign_task', { task_id: firstSeed.id, assignee: 'analyst', reason: 'retry after user answer' })
+  } catch (error) {
+    reassignRejection = String(error?.message ?? error)
+  }
+  check('failed task is immutable; retry must open a superseding round',
+    /immutable/u.test(reassignRejection))
+  const downstreamSeed = (await readTeam(stateRoot, 'profile-demo')).tasks[1]
+  const retrySeed = await call('agent_teams_create_task', {
+    subject: 'Confirm scope (retry round)',
+    assignee: 'analyst',
+    supersedes: [firstSeed.id],
+  })
+  await call('agent_teams_edit_plan', {
+    operations: [{ action: 'update_task', task_id: downstreamSeed.id, dependencies: [retrySeed.task_id] }],
+  })
+  const retryClaim = await call('agent_teams_claim_task', { task_id: retrySeed.task_id }, analyst)
+  await call('agent_teams_update_task', { task_id: retrySeed.task_id, status: 'in_progress', attempt_id: retryClaim.attempt_id }, analyst)
   await call('agent_teams_update_task', {
-    task_id: firstSeed.id,
+    task_id: retrySeed.task_id,
     status: 'completed',
     attempt_id: retryClaim.attempt_id,
     output: 'Scope confirmed: ship the tiny demo.',
@@ -512,9 +530,9 @@ try {
   const secondText = Array.isArray(secondAssignment?.content)
     ? secondAssignment.content.map(block => block.text ?? '').join('\n')
     : String(secondAssignment?.content ?? '')
-  check('downstream assignment includes dependency output and seed id',
+  check('downstream assignment includes dependency output and the supersede trail survives',
     secondText.includes('Scope confirmed')
-      && secondText.includes('[requirements]'))
+      && (await readTeam(stateRoot, 'profile-demo')).tasks.some(item => (item.supersedes ?? []).includes(firstSeed.id)))
   await call('agent_teams_send_message', { to: 'implementer', content: 'stop and wait for a user answer' })
   const deliveriesAfterMail = deliveries.length
   await call('agent_teams_status', {})

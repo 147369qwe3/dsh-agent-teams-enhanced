@@ -29,13 +29,17 @@
 
 完成标志：拆出的每个文件不超过 600 行；基准全绿；行为与拆分前一致。
 
-### 拆分后发现的存量问题（非拆分造成，均已用基线版编译产物复测确认）
+### 拆分后发现的存量问题（非拆分造成，均已用基线版编译产物复测确认；已修复）
 
 1. `scripts/lifecycle-verify.mjs`（含 --modern-harness / --delivery-harness 两个变体）：
-   期望「失败任务可以改派重试」，但本产品现行规则是「终态任务不可改派，须用 supersedes 开新一轮」。
-2. `scripts/capabilities.test.mjs`：10 项断言与现行协议文本不符（基线同样 8 过 10 挂）。
+   老测试期望「失败任务可以改派重试」，与本产品「终态任务不可改派，须用 supersedes 开新一轮」
+   的规则冲突。处理：保留产品规则，测试改走正路（钉住拒绝改派 → 建 supersedes 替代任务 →
+   edit_plan 改下游依赖 → 完成替代 → 下游正常派遣）。
+2. `scripts/capabilities.test.mjs`：两处旧刻度——协议文案断言停留在增强前
+   （`the user's goal as description`），工具数写死 15（现行 16）。处理：文案断言更新为现行
+   协议并加钉 supersedes/Closing 两条增强；工具数改为 TEAM_TOOL_NAMES.length 动态取值。
 
-待决策：把老测试改成符合现行规则，或另议。除此之外，验收链其余全部段落通过。
+修复后全套验收（pnpm verify）通过。产品行为未变，只更新了测试刻度。
 
 ## 阶段三（下一阶段，暂不启动）
 
