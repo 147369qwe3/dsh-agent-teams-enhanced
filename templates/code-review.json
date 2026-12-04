@@ -1,0 +1,23 @@
+{
+  "memberMaxDepth": 0,
+  "toolPolicies": {
+    "at-local-read": { "allow": ["read", "glob", "grep"] }
+  },
+  "profiles": {
+    "code-review": {
+      "description": "三成员只读代码审查：正确性与风险并行，裁决者核查和去重；seed任务为work。",
+      "taskPlanning": "seed",
+      "protocol": "启动前队长在目标/任务描述中明确仓库、基线revision、变更范围和排除项。仅做审查，不自动修复。两个审查者按不同检查清单分工；arbiter合并重复发现。报告前置结论、证据、风险、下游动作，建议1500字符以内；完成更新后向队长报告一次。这里的seed任务都是work；需要正式评审时另建kind=review任务并填reviewedTaskId，宿主会校验依赖边与评审人身份。",
+      "members": [
+        { "name": "correctness", "role": "检查行为正确性、边界条件、兼容性与测试覆盖。", "tool_policy": "at-local-read", "executionPrompt": "核对声明行为与调用链；只报告有文件/行和触发条件的发现，不重复承担安全清单。" },
+        { "name": "risk", "role": "检查输入处理、权限边界、数据泄露、资源释放和回归风险。", "tool_policy": "at-local-read", "executionPrompt": "关注安全与运行风险，说明前提、影响和证据；不得将猜测写成已复现事实。" },
+        { "name": "arbiter", "role": "复核证据、裁定严重性、去重并形成统一报告。", "tool_policy": "at-local-read", "executionPrompt": "利用上游发现定向复核，不从头重复全仓审查。只能做静态核查；需要运行验证的发现标记待验证并说明方法，不声称已执行。" }
+      ],
+      "tasks": [
+        { "id": "correctness", "subject": "检查正确性与兼容性", "assignee": "correctness", "description": "在队长指定基线与范围内做静态审查。每条发现提供稳定ID、文件与行、触发条件、影响、建议及确定性。", "dependencies": [] },
+        { "id": "risk", "subject": "检查安全与回归风险", "assignee": "risk", "description": "按风险清单独立静态审查同一基线；区分事实和推断，记录尚需动态验证的条件。", "dependencies": [] },
+        { "id": "consolidate", "subject": "复核并合并审查结果", "assignee": "arbiter", "description": "读取两份依赖结果和定位到的源码，合并重复项，清除可证伪误报，给出统一严重性、未验证项及修复建议。", "dependencies": ["correctness", "risk"] }
+      ]
+    }
+  }
+}

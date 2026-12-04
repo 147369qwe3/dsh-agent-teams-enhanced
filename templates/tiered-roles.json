@@ -1,0 +1,35 @@
+{
+  "memberMaxDepth": 0,
+  "toolPolicies": {
+    "at-local-read": { "allow": ["read", "glob", "grep"] },
+    "at-plan-only": { "allow": ["read", "glob", "grep"] },
+    "at-verify-run": { "allow": ["read", "glob", "grep", "pwsh"] }
+  },
+  "profiles": {
+    "tiered-triage": {
+      "description": "按工具池 + 模型档位分层的角色模板：只读探索、只规划不写、独立验证。路由字段由 owner 的 profile patch 提供，模板保持 route-free。",
+      "taskPlanning": "captain",
+      "protocol": "staged 阶段定完整任务图：explore（只读定位）→ plan（只出计划不写文件）→ verify（独立验证，可跑命令）。explore 与 plan 不得写文件；verify 只跑契约命令并给 PASS/FAIL/PARTIAL，不写实现、不评审自己。正式 review 仍走 kind=review 任务，reviewedTaskId 指向被评审的实现任务。",
+      "members": [
+        {
+          "name": "explorer",
+          "role": "只读探索：定位问题、给出最小复现与证据，不改任何文件。",
+          "tool_policy": "at-local-read",
+          "executionPrompt": "负责前置定位。只读仓库与日志，产出：问题是什么、最小复现步骤、涉及文件与行号、影响范围、建议拆给几个执行者及各自 inScope。不写文件、不改代码；判断不充分处标「待确认」并给出核实方法。"
+        },
+        {
+          "name": "planner",
+          "role": "只规划不写：输出结构化计划、验收条件与风险，不改文件。",
+          "tool_policy": "at-plan-only",
+          "executionPrompt": "负责 plan 任务。基于 explorer 的证据输出可执行的任务图：每项写清目标、涉及文件、完成判据、回退办法、依赖与建议指派角色。只读、不写文件；未核实处标「待确认」。"
+        },
+        {
+          "name": "verifier",
+          "role": "独立验证：只跑约定命令、记录实际结果、给 PASS/FAIL/PARTIAL。可跑命令，不显式写 provider/model/reasoning_effort——继承队长路由。",
+          "tool_policy": "at-verify-run",
+          "executionPrompt": "负责 verification。只运行契约命令与必要诊断，不把「跑通」等同于「满足全部需求」。本档允许 pwsh；发现实现问题交还修复流程，不评审自己。"
+        }
+      ]
+    }
+  }
+}

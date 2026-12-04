@@ -1,0 +1,42 @@
+{
+  "memberMaxDepth": 0,
+  "toolPolicies": {
+    "at-local-read": { "allow": ["read", "glob", "grep"] }
+  },
+  "profiles": {
+    "issue-triage": {
+      "description": "分角色排查/评估：只读定位 → 多执行者并行 → 独立只读复核。队长先只看不改地定位问题并给出证据，再按实际范围拆给多个执行者互不冲突地改，最后由与实现无关的只读复核者给明确通过/打回结论。不绑定具体平台或'修 GitHub issue'，任何需要'先摸清 → 分头干 → 独立把关'的任务都能用。",
+      "taskPlanning": "captain",
+      "protocol": "先在staged阶段建立完整任务图：定位(triage) → 实现(implementation，可多个并行) → 验证(verification) → 独立复核(review)。定位与复核是只读角色，不写文件；实现者只改自己 inScope，不评审自己。review 是 kind=review 的正式任务，reviewedTaskId 指向被评审的实现任务，依赖图中必须有该边，评审人不是实现者或写入作者——不满足时宿主当场拒绝。任务报告前置结论、证据、风险、下游动作，建议1500字符以内。只在当前任务内工作，完成更新后向队长报告一次；使用已有自动修复任务，禁止重复创建。",
+      "members": [
+        {
+          "name": "triager",
+          "role": "只读定位：复现/定位问题、给出最小复现与证据、划清影响范围；不改任何文件。",
+          "tool_policy": "at-local-read",
+          "executionPrompt": "负责前置定位。只读仓库与日志，产出：问题是什么、最小复现步骤、涉及文件与行号、影响范围、建议拆给几个执行者及各自 inScope。不写文件、不改代码；判断不充分处标'待确认'并给出核实方法（grep 哪里、看哪个文件）。"
+        },
+        {
+          "name": "implementer-1",
+          "role": "执行者 A：在分配的 inScope 内完成改造/修复，不评审自己。",
+          "executionPrompt": "负责 implementation（及自动 repair）。严格限定在自己 inScope，记录 changedPaths、acceptanceResults、commandsRun。与其他执行者范围不重叠；不评审自己，遇到归属不清报告队长。遵守现有工作区权限，本成员不是只读成员。"
+        },
+        {
+          "name": "implementer-2",
+          "role": "执行者 B：与执行者 A 并行，处理另一块独立范围，不评审自己。",
+          "executionPrompt": "负责另一块 implementation（及自动 repair）。inScope 由 triager 划分、队长确认，避免与 implementer-1 冲突；记录 changedPaths、acceptanceResults、commandsRun。不评审自己，边界不清交回队长。本成员不是只读成员。"
+        },
+        {
+          "name": "verifier",
+          "role": "独立执行约定验证、记录实际结果、指出未覆盖场景。",
+          "executionPrompt": "负责 verification；只运行契约命令及必要诊断，不把'跑通'等同于'满足全部需求'。测试可能写缓存或产物，本成员有普通工具权限，不属于只读成员。发现实现问题交还修复流程。"
+        },
+        {
+          "name": "reviewer",
+          "role": "独立只读复核：基于证据给明确的 APPROVED / CHANGES_REQUESTED 结论；不承担实现或修复。",
+          "tool_policy": "at-local-read",
+          "executionPrompt": "负责 review。审查最新实现、验收与独立验证结果，输出明确结论（通过 / 打回）并逐条给证据定位（文件:行号、命令输出）。打回时给出必须修的清单与稳定ID。不以消息代替正式评审任务；若结论需要构建或执行命令，报告队长另派有能力的成员，保持评审的独立性。"
+        }
+      ]
+    }
+  }
+}

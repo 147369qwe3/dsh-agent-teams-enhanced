@@ -1,0 +1,195 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { evaluateQualityCompletion, qualityGateSummary } from '../lib/quality-gates.js'
+import { createTeamDir } from '../lib/state.js'
+import { registerAgentTeamsTools } from '../lib/tools.js'
+
+const verdicts = ['pass', 'needs_revision', 'reject']
+
+function implementation(kind = 'implementation') {
+  return {
+    id: 'A', subject: 'A', kind, status: 'in_progress', dependencies: [], attempt: 1,
+    createdAt: 0, updatedAt: 0, acceptance: ['A'], verify: ['node test/a'], inScope: ['src/'],
+  }
+}
+
+/**
+ * A verdict is the review gate's judgement. Before this rule, `update_task`
+ * stored `args.verdict` on any task and the gate returned ok for kind=work
+ * before it ever looked at the verdict, so a team could display
+ * "verdict pass" on a task that bound no bytes and that no gate judged. Two
+ * days of real usage left six such records across three teams.
+ */
+test('verdict scope: a verdict is refused on every kind that carries no judgement', () => {
+  for (const kind of ['work', 'implementation', 'verification', 'repair', 'integration']) {
+    const task = kind === 'work'
+      ? { id: 'W', subject: 'W', kind, status: 'in_progress', dependencies: [], attempt: 1 }
+      : implementation(kind)
+    for (const verdict of verdicts) {
+      const outcome = evaluateQualityCompletion(task, { status: 'completed', verdict })
+      assert.equal(outcome.ok, false, `${kind} accepted verdict=${verdict}`)
+      assert.match(outcome.error, /cannot record a verdict/u, kind)
+      assert.match(outcome.error, /kind=review/u, kind)
+    }
+  }
+})
+
+test('verdict scope: implementation is refused before its evidence rules answer', () => {
+  // The refusal must not depend on the evidence rules: a fully satisfiable
+  // implementation completion with a verdict is still wrong.
+  const outcome = evaluateQualityCompletion(implementation(), {
+    status: 'completed',
+    verdict: 'pass',
+    acceptanceResults: [{ criterion: 'A', status: 'passed' }],
+    commandsRun: [{ command: 'node test/a', status: 'passed', exitCode: 0 }],
+    changedPaths: ['src/a'],
+  })
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /cannot record a verdict/u)
+  // The same completion without the verdict is exactly what the gate wants.
+  assert.equal(evaluateQualityCompletion(implementation(), {
+    status: 'completed',
+    acceptanceResults: [{ criterion: 'A', status: 'passed' }],
+    commandsRun: [{ command: 'node test/a', status: 'passed', exitCode: 0 }],
+    changedPaths: ['src/a'],
+  }).ok, true)
+})
+
+test('verdict scope: review and requirements keep their verdict gate', () => {
+  const requirements = { id: 'R', subject: 'R', kind: 'requirements', status: 'in_progress', dependencies: [], attempt: 1, acceptance: ['A'] }
+  assert.equal(evaluateQualityCompletion(requirements, { status: 'completed', verdict: 'pass' }).ok, true)
+  assert.equal(evaluateQualityCompletion(requirements, { status: 'completed', verdict: 'needs_revision' }).ok, false)
+  // A review fails on the missing team context, not on the verdict rule: the
+  // refusal must stay inside the review/requirements lanes.
+  const review = { id: 'V', subject: 'V', kind: 'review', status: 'in_progress', dependencies: [], attempt: 1, reviewedTaskId: 'A' }
+  const outcome = evaluateQualityCompletion(review, { status: 'completed', verdict: 'pass' })
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.error, 'review completion requires team context')
+})
+
+test('verdict scope: a work task that already carries a legacy verdict still completes', () => {
+  // Historical records stay readable: the rule refuses a new verdict, it does
+  // not brick a task whose verdict is already on disk.
+  const legacy = { id: 'W', subject: 'W', kind: 'work', status: 'in_progress', dependencies: [], attempt: 1, verdict: 'pass' }
+  assert.equal(evaluateQualityCompletion(legacy, { status: 'completed' }).ok, true)
+})
+
+test('gate state: an all-work team reports the gate off and counts legacy verdicts', () => {
+  assert.deepEqual(
+    qualityGateSummary({ tasks: [{ id: 'a', kind: 'work', verdict: 'pass' }, { id: 'b' }] }),
+    { gates: 'off', gated_tasks: 0, work_tasks: 2, verdicts_on_ungated_tasks: 1 },
+  )
+  assert.deepEqual(
+    qualityGateSummary({ tasks: [{ id: 'a' }, { id: 'b', kind: 'implementation' }] }),
+    { gates: 'on', gated_tasks: 1, work_tasks: 1 },
+  )
+  assert.deepEqual(qualityGateSummary({ tasks: [] }), { gates: 'off', gated_tasks: 0, work_tasks: 0 })
+})
+
+/** Minimal real tool host, the same shape the strict-evidence suite uses. */
+function runtime(workspace) {
+  const definitions = new Map()
+  const captain = { id: 'captain', status: 'idle', options: { provider: 'fake', model: 'fake' }, session: { header: { cwd: workspace, seedLength: 0 }, events: [], append() {}, requestHeader() { return { config: { provider: 'fake', model: 'fake' } } } }, steer() {}, followup() {}, cancel() {}, whenIdle: async () => {} }
+  const ctx = {
+    effect: setup => setup(), on: () => () => {},
+    tools: { register: definition => definitions.set(definition.name, definition) },
+    agents: { list: () => [], get: id => id === 'captain' ? captain : undefined, listChildren: async () => [], listDescendants: async () => [] },
+    llm: { resolveCallConfig: async config => config, listModels: async () => [] },
+    subagents: { registerContinuableSetup: () => () => {}, listChildren: async () => [], listDescendants: async () => [], followup: async () => 'accepted', interrupt() {}, drainContinuableChildren: async () => {} },
+    logger: { debug() {}, warn() {} },
+  }
+  registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 0, maxMembers: 8, profiles: {}, toolPolicies: {} })
+  return {
+    definitions,
+    call: (name, args) => definitions.get(`agent_teams_${name}`).execute(args, { agent: captain, signal: new AbortController().signal }),
+  }
+}
+
+async function bareTeam(root, extra = {}) {
+  const team = { id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, taskSeq: 0, members: [], tasks: [], ...extra }
+  await createTeamDir(root, team)
+  return team
+}
+
+test('update_task: a verdict on a work task is refused and the state file does not move', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'verdict-scope-update-'))
+  const root = join(workspace, '.agent-teams')
+  try {
+    const rt = runtime(workspace)
+    const task = {
+      id: 't1', subject: '整理日志并汇报', kind: 'work', status: 'in_progress',
+      dependencies: [], attempt: 1, attemptId: 'attempt-1', createdAt: 0, updatedAt: 0,
+    }
+    await bareTeam(root, { tasks: [task], taskSeq: 1 })
+    const file = join(root, 'd', 'team.json')
+    const before = await readFile(file, 'utf8')
+    await assert.rejects(
+      rt.call('update_task', { task_id: 't1', attempt_id: 'attempt-1', status: 'completed', verdict: 'pass' }),
+      /cannot record a verdict/u,
+    )
+    assert.equal(await readFile(file, 'utf8'), before, 'the rejected verdict reached the state file')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('create_task: a review subject created as kind=work is told once, at creation', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'verdict-scope-create-'))
+  const root = join(workspace, '.agent-teams')
+  try {
+    const rt = runtime(workspace)
+    await bareTeam(root)
+    const hinted = await rt.call('create_task', { subject: '复核回滚脚本是否与文档一致' })
+    assert.equal(hinted.kind, 'work')
+    assert.match(hinted.quality_hint, /kind=work/u)
+    assert.match(hinted.quality_hint, /kind=review with reviewedTaskId/u)
+    assert.match(hinted.quality_hint, /kind=verification/u)
+    // A subject that names no quality step stays quiet: the reminder must not
+    // become noise on every task.
+    const plain = await rt.call('create_task', { subject: '整理素材清单' })
+    assert.equal(plain.quality_hint, undefined)
+    // A real kind never carries the work reminder, even with the same subject.
+    const gated = await rt.call('create_task', {
+      subject: '复核回滚脚本是否与文档一致',
+      kind: 'implementation',
+      objective: '按复核结论改脚本',
+      acceptance: ['脚本改动有测试'],
+      inScope: ['teams-continuation-20261114/tools/'],
+      verify: ['node --test teams-continuation-20261114/tools/rollback-rehearsal.test.mjs'],
+    })
+    assert.equal(gated.kind, 'implementation')
+    assert.equal(gated.quality_hint, undefined)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('create and status: the gate state is reported where the captain reads it', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'verdict-scope-render-'))
+  try {
+    const rt = runtime(workspace)
+    const created = await rt.call('create', { name: '空队', approval: 'automatic' })
+    assert.match(created.quality_gates, /^off: /u)
+    const createText = rt.definitions.get('agent_teams_create').output.render({}, created).map(part => part.text).join('\n')
+    assert.match(createText, /Quality gates: off: this team has no profile/u)
+    assert.match(createText, /kind=requirements\/implementation\/verification\/review\/repair\/integration/u)
+
+    const status = rt.definitions.get('agent_teams_status')
+    const renderStatus = (quality) => status.output.render({}, {
+      team_name: 'd', viewer: 'captain', members: [],
+      tasks: [{ id: 't1', subject: 's', status: 'pending', assignee: '', dependencies: [], attempt: 0, attempt_id: '', reassigning: false, kind: 'work' }],
+      captain_inbox: [], member_inboxes: {}, mailbox_warnings: [], mailbox_warning_count: 0,
+      quality,
+    }).map(part => part.text).join('\n')
+    const off = renderStatus({ gates: 'off', gated_tasks: 0, work_tasks: 1 })
+    assert.match(off, /Quality gates: off —1 work task\(s\), 0 gated/u)
+    assert.match(off, /kind=work never records a verdict/u)
+    const on = renderStatus({ gates: 'on', gated_tasks: 2, work_tasks: 3, verdicts_on_ungated_tasks: 1 })
+    assert.match(on, /Quality gates: on —2 gated, 3 work, 1 legacy verdict\(s\) on work tasks/u)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

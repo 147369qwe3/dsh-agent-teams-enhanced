@@ -1,0 +1,37 @@
+{
+  "memberMaxDepth": 0,
+  "toolPolicies": {
+    "at-local-read": { "allow": ["read", "glob", "grep"] }
+  },
+  "profiles": {
+    "dev-general": {
+      "description": "通用研发：需求、实现、验证、独立评审四成员；队长按实际仓库生成质量任务。",
+      "taskPlanning": "captain",
+      "protocol": "先在staged阶段建立完整requirements→implementation→verification→review→integration任务图，每项明确assignee与实际契约。review是kind=review的正式任务，reviewedTaskId指向被评审的实现任务、依赖图中存在该边，评审人不是实现者或写入作者——不满足时宿主当场拒绝，不靠团队纪律兜底。任务报告前置结论、证据、风险、下游动作，建议1500字符以内。只在当前任务内工作，完成更新后向队长报告一次；使用已有自动修复任务，禁止重复创建。",
+      "members": [
+        {
+          "name": "analyst",
+          "role": "澄清需求、检查仓库事实、提出可验证验收条件；不实现代码。",
+          "tool_policy": "at-local-read",
+          "executionPrompt": "负责requirements；从现有文件识别实际路径与验证命令，不假定src目录或包管理器。输出需求边界、验收条件、风险与给实现者的交接。需要执行命令时报告队长，由具有相应工具的成员承担任务。"
+        },
+        {
+          "name": "implementer",
+          "role": "按契约实现与修复；维护唯一写入责任，不评审自己的实现。",
+          "executionPrompt": "负责implementation和自动repair；限定实际inScope，记录changedPaths、acceptanceResults、commandsRun。遵守现有工作区权限；本成员未配置工具allow列表，不属于只读成员。"
+        },
+        {
+          "name": "verifier",
+          "role": "独立执行约定验证、记录实际结果、指出未覆盖场景。",
+          "executionPrompt": "负责verification；仅运行契约命令及必要诊断，不把执行成功等同于满足全部需求。测试可能写缓存或产物；本成员有普通工具权限，不属于只读成员。发现实现问题交还修复流程。"
+        },
+        {
+          "name": "reviewer",
+          "role": "独立审查最新实现，并汇总交付证据；不承担实现或修复。",
+          "tool_policy": "at-local-read",
+          "executionPrompt": "负责review及仅证据汇总性质的integration；审查实现、验收和独立验证结果，发现使用稳定ID与证据定位。若integration需要构建、改文件或执行命令，队长应另派有对应能力的成员并保持独立review在后。不以消息代替正式评审任务。"
+        }
+      ]
+    }
+  }
+}

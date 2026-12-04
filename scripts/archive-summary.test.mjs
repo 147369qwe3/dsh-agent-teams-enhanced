@@ -1,0 +1,156 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { archiveSummaryMarkdown } from '../lib/archive-summary.js'
+import { createTeamDir, readArchivedTeam, writeArchivedSummary } from '../lib/state.js'
+import { registerAgentTeamsTools } from '../lib/tools.js'
+
+function task(id, status, kind = 'work', extra = {}) {
+  return { id, subject: `task ${id}`, kind, status, dependencies: [], attempt: 0, createdAt: 1, updatedAt: 2, ...extra }
+}
+
+function teamState(tasks = [], members = []) {
+  return { id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, taskSeq: tasks.length, members, tasks }
+}
+
+/**
+ * Two days of real usage left eleven teams whose archive was only readable by
+ * parsing team.json: nothing said which tasks carried a gate, which verdicts
+ * were recorded, or where the evidence went.
+ */
+test('archive summary: states the gate, the verdicts and the evidence that bound them', () => {
+  const text = archiveSummaryMarkdown(teamState([
+    task('t1', 'completed', 'implementation', {
+      assignee: 'writer',
+      changedPaths: ['src/a.ts', 'src/a.ts', 'src/b.ts'],
+      acceptanceResults: [
+        { criterion: 'the fix is applied', status: 'passed' },
+        { criterion: 'the suite passes', status: 'failed', evidence: 'exit 1' },
+      ],
+      commandsRun: [{ command: 'node --test tests/a.test.mjs', status: 'passed', exitCode: 0 }],
+    }),
+    task('t2', 'completed', 'review', {
+      assignee: 'reviewer',
+      verdict: 'needs_revision',
+      round: 1,
+      reviewedTaskId: 't1',
+      findings: [{
+        id: 'F1', severity: 'high', problem: 'the guard is skipped', requiredFix: 'check first', resolved: false,
+        file: 'src/a.ts', line: 12,
+      }],
+    }),
+    task('t3', 'cancelled', 'work', { supersedes: ['t0'] }),
+  ], [{ id: 'm1', name: 'writer', status: 'removed', role: 'implementer', expert: 'engineering-minimal-change-engineer' }]), new Date('2026-11-17T00:00:00Z'))
+
+  assert.match(text, /^# Team archive summary$/mu)
+  assert.match(text, /\*\*d\*\* \(`d`\), archived 2026-11-17T00:00:00\.000Z\./u)
+  assert.match(text, /quality gates: on — 2 gated, 1 work/u)
+  assert.match(text, /expert: `engineering-minimal-change-engineer`/u)
+  assert.match(text, /acceptance 1\/2 passed — failed: the suite passes/u)
+  assert.match(text, /`node --test tests\/a\.test\.mjs` passed \(exit 0\)/u)
+  assert.match(text, /\[high\] F1 open \(src\/a\.ts:12\): the guard is skipped/u)
+  assert.match(text, /changed paths \(2\): `src\/a\.ts`, `src\/b\.ts`/u)
+  assert.match(text, /replaces t0/u)
+  assert.match(text, /reviewed t1/u)
+  assert.match(text, /verdicts: needs_revision 1/u)
+})
+
+test('archive summary: an all-work team is told the gate never ran', () => {
+  const text = archiveSummaryMarkdown(teamState([
+    task('w1', 'completed', 'work', { verdict: 'pass' }),
+    task('w2', 'completed', 'work'),
+  ]))
+  assert.match(text, /quality gates: off — 2 work task\(s\), 0 gated\. No gate bound evidence for this work\./u)
+  assert.match(text, /kinds: work 2/u)
+  assert.match(text, /verdicts: pass 1/u)
+})
+
+test('archive summary: an empty team still renders a usable record', () => {
+  const text = archiveSummaryMarkdown(teamState([], []))
+  assert.match(text, /_no tasks_/u)
+  assert.match(text, /_no teammates; the captain worked alone_/u)
+  assert.match(text, /open work: none/u)
+  assert.match(text, /delivery|quality gates: off/u)
+})
+
+test('archive summary: table cells cannot break the table or the document', () => {
+  const text = archiveSummaryMarkdown(teamState([
+    task('x|y', 'completed', 'work', { assignee: 'a\nb', subject: 'line\nbreak' }),
+  ]))
+  assert.match(text, /x\\\|y/u)
+  assert.match(text, /a b/u)
+  assert.doesNotMatch(text.split('\n').find(line => line.startsWith('| x')), /\n/u)
+})
+
+test('archive summary: a very large record is bounded instead of unbounded', () => {
+  const findings = Array.from({ length: 80 }, (_, index) => ({
+    id: `F${index}`, severity: 'low', problem: 'p'.repeat(200), requiredFix: 'f',
+  }))
+  const tasks = Array.from({ length: 200 }, (_, index) => task(
+    `t${index}`, 'completed', index % 2 === 0 ? 'review' : 'work',
+    { findings: index % 2 === 0 ? findings : undefined, changedPaths: [`src/f${index}.ts`] },
+  ))
+  const text = archiveSummaryMarkdown(teamState(tasks))
+  assert.ok(text.length <= 24_000, `summary was ${text.length} characters`)
+})
+
+/** The summary must land beside the archive, not in the live team directory. */
+test('delete: the archive carries a summary the next session can read', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'archive-summary-'))
+  const root = join(workspace, '.agent-teams')
+  try {
+    const rt = runtime(workspace)
+    await createTeamDir(root, teamState([task('t1', 'completed', 'implementation', { changedPaths: ['src/a.ts'] })], []))
+    const result = await rt.call('delete', {})
+    assert.equal(result.deleted, true)
+    assert.equal(typeof result.summary_path, 'string', 'delete did not report where the summary went')
+    assert.equal(result.summary_path, join(root, 'archive', 'd', 'summary.md'))
+    const text = await readFile(result.summary_path, 'utf8')
+    assert.match(text, /^# Team archive summary/u)
+    assert.match(text, /quality gates: on — 1 gated, 0 work/u)
+    assert.ok(!text.includes('\uFFFD'), 'the summary contains a replacement character')
+    // The digest is part of the archive, so the live directory is gone and the
+    // archived record is still readable.
+    assert.equal(existsSync(join(root, 'd')), false)
+    assert.equal((await readArchivedTeam(root, 'd')).id, 'd')
+    assert.match(rt.render('delete', result), /Archive summary: .*summary\.md/u)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('writeArchivedSummary writes the given text verbatim and reports its path', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'archive-write-'))
+  try {
+    await mkdir(join(workspace, 'archive', 'd'), { recursive: true })
+    const path = await writeArchivedSummary(workspace, 'd', '# hello\n')
+    assert.equal(path, join(workspace, 'archive', 'd', 'summary.md'))
+    assert.equal(await readFile(path, 'utf8'), '# hello\n')
+    assert.ok((await stat(path)).size > 0)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+/** Minimal real tool host, the same shape the quality-gate suites use. */
+function runtime(workspace) {
+  const definitions = new Map()
+  const captain = { id: 'captain', status: 'idle', options: { provider: 'fake', model: 'fake' }, session: { header: { cwd: workspace, seedLength: 0 }, events: [], append() {}, requestHeader() { return { config: { provider: 'fake', model: 'fake' } } } }, steer() {}, followup() {}, cancel() {}, whenIdle: async () => {} }
+  const ctx = {
+    effect: setup => setup(), on: () => () => {},
+    tools: { register: definition => definitions.set(definition.name, definition) },
+    agents: { list: () => [], get: id => id === 'captain' ? captain : undefined, listChildren: async () => [], listDescendants: async () => [] },
+    llm: { resolveCallConfig: async config => config, listModels: async () => [] },
+    subagents: { registerContinuableSetup: () => () => {}, listChildren: async () => [], listDescendants: async () => [], followup: async () => 'accepted', interrupt() {}, drainContinuableChildren: async () => {} },
+    logger: { debug() {}, warn() {} },
+  }
+  registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 0, maxMembers: 8, profiles: {}, toolPolicies: {} })
+  return {
+    definitions,
+    call: (name, args) => definitions.get(`agent_teams_${name}`).execute(args, { agent: captain, signal: new AbortController().signal }),
+    render: (name, value) => definitions.get(`agent_teams_${name}`).output.render({}, value).map(part => part.text).join('\n'),
+  }
+}
