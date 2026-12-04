@@ -238,7 +238,21 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   if (value['contractSnapshot'] !== undefined && !isArtifactSnapshot(value['contractSnapshot'])) return false
   if (value['verdictStartSnapshot'] !== undefined && !isArtifactSnapshot(value['verdictStartSnapshot'])) return false
   if (value['handoff'] !== undefined && !isTaskHandoff(value['handoff'])) return false
+  if (value['rerun'] !== undefined && !isTaskRerun(value['rerun'])) return false
   return true
+}
+
+/** Plugin-side rerun record: finite at plus a non-empty list of well-formed outcomes. */
+export function isTaskRerun(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (!(Number.isSafeInteger(value['at']) && (value['at'] as number) >= 0)) return false
+  if (!Array.isArray(value['results']) || value['results'].length === 0) return false
+  return value['results'].every((item) => {
+    if (!isRecord(item)) return false
+    if (!nonemptyString(item['command'])) return false
+    if (typeof item['ok'] !== 'boolean') return false
+    return item['exitCode'] === null || Number.isSafeInteger(item['exitCode'])
+  })
 }
 
 export function isTaskEvidence(value: unknown): value is TaskEvidence {

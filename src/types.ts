@@ -196,6 +196,22 @@ export interface TaskHandoff {
   at?: number
 }
 
+/** One independently re-executed verification command (rerun_checks teams). */
+export interface TaskRerunResult {
+  command: string
+  /** Actual exit code observed by the plugin; null when the command timed out. */
+  exitCode: number | null
+  /** True when the actual outcome matches the member's claim. */
+  ok: boolean
+}
+
+/** Plugin-side re-execution record written when a verification task completes. */
+export interface TaskRerun {
+  /** When the rerun happened (epoch ms). */
+  at: number
+  results: TaskRerunResult[]
+}
+
 export interface TeamTask {
   /**
    * Owner-declared tool-policy id this task narrows its owner to. Only a
@@ -307,6 +323,8 @@ export interface TeamTask {
    * of inheriting only a free-text reason. Cleared by a later bare reassign.
    */
   handoff?: TaskHandoff
+  /** Plugin-side rerun record; only written on rerun_checks teams. */
+  rerun?: TaskRerun
   /**
    * Append-only trace of task-tool-policy rejections. Recorded so a narrowed
    * request can be audited after the fact without a new session event type.
@@ -496,6 +514,12 @@ export interface TeamState {
   reviewPolicy?: ReviewPolicy
   /** Set when an automatic review/repair loop hits its configured ceiling. */
   escalated?: boolean
+  /**
+   * Opt-in zero-trust verification: when true, completing a verification task
+   * re-runs its commandsRun in the workspace and rejects mismatched claims.
+   * Missing means off (durable compatibility with older teams).
+   */
+  rerunChecks?: boolean
 }
 
 /** Consult Envelope 版本。 */

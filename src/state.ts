@@ -1491,6 +1491,7 @@ function isTeamState(value: unknown, expectedId: string): value is TeamState {
     && (value['haltedAt'] === undefined || isFiniteNumber(value['haltedAt']))
     && (value['reviewPolicy'] === undefined || isReviewPolicy(value['reviewPolicy']))
     && (value['escalated'] === undefined || typeof value['escalated'] === 'boolean')
+    && (value['rerunChecks'] === undefined || typeof value['rerunChecks'] === 'boolean')
   if (!validShape) return false
 
   const members = value['members'] as TeamMember[]

@@ -34,6 +34,8 @@ export declare function normalizeSentinelNumericTaskFields<T extends object>(tas
 /** Structured handoff brief: optional non-empty strings plus tool-recorded from/at. */
 export declare function isTaskHandoff(value: unknown): boolean;
 export declare function hasValidQualityTaskFields(value: Record<string, unknown>): boolean;
+/** Plugin-side rerun record: finite at plus a non-empty list of well-formed outcomes. */
+export declare function isTaskRerun(value: unknown): boolean;
 export declare function isTaskEvidence(value: unknown): value is TaskEvidence;
 /** Append observations without mutating the original result or its completion time. */
 export declare function appendTaskEvidence(task: TeamTask, input: QualityCompletionUpdate & {

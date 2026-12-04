@@ -122,6 +122,10 @@ export function registerStatusTool(env: ToolEnv): void {
           ...task.handoff.from === undefined ? {} : { from: task.handoff.from },
           ...task.handoff.at === undefined ? {} : { at: task.handoff.at },
         } },
+        ...task.rerun === undefined ? {} : { rerun: {
+          at: task.rerun.at,
+          results: task.rerun.results.map(item => ({ command: item.command, exitCode: item.exitCode, ok: item.ok })),
+        } },
         findings_open: (task.findings ?? []).filter((finding) => finding.resolved !== true).length,
         ...task.profileSeedId === undefined ? {} : { seed_id: task.profileSeedId },
         ...task.output !== undefined ? { output: task.output } : {},

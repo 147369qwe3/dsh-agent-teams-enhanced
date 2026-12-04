@@ -21,7 +21,9 @@
 
 10. 结构化交接单（阶段三③，学 OpenAI Agents SDK 的 handoff input_type）：`reassign_task` 新增可选 `handoff` 信封（done/remaining/pitfalls），至少一条非空、空白拒绝；随任务持久化并记录 from/at，注入继任者的派工提示词（Contract 段 `Handoff brief from …`），`status` 可见；下一次不带信封的改派会清除旧简报，避免过期信息误导。测试在 `scripts/handoff-envelope.test.mjs`（3 项）。
 
-前三类属于分发与互斥，后七类属于门禁语义、默认上线、专家人设、计划轨迹、归档摘要与交接语义。
+11. 零信任验收重跑（阶段四②，学 goal-loop 的门控自检，只搬这一个机制）：`agent_teams_create` 新增可选 `rerun_checks`（默认关）。开启后 verification 任务交活时，插件在主工作区**自己重跑** commandsRun（每条 120 秒超时），实际退出码与成员自报对不上即打回、任务不算完成；通过则把重跑记录持久化到 `task.rerun` 并在 `status` 可见。关闭时行为与旧版完全一致（真实数据基准逐字一致）。测试在 `scripts/rerun-checks.test.mjs`（6 项）。
+
+前三类属于分发与互斥，后八类属于门禁语义、默认上线、专家人设、计划轨迹、归档摘要、交接语义与验收重跑。
 
 ## 专家人设（`expert` 字段）
 

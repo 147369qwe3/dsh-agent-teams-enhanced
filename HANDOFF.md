@@ -1,0 +1,60 @@
+# 交接文档（活文档，随进度更新）
+
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：阶段四②完成时。
+
+## 产品与仓库事实
+
+- 产品：`@local/dsh-agent-teams-enhanced`，用户私有 fork，**不合并上游**。
+  源码 `D:\dsh开发\agent-teams-plugin`（main，无远端）。该目录以 junction 挂进
+  运行中的 DSH：改 src 必须 `pnpm build` 才进 lib/，checkout 即时影响运行中插件。
+- 回退保险（tag）：`v0.1.30-enhanced.16-baseline`（拆分前原版）、
+  `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）。
+- 环境：Windows 本机，只能用 PowerShell（Bash 禁用）；node v22；pnpm 可用
+  （若 PATH 没有则 `corepack enable pnpm`）。完全访问模式，不请求确认。
+- 用户偏好：汇报用大白话；一个阶段一次 commit；不动 UI/效率；goal-loop 插件本体
+  不做（只融了它的重跑机制，见②）；不用 omni_device_use 控制电脑浏览。
+
+## 每步验证链（改任何 src 后必跑）
+
+1. `pnpm build`
+2. `node scripts/real-data-baseline.mjs`（exit 0=与 52 团队 335 任务真实数据行为一致；
+   2=有差异；依赖 lib/，不 build 测的是旧码）
+3. `pnpm verify`（全链；新测试挂进 package.json 的 verify:issue-regressions）
+
+PowerShell 坑：node -e 内嵌反引号会被转义破坏→写 .mjs 到 `D:\dsh开发\_realtest\` 再跑；
+ESM 中文路径用 fileURLToPath。
+
+## 已完成（全部已提交）
+
+- 阶段一二：回归基准 + 两大文件拆分 + 存量测试修复（见 GOALS.md）。
+- 阶段三：③交接单（3f50162）、④拆任务纪律（8c05f90）、①worktree 设计稿
+  （56369dd，docs/worktree-design.md，只设计未实施）。
+- 阶段四②：零信任验收重跑。`create` 加 `rerun_checks`（默认关）；开启后
+  verification 交活时插件重跑 commandsRun（src/rerun.ts，120s/条超时），
+  对不上打回；记录存 task.rerun，status 可见。改动文件：types.ts、rerun.ts（新）、
+  tool-update-task.ts、tool-create.ts、state.ts（isTeamState）、qg-guards.ts
+  （isTaskRerun）、tool-status.ts、scripts/rerun-checks.test.mjs（新，6 项）、
+  package.json、ENHANCED.md 第 11 条、GOALS.md。基准一致。
+
+## 未完成 / 下一步
+
+- 阶段四①：worktree 隔离**实施**。施工图 = docs/worktree-design.md（开关、副本、
+  land 工序、清理、验收标准都在里面）。动手前先回答开放问题 1：
+  **DSH 宿主给成员的 cwd 能否被插件改写？** 查 src/scheduler.ts 的 spawn 派工
+  与成员会话创建路径（memberProvider: spawn）。若宿主不支持改 cwd，不要硬做：
+  把结论与替代方案写进本文档和 GOALS.md，提交后停手。
+- 版本号仍是 0.1.30-enhanced.16，刻意未 bump（bump 会牵动 readme-version /
+  release-metadata 一致性测试，需同步 README 与 release 记录，单独一轮做）。
+- 未决（不阻塞）：两仓库是否加远端云备份；dashboard 插件是否纳入 git。
+
+## 关键文件地图
+
+- 协议文本：src/index.ts（约 219–226 行，capabilities 测试钉住部分正则，改前先看
+  scripts/capabilities.test.mjs）。
+- 规划提示词：src/qg-loop.ts qualityPlanningPrompt（planning-discipline 测试钉住关键句）。
+- 工具层：src/tools.ts 接线 + tool-*.ts 单工具 + tools-*.ts 辅助；闭包经 ToolEnv。
+- 门禁：src/quality-gates.ts barrel + qg-*.ts；完成判定在 qg-create-completion.ts
+  evaluateQualityCompletion；durable 守卫在 qg-guards.ts hasValidQualityTaskFields
+  与 state.ts isTeamState（新字段两处都要加校验，否则旧档重载会砖）。
+- 测试夹具范本：scripts/handoff-envelope.test.mjs / rerun-checks.test.mjs
+  （mkdtemp 工作区 + 假 ctx + registerAgentTeamsTools + createTeamDir）。

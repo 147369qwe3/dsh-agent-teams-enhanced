@@ -5,7 +5,7 @@
 
 import { appendTeamEvent } from './events.ts'
 import { leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
-import { createTeamDir, findTeamByParticipant, readTeam, sanitizeKey, withPreflightLedger, withTeamLock } from './state.ts'
+import { createTeamDir, findTeamByParticipant, readTeam, sanitizeKey, withPreflightLedger, withTeamLock, writeTeam } from './state.ts'
 import { captainLockKey, requireCaptain, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { isEmptyInlinePlan } from './tools-plan.ts'
@@ -47,6 +47,10 @@ export function registerCreateTool(env: ToolEnv): void {
         enum: ['required', 'automatic'],
         description: 'required stages the plan for explicit user review; automatic starts immediately. Defaults to automatic for API compatibility.',
       },
+      rerun_checks: {
+        type: 'boolean',
+        description: 'Opt-in zero-trust verification: when true, completing a verification task re-runs its commandsRun in the workspace and rejects claims that do not match the actual results. Defaults to off.',
+      },
     },
     output: {
       schema: {
@@ -58,6 +62,7 @@ export function registerCreateTool(env: ToolEnv): void {
           captain_session_id: { type: 'string', required: true },
           state_dir: { type: 'string', required: true },
           phase: { type: 'string', required: true },
+          rerun_checks: { type: 'boolean' },
           profile: { type: 'string' },
           task_planning: { type: 'string' },
           quality_gates: { type: 'string' },
@@ -70,6 +75,7 @@ export function registerCreateTool(env: ToolEnv): void {
         text: (value.phase === 'staged'
           ? `Team "${value.team_name}" plan created under ${value.state_dir}. It is staged: finish the roster and DAG, then wait for the user to edit and approve it. Do not start or approve it yourself.`
           : `Team "${value.team_name}" created (id ${value.team_id}) under ${value.state_dir}. You are the captain.`)
+          + (value.rerun_checks === true ? '\nVerification rerun: on — the plugin re-runs verification commands itself; self-reported results are not trusted.' : '')
           + (value.quality_gates === undefined ? '' : `\nQuality gates: ${value.quality_gates}`)
           + (value.tasks === undefined ? '' : '\n' + value.tasks.map(task => `${task.task_id} [${task.seed_id}]: ${task.subject}; assignee=${task.assignee ?? 'unassigned'}; dependencies=${task.dependencies.join(',')}`).join('\n')),
       }],
@@ -161,6 +167,12 @@ export function registerCreateTool(env: ToolEnv): void {
         })
       })
       if (created.committed) {
+        // Opt-in flag applies to both creation paths (bare and profile/inline).
+        // Written before the first kick, so no member can act on the team yet.
+        if (args.rerun_checks === true && created.state.rerunChecks !== true) {
+          created.state.rerunChecks = true
+          await writeTeam(stateRoot, created.state)
+        }
         try {
           await scheduler.kickTeam(workspace, created.state.id, await liveLeadAnchorAgent(ctx, created.state, captain))
         } catch (error: unknown) {
@@ -210,6 +222,7 @@ export function registerCreateTool(env: ToolEnv): void {
           captain_session_id: snapshot.captainSessionId,
           state_dir: join(stateRoot, snapshot.id),
           phase: snapshot.phase ?? 'running',
+          ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
           // A bare team carries no profile: no protocol excerpt reaches its
           // members, and every task it creates defaults to kind=work. Say it
           // once, at creation, instead of letting 17 ungated tasks later read
@@ -223,6 +236,7 @@ export function registerCreateTool(env: ToolEnv): void {
         captain_session_id: snapshot.captainSessionId,
         state_dir: join(stateRoot, snapshot.id),
         phase: snapshot.phase ?? 'running',
+        ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
         ...snapshot.profile === undefined ? {} : { profile: snapshot.profile.name },
         task_planning: snapshot.profile?.taskPlanning ?? 'seed',
         members: snapshot.members.map((member) => ({

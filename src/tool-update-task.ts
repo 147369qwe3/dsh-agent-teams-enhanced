@@ -7,6 +7,7 @@ import { snapshotWorkspacePaths, workspacePathExists } from './artifacts.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { nearestLiveLead } from './lineage.ts'
 import { mailboxPrompt } from './mailbox.ts'
+import { rerunCommands } from './rerun.ts'
 import { steerCaptainReport } from './members.ts'
 import { appendTaskEvidence, isQualityKind } from './quality-gates.ts'
 import { CAPTAIN_KEY, appendMailbox, assertWritableTeam, createMessage, evaluateQualityCompletion, markMailboxDelivered, normalizeBlankOptionalTaskFields, taskKindOf, transitionError, withTeamLock, writeTeam } from './state.ts'
@@ -170,6 +171,20 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           commandsRun,
         }, fresh)
         if (!gate.ok) throw new Error(gate.error ?? 'update_task rejected by quality gates')
+        // Zero-trust verification (opt-in per team): the plugin re-runs the
+        // claimed commands itself; a self-reported exit code is not evidence.
+        if (args.status === 'completed' && fresh.rerunChecks === true && taskKindOf(task) === 'verification') {
+          const claims = commandsRun ?? task.commandsRun
+          if (claims === undefined || claims.length === 0) {
+            throw new Error(`rerun_checks is enabled: verification task ${task.id} must report commandsRun before it can complete`)
+          }
+          const outcomes = await rerunCommands(workspace, claims)
+          const mismatched = outcomes.filter(item => !item.ok)
+          if (mismatched.length > 0) {
+            throw new Error(`verification rerun rejected task ${task.id}: the plugin re-ran the commands in the workspace and the actual results do not match the claim (${mismatched.map(item => `"${item.command}" exit=${item.exitCode ?? 'timeout/spawn-failure'}`).join('; ')}). Fix the work or the evidence, then update again; self-reported results are not trusted on this team.`)
+          }
+          task.rerun = { at: Date.now(), results: outcomes }
+        }
         if (args.status !== undefined) {
           const transition = transitionError(task.status, args.status)
           if (transition !== undefined) throw new Error(transition)
