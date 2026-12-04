@@ -1,6 +1,6 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：阶段四②完成时。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：阶段四①②全部完成时。
 
 ## 产品与仓库事实
 
@@ -35,17 +35,25 @@ ESM 中文路径用 fileURLToPath。
   tool-update-task.ts、tool-create.ts、state.ts（isTeamState）、qg-guards.ts
   （isTaskRerun）、tool-status.ts、scripts/rerun-checks.test.mjs（新，6 项）、
   package.json、ENHANCED.md 第 11 条、GOALS.md。基准一致。
+- 阶段四①：worktree 隔离实施。create 加 isolation:"worktree"（默认关，前置 git
+  干净树检查）；成员 spawn 进副本（src/worktree.ts + tools.ts dispatchMember +
+  members.ts spawnMember cwd 透传 + harness-compat.ts MemberStartSpec.request.cwd）；
+  新工具 agent_teams_land（tool-land.ts，第 17 个工具，tool-names.ts 已登记，
+  activation-guard 测试刻度 16→17）；归档清理（tool-delete.ts）；事件
+  agent-teams/member-landed（event-types.ts）；协议第 5 条加隔离句。
+  测试 scripts/worktree-isolation.test.mjs（8 项，真实 git 仓库，core.autocrlf=false）。
+  设计差异记录在 docs/worktree-design.md 头部。基准一致。
 
 ## 未完成 / 下一步
 
-- 阶段四①：worktree 隔离**实施**。施工图 = docs/worktree-design.md（开关、副本、
-  land 工序、清理、验收标准都在里面）。动手前先回答开放问题 1：
-  **DSH 宿主给成员的 cwd 能否被插件改写？** 查 src/scheduler.ts 的 spawn 派工
-  与成员会话创建路径（memberProvider: spawn）。若宿主不支持改 cwd，不要硬做：
-  把结论与替代方案写进本文档和 GOALS.md，提交后停手。
-- 版本号仍是 0.1.30-enhanced.16，刻意未 bump（bump 会牵动 readme-version /
-  release-metadata 一致性测试，需同步 README 与 release 记录，单独一轮做）。
-- 未决（不阻塞）：两仓库是否加远端云备份；dashboard 插件是否纳入 git。
+- 阶段四①②均已完成提交，tag `stage-4-done`。无进行中的半成品。
+- 可选后续（均未获用户指示，勿擅自开工）：
+  - worktree 读成员留主树（当前所有新派成员都进副本，见设计稿差异 1）；
+  - 真实团队试用 rerun_checks / isolation 各一次，收集手感；
+  - 版本号 bump（牵动 readme-version/release-metadata 一致性，需同步 README 与 release 记录）；
+  - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
+- 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
+  （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行。
 
 ## 关键文件地图
 

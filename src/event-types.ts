@@ -102,6 +102,15 @@ export interface AgentTeamsMessageSentData {
   readonly ts: number
 }
 
+/** Records one worktree branch landed into the main workspace. */
+export interface AgentTeamsMemberLandedData {
+  readonly teamId: string
+  readonly member: string
+  readonly commit: string
+  readonly verifiedTasks: number
+  readonly landedTasks: number
+}
+
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /**
@@ -159,6 +168,11 @@ declare module '@deepseek-ai/dsh-session/types' {
      * @param data - stable team identity.
      */
     'agent-teams/plan-discarded': AgentTeamsPlanDiscardedData
+    /**
+     * Records one worktree branch landed after main-tree verification.
+     * @param data - team identity, member, merge commit, and task counts.
+     */
+    'agent-teams/member-landed': AgentTeamsMemberLandedData
   }
 }
 
@@ -175,3 +189,4 @@ export type AgentTeamsEventType =
   | 'agent-teams/team-resumed'
   | 'agent-teams/team-deleted'
   | 'agent-teams/plan-discarded'
+  | 'agent-teams/member-landed'

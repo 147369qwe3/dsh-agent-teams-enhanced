@@ -23,6 +23,8 @@ export interface MemberStartSpec {
         agentOptions?: AgentOptions;
         persona?: string;
         toolFilter?: MemberToolFilter;
+        /** Optional child working directory (worktree isolation); omitted inherits the parent's. */
+        cwd?: string;
     };
     signal: AbortSignal;
 }

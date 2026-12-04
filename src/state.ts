@@ -1492,6 +1492,7 @@ function isTeamState(value: unknown, expectedId: string): value is TeamState {
     && (value['reviewPolicy'] === undefined || isReviewPolicy(value['reviewPolicy']))
     && (value['escalated'] === undefined || typeof value['escalated'] === 'boolean')
     && (value['rerunChecks'] === undefined || typeof value['rerunChecks'] === 'boolean')
+    && (value['isolation'] === undefined || value['isolation'] === 'worktree')
   if (!validShape) return false
 
   const members = value['members'] as TeamMember[]

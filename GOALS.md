@@ -62,8 +62,9 @@
 
 - [x] ② 零信任验收重跑：`create` 加 `rerun_checks` 开关（默认关）；verification 交活时
   插件重跑 commandsRun，对不上打回；重跑记录持久化 + status 可见；6 项测试；基准一致
-- [ ] ① worktree 隔离实施：先核实成员 cwd 注入点（设计稿开放问题 1），再按
-  `docs/worktree-design.md` 施工；不可行则把结论写进交接文档，不硬做
+- [x] ① worktree 隔离实施：宿主 cwd 注入点已核实（SubagentStartRequest.cwd）；
+  按 `docs/worktree-design.md` 落地：create 开关 + 成员副本 + agent_teams_land
+  落地工序（主树重跑验收、失败回滚）+ 归档清理保留未合并分支；8 项测试；基准一致
 
 完成标志：每阶段一次提交；默认关闭时基准逐字一致；pnpm verify 全绿。
 

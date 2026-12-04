@@ -1021,6 +1021,7 @@ export async function spawnMember(
   initialPrompt?: string,
   resolvedFilter?: MemberToolFilter,
   relaxableDeny?: readonly string[],
+  cwd?: string,
 ): Promise<void> {
   // Fail loud at the first use: provider registration is a sibling plugin's
   // effect and may settle after this plugin mounts. Capability checks here
@@ -1059,6 +1060,7 @@ export async function spawnMember(
         request: {
           prompt: [{ type: 'text', text: initialPrompt ?? memberWelcome(team, member.name) }],
           parent: captain,
+          ...cwd === undefined ? {} : { cwd },
           persona: memberPersona(team, member, stateDir, config.executionPrompt),
           // Depth deny entries name host tools; resolve them against the
           // running host's registry so a renamed delegation tool cannot abort

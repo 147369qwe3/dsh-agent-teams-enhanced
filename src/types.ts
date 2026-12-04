@@ -325,6 +325,10 @@ export interface TeamTask {
   handoff?: TaskHandoff
   /** Plugin-side rerun record; only written on rerun_checks teams. */
   rerun?: TaskRerun
+  /** When this task's member branch landed in the main workspace (epoch ms). */
+  landedAt?: number
+  /** Merge commit recorded by agent_teams_land. */
+  landedCommit?: string
   /**
    * Append-only trace of task-tool-policy rejections. Recorded so a narrowed
    * request can be audited after the fact without a new session event type.
@@ -520,6 +524,12 @@ export interface TeamState {
    * Missing means off (durable compatibility with older teams).
    */
   rerunChecks?: boolean
+  /**
+   * Opt-in worktree isolation: members work in independent git copies and
+   * results land through agent_teams_land. Missing means off (durable
+   * compatibility with older teams).
+   */
+  isolation?: 'worktree'
 }
 
 /** Consult Envelope 版本。 */

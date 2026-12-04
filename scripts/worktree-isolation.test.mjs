@@ -1,0 +1,208 @@
+// 阶段四①：worktree 隔离与落地工序。
+// 用真实 git 仓库覆盖：副本创建不污染主树、落地合并、冲突保留分支、
+// 验收失败回滚、归档清理保留未合并分支、create 前置检查、durable 守卫。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile, readFile, access } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { registerAgentTeamsTools } from '../lib/tools.js'
+import { createTeamDir, readTeam } from '../lib/state.js'
+import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
+import { ensureWorktree, worktreeBranch, worktreePath, landMemberBranch, cleanupTeamWorktrees } from '../lib/worktree.js'
+
+const execFileAsync = promisify(execFile)
+const git = async (cwd, args) => (await execFileAsync('git', args, { cwd })).stdout.trim()
+const noop = () => {}
+const OK_CMD = `"${process.execPath}" -e "process.exit(0)"`
+const FAIL_CMD = `"${process.execPath}" -e "process.exit(3)"`
+
+async function tempDir(t, prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+async function initRepo(dir) {
+  await git(dir, ['init', '-b', 'main'])
+  await git(dir, ['config', 'user.email', 'test@example.com'])
+  await git(dir, ['config', 'user.name', 'Test'])
+  // 固定换行符行为，避免全局 autocrlf 把内容比对变成 CRLF 之争
+  await git(dir, ['config', 'core.autocrlf', 'false'])
+  // 状态目录与真实用法一致地排除在 git 之外
+  await writeFile(join(dir, '.gitignore'), '.agent-teams/\n')
+  await writeFile(join(dir, 'file.txt'), 'base\n')
+  await git(dir, ['add', '.'])
+  await git(dir, ['commit', '-m', 'base'])
+}
+
+async function commitIn(dir, name, content) {
+  await writeFile(join(dir, name), content)
+  await git(dir, ['add', '.'])
+  await git(dir, ['commit', '-m', `change ${name}`])
+}
+
+test('ensureWorktree creates a copy and branch without dirtying the main tree', async (t) => {
+  const workspace = await tempDir(t, 'wt-create-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
+  assert.equal(path, worktreePath(stateRoot, 'demo', 'worker-a'))
+  await access(path)
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'worker-a')]) !== '', true)
+  // 注册过的 worktree 目录不出现在主树 status 里
+  assert.equal(await git(workspace, ['status', '--porcelain']), '')
+  // 幂等：再调一次复用同一副本
+  assert.equal(await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a'), path)
+})
+
+test('land merges the member branch into the main workspace', async (t) => {
+  const workspace = await tempDir(t, 'wt-land-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'from worker\n')
+  const result = await landMemberBranch(workspace, 'demo', 'worker-a')
+  assert.equal(result.ok, true)
+  assert.match(result.commit, /^[0-9a-f]{40}$/)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'from worker\n')
+})
+
+test('a conflicting land aborts the merge and preserves the branch', async (t) => {
+  const workspace = await tempDir(t, 'wt-conflict-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const path = await ensureWorktree(workspace, stateRoot, 'demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'branch version\n')
+  await commitIn(workspace, 'file.txt', 'main version\n')
+  const result = await landMemberBranch(workspace, 'demo', 'worker-a')
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.conflicts, ['file.txt'])
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'main version\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'worker-a')]) !== '', true)
+})
+
+test('cleanup removes merged copies and keeps unmerged branches', async (t) => {
+  const workspace = await tempDir(t, 'wt-cleanup-')
+  await initRepo(workspace)
+  const stateRoot = join(workspace, '.agent-teams')
+  const mergedPath = await ensureWorktree(workspace, stateRoot, 'demo', 'merged-worker')
+  await commitIn(mergedPath, 'merged.txt', 'merged\n')
+  await landMemberBranch(workspace, 'demo', 'merged-worker')
+  const unmergedPath = await ensureWorktree(workspace, stateRoot, 'demo', 'unmerged-worker')
+  await commitIn(unmergedPath, 'unmerged.txt', 'pending\n')
+  const cleanup = await cleanupTeamWorktrees(workspace, stateRoot, 'demo')
+  assert.deepEqual(cleanup.removed, ['merged-worker'])
+  assert.deepEqual(cleanup.kept, [worktreeBranch('demo', 'unmerged-worker')])
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'merged-worker')]), '')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('demo', 'unmerged-worker')]) !== '', true)
+})
+
+async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD } = {}) {
+  const workspace = await tempDir(t, 'wt-tool-')
+  if (gitRepo) {
+    await initRepo(workspace)
+    if (dirty) await writeFile(join(workspace, 'dirty.txt'), 'uncommitted\n')
+  }
+  const definitions = new Map()
+  const captain = {
+    id: 'captain-wt',
+    status: 'idle',
+    session: { header: { cwd: workspace }, events: [], append: noop },
+  }
+  const ctx = {
+    on: () => noop,
+    effect: (setup) => setup(),
+    logger: { warn: noop, debug: noop },
+    tools: { register: (definition) => definitions.set(definition.name, definition) },
+    agents: { get: (id) => (id === captain.id ? captain : undefined), list: () => [captain] },
+    subagents: { followup: async () => {}, registerContinuableSetup: () => noop },
+  }
+  registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} })
+  const stateRoot = join(workspace, '.agent-teams')
+  if (isolation) {
+    await createTeamDir(stateRoot, {
+      id: 'wt-demo',
+      name: 'WT Demo',
+      captainSessionId: captain.id,
+      createdAt: Date.now(),
+      phase: 'running',
+      taskSeq: 1,
+      isolation: 'worktree',
+      members: [{ id: '', name: 'worker-a', role: 'builder', status: 'idle', joinedAt: Date.now() }],
+      tasks: [{
+        id: 't1',
+        subject: 'Verify the thing',
+        kind: 'verification',
+        acceptance: ['all checks pass'],
+        verify: [verificationCmd],
+        acceptanceResults: [{ criterion: 'all checks pass', status: 'passed' }],
+        commandsRun: [{ command: verificationCmd, status: 'passed', exitCode: 0 }],
+        status: 'completed',
+        assignee: 'worker-a',
+        dependencies: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }],
+    })
+  }
+  const call = (name, args) => definitions.get(name).execute(args, { agent: captain, signal: new AbortController().signal })
+  return { workspace, stateRoot, call }
+}
+
+test('create rejects isolation without a git repo or with a dirty tree, accepts a clean one', async (t) => {
+  const plain = await toolFixture(t, { isolation: false, gitRepo: false })
+  await assert.rejects(
+    plain.call('agent_teams_create', { name: 'No Git', isolation: 'worktree' }),
+    /git repository/u,
+  )
+  const dirty = await toolFixture(t, { isolation: false, dirty: true })
+  await assert.rejects(
+    dirty.call('agent_teams_create', { name: 'Dirty Git', isolation: 'worktree' }),
+    /clean git tree/u,
+  )
+  const clean = await toolFixture(t, { isolation: false })
+  const result = await clean.call('agent_teams_create', { name: 'Clean Git', isolation: 'worktree' })
+  assert.equal(result.isolation, 'worktree')
+  assert.equal((await readTeam(clean.stateRoot, result.team_id)).isolation, 'worktree')
+})
+
+test('land tool marks tasks landed only after main-tree verification passes', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'landed work\n')
+  const result = await call('agent_teams_land', { member: 'worker-a' })
+  assert.equal(result.member, 'worker-a')
+  assert.equal(result.verified_tasks, 1)
+  assert.equal(result.landed_tasks, 1)
+  const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  assert.ok(Number.isSafeInteger(saved.landedAt))
+  assert.equal(saved.landedCommit, result.commit)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'landed work\n')
+})
+
+test('land tool rolls the merge back when main-tree verification fails', async (t) => {
+  // 成员自报通过但命令实际失败（rerun_checks 关着时交活放行）——落地重跑抓现行
+  const { workspace, stateRoot, call } = await toolFixture(t, { verificationCmd: FAIL_CMD })
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'bad work\n')
+  await assert.rejects(
+    call('agent_teams_land', { member: 'worker-a' }),
+    /land rolled back for worker-a/u,
+  )
+  // 主树恢复原样，分支保留，任务没有落地标记
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]) !== '', true)
+  const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  assert.equal(saved.landedAt, undefined)
+})
+
+test('durable guard validates landed fields', () => {
+  assert.equal(hasValidQualityTaskFields({ landedAt: 1, landedCommit: 'abc' }), true)
+  assert.equal(hasValidQualityTaskFields({ landedAt: -1 }), false)
+  assert.equal(hasValidQualityTaskFields({ landedAt: 1.5 }), false)
+  assert.equal(hasValidQualityTaskFields({ landedCommit: '' }), false)
+  assert.equal(hasValidQualityTaskFields({}), true)
+})

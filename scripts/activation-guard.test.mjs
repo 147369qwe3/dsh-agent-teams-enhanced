@@ -33,8 +33,9 @@ function registryHolding(...names) {
 test('the guard covers every tool name the plugin registers, captain and member alike', () => {
   // If a future tool is added to TEAM_TOOL_NAMES but the guard was pinned to a
   // hand-written list, that tool would collide only at registration time.
-  // Upstream operations plus fork-specific tools (expert lookup and preflight).
-  assert.equal(TEAM_TOOL_NAMES.length, 16)
+  // Upstream operations plus fork-specific tools (expert lookup, preflight,
+  // and the stage-4 worktree land tool).
+  assert.equal(TEAM_TOOL_NAMES.length, 17)
   assert.deepEqual(findOccupiedTeamTools(registryHolding(...TEAM_TOOL_NAMES)), [...TEAM_TOOL_NAMES])
   assert.deepEqual(findOccupiedTeamTools(registryHolding(...CAPTAIN_TOOL_NAMES)), [...CAPTAIN_TOOL_NAMES])
   assert.deepEqual(findOccupiedTeamTools(registryHolding(...MEMBER_TOOL_NAMES)), [...MEMBER_TOOL_NAMES])

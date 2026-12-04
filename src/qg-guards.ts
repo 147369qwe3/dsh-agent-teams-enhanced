@@ -239,6 +239,8 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   if (value['verdictStartSnapshot'] !== undefined && !isArtifactSnapshot(value['verdictStartSnapshot'])) return false
   if (value['handoff'] !== undefined && !isTaskHandoff(value['handoff'])) return false
   if (value['rerun'] !== undefined && !isTaskRerun(value['rerun'])) return false
+  if (value['landedAt'] !== undefined && !(Number.isSafeInteger(value['landedAt']) && (value['landedAt'] as number) >= 0)) return false
+  if (value['landedCommit'] !== undefined && !nonemptyString(value['landedCommit'])) return false
   return true
 }
 

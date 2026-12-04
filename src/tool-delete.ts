@@ -4,6 +4,7 @@
  */
 
 import { archiveSummaryMarkdown } from './archive-summary.ts'
+import { cleanupTeamWorktrees } from './worktree.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { archiveTeamDir, discardMailboxMessages, invalidateTaskAttempt, readUnreadMailbox, recordRetiredMemberIds, withTeamLock, writeArchivedSummary, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
@@ -26,11 +27,12 @@ export function registerDeleteTool(env: ToolEnv): void {
           deleted: { type: 'boolean', required: true },
           team_name: { type: 'string', required: true },
           summary_path: { type: 'string' },
+          kept_branches: { type: 'array', items: { type: 'string' } },
         },
       },
       render: (args, value) => [{
         type: 'text',
-        text: `Team "${value.team_name}" ended and archived.${value.summary_path === undefined ? '' : `\nArchive summary: ${value.summary_path}`}`,
+        text: `Team "${value.team_name}" ended and archived.${value.summary_path === undefined ? '' : `\nArchive summary: ${value.summary_path}`}${value.kept_branches === undefined ? '' : `\nUnmerged worktree branches preserved: ${value.kept_branches.join(', ')}`}`,
       }],
     },
     async execute(_args, exec) {
@@ -56,6 +58,13 @@ export function registerDeleteTool(env: ToolEnv): void {
       })
       await recordRetiredMemberIds(stateRoot, members.map(member => member.id))
       await stopTeamMemberActivations(ctx, await memberOperationParent(ctx, team, captain), members, exec.signal)
+      // Worktree cleanup before the directory moves: merged copies are removed,
+      // unmerged branches are never deleted — the human decides their fate.
+      let keptBranches: string[] = []
+      if (team.isolation === 'worktree') {
+        const cleanup = await cleanupTeamWorktrees(workspace, stateRoot, team.id).catch(() => ({ removed: [] as string[], kept: [] as string[] }))
+        keptBranches = cleanup.kept
+      }
       const archived = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
         const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/team-deleted', {
@@ -68,9 +77,11 @@ export function registerDeleteTool(env: ToolEnv): void {
       })
       // The digest is a convenience: an archive that already moved must not be
       // reported as failed because its summary could not be written.
-      const summaryPath = await writeArchivedSummary(stateRoot, archived.id, archiveSummaryMarkdown(archived))
+      const summaryBody = archiveSummaryMarkdown(archived)
+        + (keptBranches.length === 0 ? '' : `\n\n## Unmerged worktree branches (preserved)\n\n${keptBranches.map(branch => `- ${branch}`).join('\n')}\n\nThese branches were NOT merged into the main workspace. Review and merge or delete them manually.\n`)
+      const summaryPath = await writeArchivedSummary(stateRoot, archived.id, summaryBody)
         .catch(() => undefined)
-      return { deleted: true, team_name: team.name, ...summaryPath === undefined ? {} : { summary_path: summaryPath } }
+      return { deleted: true, team_name: team.name, ...summaryPath === undefined ? {} : { summary_path: summaryPath }, ...keptBranches.length === 0 ? {} : { kept_branches: keptBranches } }
     },
   }))
 }

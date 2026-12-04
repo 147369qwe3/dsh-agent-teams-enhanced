@@ -43,6 +43,8 @@ import { registerSendMessageTool } from './tool-send-message.ts'
 import { registerStatusTool } from './tool-status.ts'
 import { registerResumeTool } from './tool-resume.ts'
 import { registerDeleteTool } from './tool-delete.ts'
+import { registerLandTool } from './tool-land.ts'
+import { ensureWorktree, worktreeBranch } from './worktree.ts'
 
 export { steerCaptainReport } from './members.ts'
 export type { ToolsConfig, StagedPlanMutation, AgentTeamsRuntime } from './tools-types.ts'
@@ -89,7 +91,15 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         const selection = await resolveMemberLlmSelection(ctx, captain, {
           provider: member.provider, model: member.model, reasoningEffort: member.reasoningEffort, fallback: member.fallback,
         }, signal)
-        await spawnMember(ctx, memberRuntime(config), memberSelections, selection, captain, team, member, config.stateDir, signal, text, member.toolFilter, memberRelaxableDeny(config, member))
+        // Worktree isolation (opt-in): spawn the member into its own git copy.
+        // The notice rides the first prompt; later deliveries need no repeat.
+        let spawnCwd: string | undefined
+        let spawnText = text
+        if (team.isolation === 'worktree') {
+          spawnCwd = await ensureWorktree(workspaceOf(captain), root, teamId, memberName)
+          spawnText = `${text}\n\n[Worktree isolation] You are working in an independent git copy at ${spawnCwd} (branch ${worktreeBranch(teamId, memberName)}). Report workspace-relative paths as usual against that copy root. Your branch lands in the main workspace only through agent_teams_land, after verification re-runs there.`
+        }
+        await spawnMember(ctx, memberRuntime(config), memberSelections, selection, captain, team, member, config.stateDir, signal, spawnText, member.toolFilter, memberRelaxableDeny(config, member), spawnCwd)
         orphan = { ...member }
         delete member.spawnError
         await writeTeam(root, team)
@@ -356,6 +366,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   registerStatusTool(env)
   registerResumeTool(env)
   registerDeleteTool(env)
+  registerLandTool(env)
 
   // Live-member hydration validates saved filters against registered tools.
   const memberSelections = installMemberSelectionRuntime(ctx, config.stateDir, (workspace, teamId, memberName) => (
