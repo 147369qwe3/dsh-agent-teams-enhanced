@@ -7,6 +7,12 @@ import { registerAgentTeamsTools } from '../lib/tools.js'
 import { createTeamDir } from '../lib/state.js'
 import { installTeamScheduler } from '../lib/scheduler.js'
 
+// tools.ts 已按职责拆分为 tools-*.ts / tool-*.ts；源码断言覆盖整组工具层。
+async function readToolsLayerSource() {
+  const files = ['tools.ts', ...(await readdir(new URL('../src/', import.meta.url))).filter((f) => /^(tools-|tool-)[a-z0-9-]+\.ts$/u.test(f)).sort()]
+  return (await Promise.all(files.map((f) => readFile(new URL(`../src/${f}`, import.meta.url), 'utf8')))).join('\n')
+}
+
 async function fixture(t, streamImpl, configOverrides = {}) {
   const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-preflight-'))
   t.after(() => rm(workspace, { recursive: true, force: true }))
@@ -114,7 +120,7 @@ test('preflight tool description states opt-in high-intensity advice and proacti
   assert.match(definition.description, /requires an exact confirmed route/u)
   // The single_model parameter description lives in src and is stripped at runtime.
   // Assert its wording from source so the failed-dual-model fallback phrasing cannot return.
-  const src = await readFile(new URL('../src/tools.ts', import.meta.url), 'utf8')
+  const src = await readToolsLayerSource()
   const singleModelLine = src.split('\n').find(line => line.includes('single_model: { type:') && line.includes('description:'))
   assert.ok(singleModelLine, 'single_model parameter description must exist in src/tools.ts')
   assert.match(singleModelLine, /user proactively chooses single-model mode/u)
@@ -311,7 +317,7 @@ test('every post-write scheduler kick degrades to a warn instead of failing the 
   // the caller immediately, and dispatchMember converts a failed dispatch to
   // `false` rather than rejecting. Pin the intended contract at the source shape,
   // the same way the single_model wording is pinned above.
-  const src = await readFile(new URL('../src/tools.ts', import.meta.url), 'utf8')
+  const src = await readToolsLayerSource()
   const lines = src.split('\n')
 
   // The member-selection runtime callback stays a single un-awaited call: its

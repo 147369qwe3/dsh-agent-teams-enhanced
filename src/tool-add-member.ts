@@ -1,0 +1,135 @@
+/**
+ * agent_teams_add_member 工具：由 tools.ts 机械拆分而来（行为逐字保留）。
+ * 闭包变量经 ToolEnv 传入；memberSelections 为晚绑定字段。
+ */
+
+import { createMemberCapabilitySnapshot } from './capability-snapshot.ts'
+import { appendTeamEvent, captainSessionOf } from './events.ts'
+import { resolveExpert } from './experts.ts'
+import { resolveMemberLlmSelection, validateMemberLlmSelections } from './members.ts'
+import { CAPTAIN_KEY, readTeam, sanitizeKey, withTeamLock, writeTeam } from './state.ts'
+import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, trimmedOptional, workspaceOf } from './tools-guards.ts'
+import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
+import { memberToolSelection } from './tools-plan.ts'
+import { type TeamMember } from './types.ts'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolEnv } from './tools-types.ts'
+
+export function registerAddMemberTool(env: ToolEnv): void {
+  const { config, ctx, scheduler } = env
+  ctx.tools.register(defineTool({
+    name: 'agent_teams_add_member',
+    description: 'Add a member to the team roster. Planning and idle roster rows do not call a model. After approval, the member session starts with its first ready task or explicit message and remains durable for later work.',
+    parameters: {
+      name: { type: 'string', required: true, description: 'Unique member name inside the team.' },
+      role: { type: 'string', description: 'Role of the member (e.g. researcher, engineer, reviewer).' },
+      provider: { type: 'string', description: 'Optional LLM provider route. Use only when the user explicitly requests a different provider; requires model. Omit to use the configured member route (memberLlmProvider/memberModel) or the captain\'s current route.' },
+      model: { type: 'string', description: 'Optional model override (used verbatim, including any "/" in the id). Omit for the configured memberModel default (paired with memberLlmProvider when set) or the captain\'s current model.' },
+      reasoning_effort: { type: 'string', description: 'Optional reasoning effort override: one of the target model\'s supported effort ids, or "default" to force its default. When omitted, the captain\'s effort is inherited only for the same provider/model; a changed route uses the target default.' },
+      executionPrompt: { type: 'string', description: 'Optional member-specific execution prompt. It remains editable while staged.' },
+      tool_policy: { type: 'string', description: 'Optional id of a tool policy declared by the deployment owner (config toolPolicies). It restricts which global tools this member sees and may invoke: a policy allow-list also keeps the four coordination tools, and captain-only tools can never be reopened. Omit for the unchanged default tool set.' },
+      expert: { type: 'string', description: 'Optional Agency expert slug (search with agent_teams_find_expert). Its identity and core mission are folded into this member\'s persona when it runs. An unknown slug is rejected instead of silently ignored.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          member_name: { type: 'string', required: true },
+          member_id: { type: 'string', required: true },
+          provider: { type: 'string', required: true },
+          model: { type: 'string', required: true },
+          reasoning_effort: { type: 'string' },
+          tool_policy: { type: 'string' },
+          expert: { type: 'string' },
+          status: { type: 'string', required: true },
+          phase: { type: 'string', required: true },
+        },
+      },
+      render: (args, value) => [{
+        type: 'text',
+        text: (value.phase === 'staged'
+          ? `Member "${value.member_name}" added to the staged roster (${value.provider}/${value.model}); no child was spawned.`
+          : `Member "${value.member_name}" added (session ${value.member_id || 'starts with first ready task'}, ${value.provider}/${value.model}${value.reasoning_effort === undefined ? '' : `, reasoning ${value.reasoning_effort}`}, status ${value.status}).`)
+          + (value.tool_policy === undefined ? '' : ` Tool policy "${value.tool_policy}" applies to this member.`),
+      }],
+    },
+    async execute(args, exec) {
+      const captain = requireCaptain(exec)
+      const workspace = workspaceOf(captain)
+      const stateRoot = stateRootOf(workspace, config)
+      const team = await requireCaptainTeam(ctx, workspace, config, captain)
+      const created = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
+        const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
+        const memberName = args.name.trim()
+        if (memberName === '') throw new Error('member name must not be empty')
+        const memberKey = sanitizeKey(memberName)
+        if (memberKey === CAPTAIN_KEY) {
+          throw new Error(`member name "${args.name}" is reserved for the captain`)
+        }
+        if (fresh.members.some((candidate) => sanitizeKey(candidate.name) === memberKey)) {
+          throw new Error(`member name "${args.name}" has already been used in team "${fresh.name}"`)
+        }
+        if (fresh.members.filter((candidate) => candidate.status !== 'removed').length >= config.maxMembers) {
+          throw new Error(`team "${fresh.name}" is at its member cap (${config.maxMembers})`)
+        }
+        const selection = await resolveMemberLlmSelection(ctx, captain, {
+          provider: trimmedOptional(args.provider),
+          model: trimmedOptional(args.model),
+          defaultModel: config.memberModel,
+          defaultProvider: config.memberLlmProvider,
+          reasoningEffort: trimmedOptional(args.reasoning_effort),
+          fallback: config.fallback,
+        }, exec.signal)
+        const toolSelection = memberToolSelection(config, captain, trimmedOptional(args.tool_policy))
+        const expert = trimmedOptional(args.expert)
+        // Fail closed before the roster write: a slug that does not resolve
+        // would otherwise produce a member that only looks specialized.
+        if (expert !== undefined) resolveExpert(expert)
+        const member: TeamMember = {
+          id: '',
+          name: memberName,
+          role: args.role,
+          provider: selection.provider,
+          model: selection.model,
+          reasoningEffort: selection.reasoningEffort,
+          ...selection.fallback === undefined ? {} : { fallback: selection.fallback },
+          executionPrompt: trimmedOptional(args.executionPrompt),
+          ...toolSelection,
+          ...expert === undefined ? {} : { expert },
+          joinedAt: Date.now(),
+          status: 'idle',
+        }
+        // Creation-time evidence only: later spawn/fallback activity never rewrites it.
+        member.capabilitySnapshot = createMemberCapabilitySnapshot(member)
+        await validateMemberLlmSelections(ctx, [selection], exec.signal)
+        fresh.members.push(member)
+        await writeTeam(stateRoot, fresh)
+        appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/member-added', {
+          teamId: fresh.id,
+          memberId: member.id,
+          name: member.name,
+          ...member.role !== undefined ? { role: member.role } : {},
+        })
+        return {
+          member_name: member.name,
+          member_id: member.id,
+          provider: selection.provider,
+          model: selection.model,
+          ...selection.reasoningEffort === undefined
+            ? {}
+            : { reasoning_effort: selection.reasoningEffort },
+          ...member.toolPolicy === undefined ? {} : { tool_policy: member.toolPolicy },
+          ...member.expert === undefined ? {} : { expert: member.expert },
+          status: member.status,
+          phase: fresh.phase ?? 'running',
+        }
+      })
+      // The member is already persisted; a wake-up failure must not turn a successful add into a tool error.
+      try { await scheduler.kickMember(workspace, team.id, created.member_name, await liveLeadAnchorAgent(ctx, team, captain)) }
+      catch (error: unknown) { ctx.logger.warn(`agent-teams: post-add-member kick failed for "${team.id}": ${String(error)}`) }
+      const latest = (await readTeam(stateRoot, team.id))?.members.find(member => member.name === created.member_name)
+      return latest === undefined ? created : { ...created, member_id: latest.id, status: latest.status }
+    },
+  }))
+}

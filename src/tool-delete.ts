@@ -1,0 +1,76 @@
+/**
+ * agent_teams_delete 工具：由 tools.ts 机械拆分而来（行为逐字保留）。
+ * 闭包变量经 ToolEnv 传入；memberSelections 为晚绑定字段。
+ */
+
+import { archiveSummaryMarkdown } from './archive-summary.ts'
+import { appendTeamEvent, captainSessionOf } from './events.ts'
+import { archiveTeamDir, discardMailboxMessages, invalidateTaskAttempt, readUnreadMailbox, recordRetiredMemberIds, withTeamLock, writeArchivedSummary, writeTeam } from './state.ts'
+import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
+import { memberOperationParent, stopTeamMemberActivations } from './tools-lifecycle.ts'
+import { TERMINAL_TASK_STATUSES } from './types.ts'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolEnv } from './tools-types.ts'
+
+export function registerDeleteTool(env: ToolEnv): void {
+  const { config, ctx } = env
+  ctx.tools.register(defineTool({
+    name: 'agent_teams_delete',
+    description: 'End and archive your team: interrupts members and moves the current tasks and mailboxes out of active state for later inspection. Use when the work is done or explicitly abandoned. A same-name archive replaces its previous generation.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          deleted: { type: 'boolean', required: true },
+          team_name: { type: 'string', required: true },
+          summary_path: { type: 'string' },
+        },
+      },
+      render: (args, value) => [{
+        type: 'text',
+        text: `Team "${value.team_name}" ended and archived.${value.summary_path === undefined ? '' : `\nArchive summary: ${value.summary_path}`}`,
+      }],
+    },
+    async execute(_args, exec) {
+      const captain = requireCaptain(exec)
+      const workspace = workspaceOf(captain)
+      const stateRoot = stateRootOf(workspace, config)
+      const team = await requireCaptainTeam(ctx, workspace, config, captain)
+      const members = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
+        const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
+        // Include previously removed members so deleting a pre-fix team also
+        // retires durable catalog entries left behind by remove_member.
+        const roster = fresh.members.map(member => ({ ...member }))
+        for (const member of fresh.members) {
+          await discardMailboxMessages(stateRoot, fresh.id, member.name, (await readUnreadMailbox(stateRoot, fresh.id, member.name)).map(message => message.id))
+          if (member.status === 'removed') continue
+          member.status = 'removed'
+          for (const task of fresh.tasks) {
+            if (task.assignee === member.name && !TERMINAL_TASK_STATUSES.includes(task.status)) invalidateTaskAttempt(task)
+          }
+        }
+        await writeTeam(stateRoot, fresh)
+        return roster
+      })
+      await recordRetiredMemberIds(stateRoot, members.map(member => member.id))
+      await stopTeamMemberActivations(ctx, await memberOperationParent(ctx, team, captain), members, exec.signal)
+      const archived = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
+        const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
+        appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/team-deleted', {
+          teamId: fresh.id,
+        })
+        // Archive, not delete: tasks (with their dependency graph) and the
+        // mailboxes stay on disk for later review and dependency rebuilds.
+        await archiveTeamDir(stateRoot, fresh.id)
+        return fresh
+      })
+      // The digest is a convenience: an archive that already moved must not be
+      // reported as failed because its summary could not be written.
+      const summaryPath = await writeArchivedSummary(stateRoot, archived.id, archiveSummaryMarkdown(archived))
+        .catch(() => undefined)
+      return { deleted: true, team_name: team.name, ...summaryPath === undefined ? {} : { summary_path: summaryPath } }
+    },
+  }))
+}

@@ -161,8 +161,10 @@ test('B-neg2: task tool policy on a captain takeover is rejected with no state w
 
 test('B-neg3: claim boundary uses the same widening guard (source wiring + pure decision)', async () => {
   // Read-only source assertion: claim re-validates narrowing before writing.
-  const { readFile: rf } = await import('node:fs/promises')
-  const toolsSrc = await rf(new URL('../src/tools.ts', import.meta.url), 'utf8')
+  const { readFile: rf, readdir: rd } = await import('node:fs/promises')
+  // tools.ts 已按职责拆分；源码断言覆盖整组工具层。
+  const layerFiles = ['tools.ts', ...(await rd(new URL('../src/', import.meta.url))).filter((f) => /^(tools-|tool-)[a-z0-9-]+\.ts$/u.test(f)).sort()]
+  const toolsSrc = (await Promise.all(layerFiles.map((f) => rf(new URL(`../src/${f}`, import.meta.url), 'utf8')))).join('\n')
   // The durable wrapper is the only claim-path entry: it appends the audit
   // line before rethrowing, so the rejection survives the failed tool call.
   assert.match(toolsSrc, /validateTaskToolPolicyDurably\(ctx, stateRoot, config, caller, fresh, task, 'claim', assignee\)/u)

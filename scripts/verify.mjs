@@ -213,7 +213,11 @@ const agentTeamsCardCss = await readFile(new URL('../src/client/AgentTeamsCard.m
 const agentTeamsCardSource = await readFile(new URL('../src/client/AgentTeamsCard.tsx', import.meta.url), 'utf8')
 const artworkSource = await readFile(new URL('../src/client/artwork.ts', import.meta.url), 'utf8')
 const hostSource = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8')
-const toolsSource = await readFile(new URL('../src/tools.ts', import.meta.url), 'utf8')
+// tools.ts 已按职责拆分为 tools-*.ts / tool-*.ts；结构检查覆盖整组工具层源码。
+const toolsSource = (await Promise.all(
+  ['tools.ts', ...(await readdir(new URL('../src/', import.meta.url))).filter((f) => /^(tools-|tool-)[a-z0-9-]+\.ts$/.test(f)).sort()]
+    .map((f) => readFile(new URL(`../src/${f}`, import.meta.url), 'utf8')),
+)).join('\n')
 const localesSource = await readFile(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
 const localeKeys = Object.keys(agentTeamsZh).sort()
 const englishLocaleKeys = Object.keys(agentTeamsEn).sort()

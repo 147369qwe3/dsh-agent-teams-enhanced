@@ -1,0 +1,241 @@
+/**
+ * agent_teams_status 工具：由 tools.ts 机械拆分而来（行为逐字保留）。
+ * 闭包变量经 ToolEnv 传入；memberSelections 为晚绑定字段。
+ */
+
+import { compareMemberCapabilitySnapshot } from './capability-snapshot.ts'
+import { consultEnvelopeForMember, consultReferenceIds, filterConsultMessages } from './consult.ts'
+import { sessionLeadsTeamAsync } from './lineage.ts'
+import { mailboxContent, readCurrentMailboxLocked } from './mailbox.ts'
+import { memberActivity } from './members.ts'
+import { qualityGateSummary } from './quality-gates.ts'
+import { CAPTAIN_KEY, acknowledgeMailbox, buildCoverageMatrix, canDeclareDelivery, describeQualityLoop, readTaskToolPolicyRejections, readTeam, taskKindOf, type TaskToolPolicyRejectionRecord, withTeamLock } from './state.ts'
+import { participantIdentityOf, requireCaptain, requireFreshParticipant, requireParticipantTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
+import { memberOperationParent } from './tools-lifecycle.ts'
+import { renderStatus } from './tools-profile.ts'
+import { type TeamMessage } from './types.ts'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { type JsonValue } from '@deepseek-ai/dsh-util-values'
+import { join } from 'node:path'
+import type { ToolEnv } from './tools-types.ts'
+
+export function registerStatusTool(env: ToolEnv): void {
+  const { auditor, config, ctx, scheduler } = env
+  ctx.tools.register(defineTool({
+    name: 'agent_teams_status',
+    description: 'Team snapshot: members with live activity and tasks with status/assignee/dependencies/output. Captains also see every team mailbox; members see only their own inbox. Use after mailbox progress deliveries or for an explicit status request. After dispatch, end your turn while members work; do not repeatedly poll.',
+    parameters: {},
+    output: {
+      schema: { type: 'object', additionalProperties: true, properties: {} },
+      render: (_args, value) => [{ type: 'text', text: renderStatus(value) }],
+    },
+    async execute(_args, exec) {
+      const caller = requireCaptain(exec)
+      const workspace = workspaceOf(caller)
+      const stateRoot = stateRootOf(workspace, config)
+      const located = await requireParticipantTeam(ctx, workspace, config, caller)
+      if (await sessionLeadsTeamAsync(ctx, located, caller.id)) {
+        // The wake-up is auxiliary to reading the snapshot; its failure must not block a read-only status call.
+        try { await scheduler.kickTeam(workspace, located.id, await memberOperationParent(ctx, located, caller)) }
+        catch (error: unknown) { ctx.logger.warn(`agent-teams: status kick failed for "${located.id}": ${String(error)}`) }
+      }
+      const {
+        team, identity, captainInbox, ownInbox, memberInboxes, mailboxWarnings, mailboxWarningCount,
+        policyRejections,
+      } = await withTeamLock(teamLockKey(stateRoot, located.id), async () => {
+        // Authorize and read mail under the same lock. A team name can be
+        // reused while the worker audits the previously captured state.
+        const { team, identity } = await requireFreshParticipant(ctx, stateRoot, located.id, caller.id)
+        const mailboxWarnings: string[] = []
+        let mailboxWarningCount = 0
+        const reportMalformed = (agentKey: string) => (lineNumber: number): void => {
+          mailboxWarningCount += 1
+          if (mailboxWarnings.length < 10) mailboxWarnings.push(`${agentKey} mailbox line ${lineNumber}`)
+        }
+        const captainInbox = identity.kind === 'captain'
+          ? (await readCurrentMailboxLocked(stateRoot, team, CAPTAIN_KEY, reportMalformed(CAPTAIN_KEY))).slice(0, 10)
+          : []
+        let ownInbox: TeamMessage[] = []
+        const memberInboxes: Record<string, { count: number; latest: string; held_back?: number }> = {}
+        for (const member of team.members) {
+          if (member.status === 'removed' || (identity.kind === 'member' && member.name !== identity.name)) continue
+          const messages = await readCurrentMailboxLocked(stateRoot, team, member.name, reportMalformed(member.name))
+          // Report what this member can actually read: a consult envelope narrows
+          // the queue before delivery, so a raw message count would promise mail
+          // that is held back at admission time.
+          const consult = consultEnvelopeForMember(team, member.name)
+          const visible = consult === undefined ? messages : filterConsultMessages(team, consult.envelope, member.name, messages)
+          const heldBack = messages.length - visible.length
+          if (identity.kind === 'member') ownInbox = visible.slice(0, 10)
+          if (visible.length > 0 || heldBack > 0) {
+            memberInboxes[member.name] = {
+              count: visible.length,
+              latest: visible[visible.length - 1]?.content.slice(0, 200) ?? '',
+              ...heldBack > 0 ? { held_back: heldBack } : {},
+            }
+          }
+        }
+        return { team, identity, captainInbox, ownInbox, memberInboxes, mailboxWarnings, mailboxWarningCount, policyRejections: await readTaskToolPolicyRejections(stateRoot, team.id) }
+      })
+      const activity = memberActivity(ctx, team.members.map((member) => member.id))
+      const audit = await auditor.audit(workspace, team, stateRoot)
+      const members = team.members
+        .filter((member) => member.status !== 'removed')
+        .map((member) => ({
+          name: member.name,
+          role: member.role ?? '',
+          provider: member.provider ?? '',
+          model: member.model ?? '',
+          reasoning_effort: member.reasoningEffort ?? '',
+          tool_policy: member.toolPolicy ?? '',
+          capability: compareMemberCapabilitySnapshot(member),
+          status: member.status,
+          activity: member.id !== '' ? (activity.get(member.id) ?? 'unknown') : 'unspawned',
+          ...member.spawnError === undefined ? {} : { spawn_error: member.spawnError },
+        }))
+      // A refusal never reaches team.json, so the last one per task comes from
+      // the durable audit file. Newest wins: later attempts describe the task
+      // as it is now.
+      const lastRejectionByTask = new Map<string, TaskToolPolicyRejectionRecord>()
+      for (const rejection of policyRejections) lastRejectionByTask.set(rejection.taskId, rejection)
+      const tasks = team.tasks.map((task) => {
+        const lastRejection = lastRejectionByTask.get(task.id)
+        return {
+        id: task.id,
+        subject: task.subject,
+        status: task.status,
+        assignee: task.assignee ?? '',
+        dependencies: task.dependencies,
+        attempt: task.attempt ?? 0,
+        attempt_id: task.attemptId ?? '',
+        reassigning: task.reassigning === true,
+        kind: taskKindOf(task),
+        ...task.round === undefined ? {} : { round: task.round },
+        ...task.verdict === undefined ? {} : { verdict: task.verdict },
+        ...task.supplementalEvidence === undefined ? {} : { supplemental_evidence: JSON.stringify(task.supplementalEvidence) },
+        ...task.findingSourceTaskIds === undefined ? {} : { fixes: task.findingSourceTaskIds.join(',') },
+        ...task.supersedes === undefined ? {} : { supersedes: task.supersedes },
+        findings_open: (task.findings ?? []).filter((finding) => finding.resolved !== true).length,
+        ...task.profileSeedId === undefined ? {} : { seed_id: task.profileSeedId },
+        ...task.output !== undefined ? { output: task.output } : {},
+          // A bounded task whose budget is invisible will be re-dispatched until
+          // the gate kills it; show what it may read and how much is spent.
+          ...task.consultEnvelope === undefined ? {} : {
+            consult: {
+              references: consultReferenceIds(task.consultEnvelope),
+              max_turns: task.consultEnvelope.budget.maxTurns,
+              turns: task.attempt ?? 0,
+              ...task.tokensConsumed === undefined ? {} : { tokens: task.tokensConsumed },
+              ...task.consultEnvelope.budget.tokenBudget === undefined
+                ? {}
+                : { token_budget: task.consultEnvelope.budget.tokenBudget },
+              ...task.consultEnvelope.budget.deadline === undefined
+                ? {}
+                : { deadline: task.consultEnvelope.budget.deadline },
+              ...task.consultEnvelope.allowedTools === undefined
+                ? {}
+                : { allowed_tools: task.consultEnvelope.allowedTools },
+            },
+          },
+          ...lastRejection === undefined ? {} : {
+            policy_rejection: {
+              reasonCode: lastRejection.reasonCode,
+              operation: lastRejection.operation,
+              at: lastRejection.at,
+              member: lastRejection.member,
+            },
+          },
+        }
+      })
+      const coverage = buildCoverageMatrix(
+        [...new Set(team.tasks.flatMap((item) => item.coverageOf ?? []))],
+        team.tasks,
+      ).map((row) => ({
+        goal_item: row.goal_item,
+        task_ids: [...row.task_ids],
+        status: row.status,
+        ...row.evidence === undefined ? {} : { evidence: row.evidence },
+      }))
+      const deliveryCheck = canDeclareDelivery(team, audit)
+      const delivery = {
+        ok: deliveryCheck.ok,
+        blockers: [...deliveryCheck.blockers],
+        warnings: [...deliveryCheck.warnings],
+      }
+      // Whether the quality gate is in play at all is a fact about the team the
+      // captain cannot read off a list of subjects: eleven teams in two days ran
+      // 75 tasks, all kind=work, and every one of them looked finished. Report
+      // the gate state, and say plainly that a delivery over ungated work was
+      // never evidence-checked, so "Delivery: ok" cannot be read as "verified".
+      const quality: Record<string, JsonValue> = { ...qualityGateSummary(team) }
+      if (team.tasks.length > 0 && quality.gated_tasks === 0) {
+        delivery.warnings.push('no gated task: every task is kind=work, so nothing bound evidence and this delivery was not evidence-checked')
+      }
+      const loop = describeQualityLoop(team, audit)
+      // A team whose tasks are all terminal still reports phase=running, and
+      // real teams sat in that state for days: nothing was declared, nothing
+      // archived, and a later reader could not tell finished work from
+      // abandoned work. Say it plainly instead of leaving the captain to infer
+      // it from a column of terminal statuses.
+      const allTerminal = team.tasks.length > 0 && team.tasks.every((task) => (
+        task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled'
+      ))
+      const closing = allTerminal
+        ? delivery.ok
+          ? 'every task is terminal and the delivery is declarable: report the result to the user, then agent_teams_delete to archive the team unless they want to continue'
+          : `every task is terminal but the delivery is blocked (${delivery.blockers.length === 0 ? 'see delivery.blockers' : delivery.blockers.join('; ')}): fix or explain those, or resume the team only on an explicit user request`
+        : undefined
+      const result = {
+        team_id: team.id,
+        team_name: team.name,
+        description: team.description ?? '',
+        phase: team.phase ?? 'running',
+        halted: loop.halted,
+        escalated: loop.escalated,
+        loop_state: loop.state,
+        loop_summary: loop.summary,
+        deliverable: loop.deliverable,
+        quality,
+        coverage,
+        delivery,
+        ...closing === undefined ? {} : { closing },
+        ...team.profile === undefined ? {} : {
+          profile: {
+            name: team.profile.name,
+            ...team.profile.protocol === undefined
+              ? {}
+              : { protocol: team.profile.protocol.slice(0, 240) },
+            ...team.profile.taskPlanning === undefined ? {} : { task_planning: team.profile.taskPlanning },
+          },
+        },
+        viewer: identity.name,
+        members,
+        tasks,
+        captain_inbox: captainInbox.map((message) => ({
+          from: message.from,
+          content: mailboxContent(message),
+          ts: message.ts,
+        })),
+        member_inbox: ownInbox.map(message => ({ from: message.from, content: mailboxContent(message), ts: message.ts })),
+        member_inboxes: memberInboxes,
+        mailbox_warnings: mailboxWarnings,
+        mailbox_warning_count: mailboxWarningCount,
+      }
+      const acknowledged = identity.kind === 'captain'
+        ? captainInbox.map(message => message.id)
+        : ownInbox.map(message => message.id)
+      if (acknowledged.length > 0) {
+        await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
+          // Keep acknowledgement after the audit, and never write through
+          // the captured identity if the live team or recipient changed.
+          const current = await readTeam(stateRoot, team.id).catch(() => undefined)
+          if (current === undefined || current.captainSessionId !== team.captainSessionId || current.createdAt !== team.createdAt) return
+          const recipient = await participantIdentityOf(ctx, current, caller.id)
+          if (recipient?.kind !== identity.kind || recipient.name !== identity.name) return
+          await acknowledgeMailbox(stateRoot, team.id, recipient.name, acknowledged)
+        })
+      }
+      return result
+    },
+  }))
+}
