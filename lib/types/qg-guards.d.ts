@@ -31,6 +31,8 @@ export declare function normalizeBlankOptionalTaskFields<T extends object>(task:
  * fields and every in-range value are preserved.
  */
 export declare function normalizeSentinelNumericTaskFields<T extends object>(task: T): T;
+/** Structured handoff brief: optional non-empty strings plus tool-recorded from/at. */
+export declare function isTaskHandoff(value: unknown): boolean;
 export declare function hasValidQualityTaskFields(value: Record<string, unknown>): boolean;
 export declare function isTaskEvidence(value: unknown): value is TaskEvidence;
 /** Append observations without mutating the original result or its completion time. */

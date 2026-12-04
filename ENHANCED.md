@@ -19,7 +19,9 @@
 
 9. 归档自带可读摘要：`agent_teams_delete` 归档后在同一目录写一份 `summary.md`，列出这个团队的质量门禁状态、任务与判定、评审发现、证据命令与改动文件，事后不必解析 `team.json`。摘要是纯函数渲染、有长度上限；写失败只丢摘要，不会让已经完成的归档失败。
 
-前三类属于分发与互斥，后六类属于门禁语义、默认上线、专家人设、计划轨迹与归档摘要。
+10. 结构化交接单（阶段三③，学 OpenAI Agents SDK 的 handoff input_type）：`reassign_task` 新增可选 `handoff` 信封（done/remaining/pitfalls），至少一条非空、空白拒绝；随任务持久化并记录 from/at，注入继任者的派工提示词（Contract 段 `Handoff brief from …`），`status` 可见；下一次不带信封的改派会清除旧简报，避免过期信息误导。测试在 `scripts/handoff-envelope.test.mjs`（3 项）。
+
+前三类属于分发与互斥，后七类属于门禁语义、默认上线、专家人设、计划轨迹、归档摘要与交接语义。
 
 ## 专家人设（`expert` 字段）
 

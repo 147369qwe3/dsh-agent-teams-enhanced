@@ -182,6 +182,20 @@ export interface TaskToolPolicyRejection {
 }
 
 /** One task of a team's task list. */
+/** Structured handoff brief persisted on a task at reassignment. */
+export interface TaskHandoff {
+  /** What the previous owner already finished. */
+  done?: string
+  /** What is still left to do. */
+  remaining?: string
+  /** Known pitfalls / dead ends the successor should not repeat. */
+  pitfalls?: string
+  /** Previous assignee name (member or captain), recorded by the tool. */
+  from?: string
+  /** When the brief was written (epoch ms), recorded by the tool. */
+  at?: number
+}
+
 export interface TeamTask {
   /**
    * Owner-declared tool-policy id this task narrows its owner to. Only a
@@ -287,6 +301,12 @@ export interface TeamTask {
   supersedes?: string[]
   /** User-constraint / goal items this task claims to cover. */
   coverageOf?: string[]
+  /**
+   * Structured handoff brief written at reassignment: the successor receives
+   * what the predecessor finished, what remains, and known pitfalls instead
+   * of inheriting only a free-text reason. Cleared by a later bare reassign.
+   */
+  handoff?: TaskHandoff
   /**
    * Append-only trace of task-tool-policy rejections. Recorded so a narrowed
    * request can be audited after the fact without a new session event type.

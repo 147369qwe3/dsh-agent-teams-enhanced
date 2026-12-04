@@ -187,6 +187,16 @@ export function normalizeSentinelNumericTaskFields<T extends object>(task: T): T
   return (changed ? next : task) as T
 }
 
+/** Structured handoff brief: optional non-empty strings plus tool-recorded from/at. */
+export function isTaskHandoff(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  for (const key of ['done', 'remaining', 'pitfalls', 'from'] as const) {
+    if (value[key] !== undefined && !nonemptyString(value[key])) return false
+  }
+  if (value['at'] !== undefined && !(Number.isSafeInteger(value['at']) && (value['at'] as number) >= 0)) return false
+  return value['done'] !== undefined || value['remaining'] !== undefined || value['pitfalls'] !== undefined
+}
+
 export function hasValidQualityTaskFields(value: Record<string, unknown>): boolean {
   if (value['writeAuthorsComplete'] !== undefined && typeof value['writeAuthorsComplete'] !== 'boolean') return false
   if (value['writeAuthors'] !== undefined && (!Array.isArray(value['writeAuthors']) || !value['writeAuthors'].every(nonemptyString) || new Set(value['writeAuthors']).size !== value['writeAuthors'].length)) return false
@@ -227,6 +237,7 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   if (value['reviewedDuringDrift'] !== undefined && !nonemptyStringList(value['reviewedDuringDrift'])) return false
   if (value['contractSnapshot'] !== undefined && !isArtifactSnapshot(value['contractSnapshot'])) return false
   if (value['verdictStartSnapshot'] !== undefined && !isArtifactSnapshot(value['verdictStartSnapshot'])) return false
+  if (value['handoff'] !== undefined && !isTaskHandoff(value['handoff'])) return false
   return true
 }
 

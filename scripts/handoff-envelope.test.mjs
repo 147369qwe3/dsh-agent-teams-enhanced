@@ -1,0 +1,124 @@
+// 结构化交接单（阶段三③）：reassign_task 的 handoff 信封。
+// 覆盖：schema 校验、持久化、bare reassign 清除、派工提示词注入、durable 守卫。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerAgentTeamsTools } from '../lib/tools.js'
+import { createTeamDir, readTeam } from '../lib/state.js'
+import { assignmentPrompt } from '../lib/scheduler.js'
+import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
+
+const noop = () => {}
+
+async function fixture(t) {
+  const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-handoff-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const definitions = new Map()
+  const captain = {
+    id: 'captain-handoff',
+    status: 'idle',
+    session: { header: { cwd: workspace }, events: [], append: noop },
+  }
+  const ctx = {
+    on: () => noop,
+    effect: (setup) => setup(),
+    logger: { warn: noop, debug: noop },
+    tools: { register: (definition) => definitions.set(definition.name, definition) },
+    agents: { get: (id) => (id === captain.id ? captain : undefined), list: () => [captain] },
+    subagents: { followup: async () => {}, registerContinuableSetup: () => noop },
+  }
+  registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} })
+  const stateRoot = join(workspace, '.agent-teams')
+  await createTeamDir(stateRoot, {
+    id: 'handoff-demo',
+    name: 'Handoff Demo',
+    captainSessionId: captain.id,
+    createdAt: Date.now(),
+    phase: 'running',
+    taskSeq: 1,
+    members: [
+      { id: 'member-a', name: 'worker-a', role: 'builder', status: 'idle', joinedAt: Date.now() },
+      { id: '', name: 'worker-b', role: 'builder', status: 'idle', joinedAt: Date.now() },
+    ],
+    tasks: [{
+      id: 't1',
+      subject: 'Build the thing',
+      status: 'pending',
+      assignee: 'worker-a',
+      dependencies: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }],
+  })
+  const call = (name, args) => definitions.get(name).execute(args, { agent: captain, signal: new AbortController().signal })
+  return { workspace, stateRoot, call, definitions }
+}
+
+test('handoff brief is validated, persisted, and cleared by a bare reassign', async (t) => {
+  const { stateRoot, call } = await fixture(t)
+  // 空信封拒绝
+  await assert.rejects(
+    call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-b', handoff: {} }),
+    /at least one of done\/remaining\/pitfalls/u,
+  )
+  // 空白字段拒绝
+  await assert.rejects(
+    call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-b', handoff: { done: '   ' } }),
+    /handoff\.done must be a non-empty string/u,
+  )
+  // 非法类型拒绝（schema 层或执行层均可）
+  await assert.rejects(
+    call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-b', handoff: 'just text' }),
+    /must be an object/u,
+  )
+  // 合法信封：持久化 + from/at 由工具记录
+  const result = await call('agent_teams_reassign_task', {
+    task_id: 't1',
+    assignee: 'worker-b',
+    reason: 'worker-a is blocked',
+    handoff: { done: ' schema drafted ', remaining: 'wire the endpoint', pitfalls: 'do not touch legacy auth' },
+  })
+  assert.equal(result.assignee, 'worker-b')
+  const saved = (await readTeam(stateRoot, 'handoff-demo')).tasks.find((task) => task.id === 't1')
+  assert.deepEqual(saved.handoff.done, 'schema drafted')
+  assert.equal(saved.handoff.remaining, 'wire the endpoint')
+  assert.equal(saved.handoff.pitfalls, 'do not touch legacy auth')
+  assert.equal(saved.handoff.from, 'worker-a')
+  assert.ok(Number.isSafeInteger(saved.handoff.at))
+  // bare reassign 清除旧简报（避免过期信息误导下一任）
+  await call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-a' })
+  const cleared = (await readTeam(stateRoot, 'handoff-demo')).tasks.find((task) => task.id === 't1')
+  assert.equal(cleared.handoff, undefined)
+})
+
+test('assignment prompt carries the handoff brief to the successor', () => {
+  const base = {
+    taskId: 't1', memberName: 'worker-b', memberId: 'member-b', attempt: 2, attemptId: 'attempt-2',
+    recoveredOwned: false, subject: 'Build the thing', dependencyOutputs: [],
+  }
+  const withoutBrief = assignmentPrompt(base, '.agent-teams', 'handoff-demo')
+  assert.doesNotMatch(withoutBrief, /Handoff brief/u)
+  const withBrief = assignmentPrompt({
+    ...base,
+    handoff: { done: 'schema drafted', remaining: 'wire the endpoint', pitfalls: 'do not touch legacy auth', from: 'worker-a', at: 1 },
+  }, '.agent-teams', 'handoff-demo')
+  assert.match(withBrief, /Handoff brief from worker-a/u)
+  assert.match(withBrief, /Done: schema drafted/u)
+  assert.match(withBrief, /Remaining: wire the endpoint/u)
+  assert.match(withBrief, /Pitfalls: do not touch legacy auth/u)
+  // 部分字段也可用
+  const partial = assignmentPrompt({ ...base, handoff: { remaining: 'finish tests' } }, '.agent-teams', 'handoff-demo')
+  assert.match(partial, /Handoff brief: Remaining: finish tests/u)
+})
+
+test('durable guard accepts a well-formed handoff and rejects malformed ones', () => {
+  assert.equal(hasValidQualityTaskFields({ handoff: { done: 'x', from: 'worker-a', at: 1 } }), true)
+  assert.equal(hasValidQualityTaskFields({ handoff: { remaining: 'y' } }), true)
+  assert.equal(hasValidQualityTaskFields({ handoff: {} }), false)
+  assert.equal(hasValidQualityTaskFields({ handoff: { done: '' } }), false)
+  assert.equal(hasValidQualityTaskFields({ handoff: { at: -1, done: 'x' } }), false)
+  assert.equal(hasValidQualityTaskFields({ handoff: 'text' }), false)
+  assert.equal(hasValidQualityTaskFields({}), true)
+})

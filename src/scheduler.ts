@@ -99,6 +99,8 @@ export interface DispatchTicket {
   readonly findingSourceTaskIds?: readonly string[]
   /** Declared consult envelope: bounds this task's turns and narrows its input. */
   readonly consultEnvelope?: ConsultEnvelope
+  /** Structured handoff brief recorded at the last reassignment. */
+  readonly handoff?: TeamTask['handoff']
 }
 
 function taskProfileSeedId(task: TeamTask): string | undefined {
@@ -265,6 +267,11 @@ export function assignmentPrompt(
     ticket.verify === undefined || ticket.verify.length === 0 ? '' : `Verify: ${ticket.verify.join('; ')}`,
     ticket.reviewedTaskId === undefined ? '' : `Reviewed task: ${ticket.reviewedTaskId}`,
     ticket.findingSourceTaskIds === undefined || ticket.findingSourceTaskIds.length === 0 ? '' : `Fixes findings of: ${ticket.findingSourceTaskIds.join(', ')}`,
+    ticket.handoff === undefined ? '' : `Handoff brief${ticket.handoff.from === undefined ? '' : ` from ${ticket.handoff.from}`}: ${[
+      ticket.handoff.done === undefined ? '' : `Done: ${ticket.handoff.done}`,
+      ticket.handoff.remaining === undefined ? '' : `Remaining: ${ticket.handoff.remaining}`,
+      ticket.handoff.pitfalls === undefined ? '' : `Pitfalls: ${ticket.handoff.pitfalls}`,
+    ].filter((line) => line !== '').join(' | ')}`,
   ].filter((line) => line !== '').join('\n')
   const structuredCompletion = ['implementation', 'repair', 'verification', 'integration'].includes(kind)
     ? `
@@ -504,6 +511,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
             ...task.reviewedTaskId === undefined ? {} : { reviewedTaskId: task.reviewedTaskId },
             ...task.findingSourceTaskIds === undefined ? {} : { findingSourceTaskIds: task.findingSourceTaskIds },
             ...envelope === undefined ? {} : { consultEnvelope: envelope },
+            ...task.handoff === undefined ? {} : { handoff: task.handoff },
             // An envelope narrows the evidence: referenced ancestors only, so a
             // consult cannot quietly read work it never declared.
             dependencyOutputs: collectCompletedDependencyOutputs(

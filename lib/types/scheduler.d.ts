@@ -68,6 +68,8 @@ export interface DispatchTicket {
     readonly findingSourceTaskIds?: readonly string[];
     /** Declared consult envelope: bounds this task's turns and narrows its input. */
     readonly consultEnvelope?: ConsultEnvelope;
+    /** Structured handoff brief recorded at the last reassignment. */
+    readonly handoff?: TeamTask['handoff'];
 }
 /**
  * Recursively collect `status=completed` ancestors of `taskId` in topological
