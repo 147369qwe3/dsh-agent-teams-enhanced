@@ -81,6 +81,66 @@ export function artifactDrift(
   return artifactDriftDetails(recorded, current).map((detail) => detail.message)
 }
 
+/**
+ * Split drift into what invalidates a verdict and what merely reports that a
+ * non-behavioural file moved on (REVIEW-BINDING F2/F3).
+ *
+ * Existence, readability, creation and deletion are checked against the FULL
+ * recorded set and always block: a semantic subset must never make a deleted
+ * file invisible, because the verdict then silently covers a revision it never
+ * judged. Only a changed content digest may be downgraded, and only when the
+ * path is outside `semanticPaths` (documentation, version metadata, generated
+ * output). `undefined` means "no semantic subset recorded": every content
+ * change blocks, which is the documentation-only group and `strict_binding`.
+ */
+
+export interface ArtifactDriftSplit {
+  /** Reasons the evidence no longer describes the workspace. */
+  blockers: ArtifactDriftDetail[]
+  /** Recorded non-semantic bytes that changed; delivery is still allowed. */
+  advisories: ArtifactDriftDetail[]
+}
+
+export function splitArtifactDrift(
+  recorded: readonly ArtifactDigest[] | undefined,
+  semanticPaths: ReadonlySet<string> | undefined,
+  current: readonly ArtifactDigest[] | undefined,
+): ArtifactDriftSplit {
+  const split: ArtifactDriftSplit = { blockers: [], advisories: [] }
+  if (recorded === undefined || recorded.length === 0 || current === undefined) return split
+  const now = new Map(current.map((item) => [item.path, item]))
+  for (const before of recorded) {
+    const after = now.get(before.path)
+    if (after === undefined) {
+      split.blockers.push({ path: before.path, message: `${before.path} was not in the current workspace snapshot` })
+      continue
+    }
+    if (after.unreadable === true) {
+      split.blockers.push({ path: after.path, message: `${after.path} cannot be read now (${after.reason ?? 'unknown error'}), so its recorded bytes cannot be confirmed` })
+      continue
+    }
+    if (before.unreadable === true) {
+      split.blockers.push({ path: before.path, message: `${before.path} was not readable when this evidence was recorded (${before.reason ?? 'unknown error'}), so it never covered those bytes` })
+      continue
+    }
+    if (before.present !== after.present) {
+      split.blockers.push({
+        path: before.path,
+        message: after.present
+          ? `${before.path} was absent when recorded and now exists`
+          : `${before.path} was deleted after it was recorded`,
+      })
+      continue
+    }
+    if (before.present && after.present && before.sha256 !== after.sha256) {
+      const message = `${before.path} changed (sha256 ${shortDigest(before.sha256)} -> ${shortDigest(after.sha256)})`
+      if (semanticPaths === undefined || semanticPaths.has(before.path)) split.blockers.push({ path: before.path, message })
+      else split.advisories.push({ path: before.path, message })
+    }
+  }
+  return split
+}
+
 /** A partially enumerated scope is incomplete evidence, never a silent pass. */
 
 export function gapDrift(gaps: readonly ArtifactScopeGap[] | undefined): string[] {

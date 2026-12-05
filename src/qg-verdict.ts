@@ -11,14 +11,21 @@ import {
 } from './types.ts'
 
 import { type DeliveryAudit } from './qg-delivery.ts'
-import { MTIME_TOLERANCE_MS, artifactDriftDetails, gapDrift, type ArtifactDriftDetail } from './qg-drift.ts'
+import { MTIME_TOLERANCE_MS, artifactDriftDetails, gapDrift, splitArtifactDrift, type ArtifactDriftDetail } from './qg-drift.ts'
 import { planQualityFollowUp } from './qg-follow-up.ts'
 import { VERDICT_KINDS, taskKindOf } from './qg-kinds.ts'
-import { isDirectoryPattern, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
+import { isDirectoryPattern, isDocumentationPath, isSemanticPath, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
 import { lineageRoot, reviewedLineage, reviewedTargetOf, supersedes, supersedingRepair } from './qg-review-chain.ts'
 
 export interface ReviewBinding {
   artifacts: readonly ArtifactDigest[]
+  /**
+   * The subset a later drift check may rely on when the whole tree is not the
+   * subject: source, tests and configuration. Documentation/version metadata is
+   * still recorded in {@link artifacts} for audit, but does not invalidate the
+   * verdict on its own.
+   */
+  semantic?: readonly ArtifactDigest[]
   gaps?: readonly ArtifactScopeGap[]
   scope?: readonly string[]
   duringDrift?: readonly string[]
@@ -33,10 +40,48 @@ export function bindReviewToRevision(team: TeamState, task: TeamTask, binding: R
     ...kind === 'review' || kind === 'requirements' ? { reviewedTaskId: task.reviewedTaskId ?? target.id } : {},
     reviewedAttempt: target.attempt ?? 0,
     reviewedArtifacts: binding.artifacts.map((item) => ({ ...item })),
+    ...binding.semantic === undefined || binding.semantic.length === 0 ? {} : { reviewedSemanticArtifacts: binding.semantic.map((item) => ({ ...item })) },
     ...binding.gaps === undefined || binding.gaps.length === 0 ? {} : { reviewedGaps: binding.gaps.map((gap) => ({ ...gap })) },
     ...binding.scope === undefined || binding.scope.length === 0 ? {} : { reviewedScope: [...binding.scope] },
     ...binding.duringDrift === undefined || binding.duringDrift.length === 0 ? {} : { reviewedDuringDrift: [...binding.duringDrift] },
   }
+}
+
+/**
+ * Which recorded bytes a later drift check compares against.
+ *
+ * When the reviewed group is nothing but documentation and version metadata the
+ * whole tree is the subject, so every recorded byte must still match — a review
+ * of docs-only work is not "code review" that a licence bump may ignore. In
+ * every other group only the semantic subset (source, tests, configuration)
+ * decides, so arriving README/version edits do not overturn a code verdict.
+ * This is what kept a version bump from invalidating iteration-trial's t7.
+ */
+export function boundDigests(item: TeamTask): readonly ArtifactDigest[] | undefined {
+  const recorded = item.reviewedArtifacts
+  if (item.strictBinding === true) return recorded
+  const semantic = item.reviewedSemanticArtifacts
+  if (semantic === undefined || semantic.length === 0) return recorded
+  if (recorded === undefined || recorded.length === 0) return semantic
+  const documentationOnly = recorded.every((artifact) => isDocumentationPath(artifact.path))
+  return documentationOnly ? recorded : semantic
+}
+
+/**
+ * Paths whose content change may invalidate this verdict, or `undefined` when
+ * every recorded byte still counts. Existence/readability is never downgraded:
+ * see {@link splitArtifactDrift}. The documentation-only group and
+ * `strict_binding` keep the whole recorded set strict.
+ */
+
+export function boundPaths(item: TeamTask): ReadonlySet<string> | undefined {
+  if (item.strictBinding === true) return undefined
+  const semantic = item.reviewedSemanticArtifacts
+  if (semantic === undefined || semantic.length === 0) return undefined
+  const recorded = item.reviewedArtifacts
+  if (recorded === undefined || recorded.length === 0) return undefined
+  if (recorded.every((artifact) => isDocumentationPath(artifact.path))) return undefined
+  return new Set(semantic.map((artifact) => artifact.path))
 }
 
 /**
@@ -98,8 +143,20 @@ export function verdictScopePatterns(team: TeamState, task: TeamTask): string[] 
  * becomes permanently unclaimable the moment the ancestor fails (F4/TOCTOU).
  */
 
-export function verdictDrift(team: TeamState, item: TeamTask, audit: DeliveryAudit): ArtifactDriftDetail[] {
+export interface VerdictDrift {
+  /** Reasons the verdict no longer describes the workspace (always delivery blockers). */
+  blockers: ArtifactDriftDetail[]
+  /**
+   * Non-behavioural recorded bytes that moved on (documentation, version
+   * metadata, generated output). Reported as advisory drift so delivery stays
+   * allowed but never silently: the reviewed semantic bytes still match.
+   */
+  advisories: ArtifactDriftDetail[]
+}
+
+export function verdictDriftDetails(team: TeamState, item: TeamTask, audit: DeliveryAudit): VerdictDrift {
   const issues: ArtifactDriftDetail[] = []
+  const advisories: ArtifactDriftDetail[] = []
   const target = reviewedTargetOf(team, item)
   if (target !== undefined && item.reviewedAttempt !== undefined && (target.attempt ?? 0) !== item.reviewedAttempt) {
     issues.push({ message: `${target.id} was re-attempted after this verdict (attempt ${item.reviewedAttempt} -> ${target.attempt ?? 0})` })
@@ -110,19 +167,25 @@ export function verdictDrift(team: TeamState, item: TeamTask, audit: DeliveryAud
   }
   const recorded = item.reviewedArtifacts
   // A file that appeared under a bound directory scope after the verdict was
-  // never reviewed: a broad scope must not quietly absorb new work.
+  // never reviewed: a broad scope must not quietly absorb new work. A new
+  // documentation/version/generated file under such a scope is advisory (it is
+  // not the behaviour the verdict judged); a new source file still blocks.
   const recordedPaths = new Set((recorded ?? []).map((artifact) => artifact.path))
   for (const pattern of item.reviewedScope ?? []) {
     if (!isDirectoryPattern(pattern)) continue
     for (const entry of audit.expandedScope ?? []) {
       if (entry.present !== true || recordedPaths.has(entry.path)) continue
       if (!pathMatchesScope(entry.path, pattern)) continue
-      issues.push({ path: entry.path, message: `${entry.path} appeared under the reviewed scope ${pattern} after the verdict and was never reviewed` })
+      const message = `${entry.path} appeared under the reviewed scope ${pattern} after the verdict and was never reviewed`
+      if (isSemanticPath(entry.path)) issues.push({ path: entry.path, message })
+      else advisories.push({ path: entry.path, message })
     }
   }
   if (recorded !== undefined && recorded.length > 0) {
-    issues.push(...artifactDriftDetails(recorded, audit.artifacts))
-    return issues
+    const split = splitArtifactDrift(recorded, boundPaths(item), audit.artifacts)
+    issues.push(...split.blockers)
+    advisories.push(...split.advisories)
+    return { blockers: issues, advisories }
   }
   // A record written before content-bound verdicts existed carries no digests,
   // but the revision it judged is still identifiable: the bytes the target
@@ -147,13 +210,44 @@ export function verdictDrift(team: TeamState, item: TeamTask, audit: DeliveryAud
       issues.push({ path: normalized, message: `${normalized} is recorded as changed by ${target?.id ?? 'the judged task'} but no longer exists, and no digest was recorded to confirm the verdict` })
     }
   }
-  return issues
+  return { blockers: issues, advisories }
+}
+
+/** Blocker-only view of {@link verdictDriftDetails}, kept for existing callers. */
+
+export function verdictDrift(team: TeamState, item: TeamTask, audit: DeliveryAudit): ArtifactDriftDetail[] {
+  return verdictDriftDetails(team, item, audit).blockers
+}
+
+/**
+ * Advisory drift across every completed gate: recorded non-semantic bytes that
+ * changed after the verdict but left the reviewed behaviour intact. Delivery
+ * reports these as warnings (never blockers), so a release bump is visible
+ * without overturning a code review.
+ */
+
+export function verdictAdvisories(team: TeamState, audit: DeliveryAudit): string[] {
+  const messages: string[] = []
+  for (const item of team.tasks) {
+    if (item.status !== 'completed') continue
+    const kind = taskKindOf(item)
+    if (!(VERDICT_KINDS as readonly string[]).includes(kind)) continue
+    if (kind === 'review' || kind === 'requirements') {
+      if (item.verdict !== 'pass') continue
+    }
+    const split = verdictDriftDetails(team, item, audit)
+    for (const advisory of split.advisories) {
+      messages.push(`advisory drift: ${item.id} (${kind}) recorded ${advisory.message}; the reviewed semantic bytes still match, so this does not block delivery`)
+    }
+  }
+  return messages
 }
 
 /** A verdict whose evidence is absent altogether cannot be audited at all. */
 
 function unboundVerdict(item: TeamTask): boolean {
   return (item.reviewedArtifacts?.length ?? 0) === 0
+    && (item.reviewedSemanticArtifacts?.length ?? 0) === 0
     && (item.reviewedGaps?.length ?? 0) === 0
     && item.reviewedAttempt === undefined
 }
@@ -204,9 +298,11 @@ export function verdictAuditNotes(team: TeamState, audit: DeliveryAudit = {}): V
     return !((kind === 'review' || kind === 'requirements') && item.verdict !== 'pass')
   })
   const issues = new Map<string, ArtifactDriftDetail[]>()
+  const advisories = new Map<string, ArtifactDriftDetail[]>()
   for (const item of verdicts) {
-    const found = verdictDrift(team, item, audit)
-    if (found.length > 0) issues.set(item.id, found)
+    const split = verdictDriftDetails(team, item, audit)
+    if (split.blockers.length > 0) issues.set(item.id, split.blockers)
+    if (split.advisories.length > 0) advisories.set(item.id, split.advisories)
   }
   // Only a verdict that actually recorded the bytes it judged, over a complete
   // scope, and that still matches the workspace may supersede an older one. An
@@ -217,6 +313,17 @@ export function verdictAuditNotes(team: TeamState, audit: DeliveryAudit = {}): V
     const kind = taskKindOf(item)
     const found = issues.get(item.id)
     if (found === undefined) {
+      const advisory = advisories.get(item.id)
+      if (advisory !== undefined) {
+        // Non-behavioural bytes moved on after this verdict: the reviewed
+        // behaviour still matches, so delivery stays allowed, but never
+        // silently (REVIEW-BINDING F3).
+        notes.push({
+          taskId: item.id,
+          level: 'warning',
+          message: `advisory drift: ${item.id} (${kind}) recorded ${advisory.map((entry) => entry.message).join('; ')} — the reviewed semantic bytes still match, so this does not block delivery`,
+        })
+      }
       if (unboundVerdict(item) && audit.artifacts !== undefined) {
         notes.push({
           taskId: item.id,
@@ -256,13 +363,17 @@ export function verdictAuditNotes(team: TeamState, audit: DeliveryAudit = {}): V
  */
 
 export function bindsRecordedRevision(team: TeamState, item: TeamTask, audit: DeliveryAudit): boolean {
-  if ((item.reviewedArtifacts?.length ?? 0) === 0) return false
+  const recorded = item.reviewedArtifacts
+  if (recorded === undefined || recorded.length === 0) return false
   if ((item.reviewedGaps?.length ?? 0) > 0) return false
   if ((item.reviewedDuringDrift?.length ?? 0) > 0) return false
   const target = reviewedTargetOf(team, item)
   if (target !== undefined && item.reviewedAttempt !== undefined && (target.attempt ?? 0) !== item.reviewedAttempt) return false
   if (audit.artifacts === undefined) return false
-  return artifactDriftDetails(item.reviewedArtifacts, audit.artifacts).length === 0
+  // The full recorded set decides existence and readability; only a changed
+  // non-semantic digest is downgraded to advisory drift, so a deleted file can
+  // never be waved through by the semantic subset (REVIEW-BINDING F2).
+  return splitArtifactDrift(recorded, boundPaths(item), audit.artifacts).blockers.length === 0
 }
 
 /**
@@ -280,7 +391,10 @@ function coversDrift(
   drifted: readonly ArtifactDriftDetail[],
 ): boolean {
   if (drifted.length === 0) return false
-  const bound = new Set((candidate.reviewedArtifacts ?? []).map((artifact) => artifact.path))
+  const bound = new Set([
+    ...(candidate.reviewedArtifacts ?? []).map((artifact) => artifact.path),
+    ...(candidate.reviewedSemanticArtifacts ?? []).map((artifact) => artifact.path),
+  ])
   for (const issue of drifted) {
     if (issue.path !== undefined) {
       if (!bound.has(issue.path)) return false

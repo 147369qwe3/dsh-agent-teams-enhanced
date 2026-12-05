@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { evaluateQualityCompletion, qualityGateSummary } from '../lib/quality-gates.js'
+import { bindReviewToRevision, evaluateQualityCompletion, qualityGateSummary, verdictScopePatterns } from '../lib/quality-gates.js'
 import { createTeamDir } from '../lib/state.js'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 
@@ -192,4 +192,40 @@ test('create and status: the gate state is reported where the captain reads it',
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
+})
+
+const digest = (path, sha256) => ({ path, present: true, size: 1, mtimeMs: 1, sha256 })
+
+/**
+ * The verdict keeps everything it read, so the audit trail stays complete, and
+ * stores the semantic subset next to it. Scope questions (which paths did this
+ * review cover) still answer with the full record; drift questions compare the
+ * semantic subset. Before hardening, both used the full record, so a later
+ * version bump or docs edit overturned a code review it never invalidated.
+ */
+test('verdict binding: the full record stays intact while the semantic subset drives drift', () => {
+  const artifacts = [digest('src/a.ts', 'aa'), digest('package.json', 'bb')]
+  const team = {
+    id: 'b', name: 'b', taskSeq: 2, members: [], createdAt: 0,
+    tasks: [
+      {
+        id: 't1', subject: 'impl', kind: 'implementation', status: 'completed', dependencies: [],
+        attempt: 1, createdAt: 0, updatedAt: 0, inScope: ['src/'], changedPaths: ['src/a.ts'],
+      },
+      {
+        id: 't2', subject: 'review', kind: 'review', status: 'in_progress', dependencies: ['t1'],
+        attempt: 1, reviewedTaskId: 't1', createdAt: 0, updatedAt: 0,
+      },
+    ],
+  }
+  const bound = bindReviewToRevision(team, team.tasks[1], { artifacts, semantic: [artifacts[0]] })
+  assert.deepEqual(bound.reviewedArtifacts.map(item => item.path), ['src/a.ts', 'package.json'])
+  assert.deepEqual(bound.reviewedSemanticArtifacts.map(item => item.path), ['src/a.ts'])
+  assert.deepEqual(verdictScopePatterns(team, bound), ['src/a.ts'])
+
+  // No semantic subset (a docs-only review group): the record is still kept and
+  // the gate falls back to whole-tree strictness rather than tolerating drift.
+  const strict = bindReviewToRevision(team, team.tasks[1], { artifacts, semantic: [] })
+  assert.deepEqual(strict.reviewedArtifacts.map(item => item.path), ['src/a.ts', 'package.json'])
+  assert.equal(strict.reviewedSemanticArtifacts, undefined)
 })

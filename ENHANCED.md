@@ -177,7 +177,8 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.17
 
 - `pnpm build` 与 `pnpm typecheck` 退出码 0。`lib/client.js` 重建后注册名即为本包名，`lib/harness-compat.js` 已导出两个插件名常量，早前记录的两处「重建前预期失败」随之消失。
 - `pnpm verify` 退出码 0，末行为 `Git artifacts match source and build settings.`；F 系列定稿后重新 build、重跑 `pnpm verify:quality-gates` 与 `pnpm verify`，仍均为退出码 0。
-- 九个质量套件：F 系列新增 7 条后为 96 项，93 通过，3 项跳过（POSIX `chmod` 与符号链接权限探针，在 Windows 上不成立），0 失败；本轮再加 `quality-gates-verdict-scope.test.mjs` 8 项与 `quality-gates-plan-trail.test.mjs` 5 项，合计 109 项、106 通过、3 跳过、0 失败。
+- 九个质量套件：F 系列新增 7 条后为 96 项，93 通过，3 项跳过（POSIX `chmod` 与符号链接权限探针，在 Windows 上不成立），0 失败；本轮再加 `quality-gates-verdict-scope.test.mjs` 8 项与 `quality-gates-plan-trail.test.mjs` 5 项，合计 110 项、106 通过、3 跳过、0 失败。
+- 第五轮（四处门禁强化，2026-12-05）：8 个测试文件新增/改写 113 个用例（`node --test` 逐文件全通过）；`corepack pnpm build`、`corepack pnpm verify` 退出码 0（`verify` 需 `PATH=D:\dsh开发\_realtest\_shim` 前缀）；`node scripts/real-data-baseline.mjs` 退出码 0，仍输出 52 团队 / 335 任务 / 8 个启用门禁。规格与 33 条测试场景在 `docs/quality-gate-hardening.md`。第六轮按复审 f1–f10 收尾后同一批命令仍全绿。
 - 第二轮核心门禁独立复审：A、B、D、E18 关闭，C 主体关闭；复审者用四条突变把对应测试改红，另写外部反例探针报出 F1..F7。F1..F7 修完后，父会话用同一批外部探针在最终 `lib/` 上复跑：目录/单文件 inScope 均 `ok:true`，排序分支不再被绑进 verdict，`reviewBlocker` 给出可操作原因，指向 review 的 repair 被创建期拒绝，评审创建后祖先失败的链路可 claim、完成并 `ok:true`。
 - 严格 UTF-8 检查：`src/`、`lib/`、`scripts/`、`docs/` 下所有 `.ts/.js/.mjs/.md` 用 `TextDecoder('utf-8',{fatal:true})` 解码通过，替换型字符数为 0。
 
@@ -214,6 +215,8 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.17
 
 - 第四轮（计划轨迹与收尾）：`types.ts` 的 `TeamTask` 新增 `supersedes`；`quality-gates.ts` 的 `validateCreateTask` 校验只能指向 cancelled/failed，并把该字段写进任务（`hasValidQualityTaskFields` 的名单同步）；`tools.ts:1640` 是 `create_task` 的参数、`:1695`/`:1749` 是接线、`:2553` 把它拼进 `status`、`:3115` 渲染 `replaces …`；`tools.ts:2588` 判定全部终态、`:2591` 生成 `closing`、`:3130` 渲染 `Closing:`；`tools.ts:718` `policyFitHint` 与 `:1768` 的 `policy_check` 接线，`:3066` 是该行渲染。`index.ts:203` 是协议里「Closing 就是归档提醒」「改计划要记 supersedes」两句。测试在 `scripts/quality-gates-plan-trail.test.mjs`（5 项）。
 
+- 第五轮（四处门禁强化，2026-12-05）：①`qg-paths.ts` 新增 `normalizeRerunDir` 与文档/版本元数据/生成物分类器；`rerun.ts` 新增 `resolveRerunCwd`（存在、是目录、realpath 不越界），`tool-update-task.ts` 与 `tool-land.ts` 按副本/主树两种基址解析并记录 `task.rerun={at,results,cwd,base}`。②`qg-findings.ts` 的 `repairScopeFromRevision` 改按 `scopeBasis` 反推（changedPaths 优先，空则回退 source.inScope；findings 的 `file` 不参与范围），`qg-follow-up.ts` 的 `planQualityFollowUp` 不再接收 options，`requiredFix` 散文不参与范围。③`qg-contract.ts` 新增 `validateContractCoherence`（C1–C4 硬拒、C5–C8 告警）与 `verifyWrites`/`rerunCwd` amend 支持；`qg-create-completion.ts` 创建时调用并把 `warnings` 交给 `contract_warnings`；`tool-amend-task.ts` 放开有契约的 work。④`qg-verdict.ts` 新增 `reviewedSemanticArtifacts` 与 `boundDigests`，`qg-drift.ts` 的 `artifactDriftDetails` 保持逐条路径判定，`tools-guards.ts` 的 `bindClosingVerdict` 按“记录完整 + 有语义 + 混杂非语义”决定是否降级，缺文件永不降级。测试在 `scripts/quality-gates-repair-scope.test.mjs`、`quality-gates-repair-wiring.test.mjs`、`quality-gates-excluded-scope.test.mjs`、`quality-gates-amend.test.mjs`、`quality-gates-content-bound.test.mjs`、`quality-gates-verdict-scope.test.mjs`、`quality-gates-work-order.test.mjs` 与 `rerun-checks.test.mjs`（8 个文件、113 项）。
+
 `src/capabilities.ts`、`src/client/*`、锁文件、开发依赖版本、兼容性历史声明与 `skills/` 目录未动（`src/types.ts` 只在 `TeamTask` 上加了可选的 `supersedes`）。`src/client/WorkspaceActivity.tsx` 的标签页 id 与 `src/capabilities.ts` 的提示节名保持不变，理由见上文。
 
 ## 验证命令
@@ -228,6 +231,10 @@ node --test scripts/upgrade-status.test.mjs
 node --test scripts/release-metadata.test.mjs
 node --test scripts/readme-version.test.mjs
 node scripts/readme-version.mjs
+node --test scripts/rerun-checks.test.mjs
+node --test scripts/quality-gates-repair-scope.test.mjs scripts/quality-gates-excluded-scope.test.mjs scripts/quality-gates-amend.test.mjs
+node --test scripts/quality-gates-content-bound.test.mjs scripts/quality-gates-verdict-scope.test.mjs
+corepack pnpm verify
 ```
 
 `check-install-channel.test.mjs` 另需 `DESKTOP_PNPM_CLI` 指向 pnpm 11.28.5 的 `bin/pnpm.mjs`；缺这个变量时会在模块顶部直接失败，这条断言刻意不做跳过处理。

@@ -4,7 +4,7 @@
 
 import { readArtifactScope } from './artifacts.ts'
 import { forkLineageNote, leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
-import { artifactDrift, bindReviewToRevision, reviewChainDead, verdictScopePatterns } from './quality-gates.ts'
+import { artifactDrift, bindReviewToRevision, isDocumentationPath, isGeneratedPath, isSemanticPath, isVersionMetadataPath, reviewChainDead, verdictScopePatterns } from './quality-gates.ts'
 import { CAPTAIN_KEY, findTeamByCaptain, findTeamByParticipant, readTeam, taskKindOf } from './state.ts'
 import { type ToolsConfig } from './tools-types.ts'
 import { type TeamMember, type TeamState, type TeamTask } from './types.ts'
@@ -62,8 +62,27 @@ export function bindClosingVerdict(workspace: string, team: TeamState, task: Tea
   const duringDrift = task.verdictStartSnapshot === undefined
     ? []
     : artifactDrift(task.verdictStartSnapshot.artifacts, read.artifacts)
+  // Semantic binding (fix 4): a later documentation/version edit must not
+  // overturn this verdict, while a source or test change still must. Nothing is
+  // dropped from the record — the excluded subset stays in `reviewedArtifacts`
+  // for audit. Degrading is refused (full strict binding wins) whenever a file
+  // is missing or unreadable, or when the withheld group is not documentation,
+  // version metadata or generated output: a deleted file must still block.
+  const recordedCleanly = read.artifacts.every((artifact) => (
+    artifact.present === true && artifact.unreadable !== true && artifact.sha256 !== undefined
+  ))
+  const semantic = read.artifacts.filter((artifact) => isSemanticPath(artifact.path))
+  const withheld = read.artifacts.filter((artifact) => !isSemanticPath(artifact.path))
+  const degradable = task.strictBinding !== true
+    && recordedCleanly
+    && semantic.length > 0
+    && withheld.length > 0
+    && withheld.every((artifact) => (
+      isDocumentationPath(artifact.path) || isVersionMetadataPath(artifact.path) || isGeneratedPath(artifact.path)
+    ))
   const bound = bindReviewToRevision(team, task, {
     artifacts: read.artifacts,
+    ...degradable ? { semantic } : {},
     gaps: read.gaps,
     scope,
     duringDrift,
@@ -71,6 +90,7 @@ export function bindClosingVerdict(workspace: string, team: TeamState, task: Tea
   task.reviewedTaskId = bound.reviewedTaskId
   task.reviewedAttempt = bound.reviewedAttempt
   task.reviewedArtifacts = bound.reviewedArtifacts
+  task.reviewedSemanticArtifacts = bound.reviewedSemanticArtifacts
   task.reviewedGaps = bound.reviewedGaps
   task.reviewedScope = bound.reviewedScope
   task.reviewedDuringDrift = bound.reviewedDuringDrift

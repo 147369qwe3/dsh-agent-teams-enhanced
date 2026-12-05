@@ -21,6 +21,7 @@ import {
   evaluateQualityCompletion,
   hasValidQualityTaskFields,
   isTaskRevision,
+  validateContractCoherence,
 } from '../lib/quality-gates.js'
 
 function member(name, role) {
@@ -107,14 +108,33 @@ test('requirements passing judgment also freezes the contract', () => {
   assert.equal(result.ok, false)
 })
 
-test('terminal tasks and work tasks have nothing amendable', () => {
+test('terminal tasks and be-scoped work tasks: terminal stays frozen, a bare work task is still unamendable', () => {
   const done = teamWith([implTask({ status: 'completed' })])
   assert.equal(amendTaskContract(done, done.tasks[0], { objective: 'x' }, 'captain', 'r').ok, false)
   assert.match(amendTaskContract(done, done.tasks[0], { objective: 'x' }, 'captain', 'r').error, /terminal/)
-  const work = teamWith([implTask({ kind: 'work' })])
-  const result = amendTaskContract(work, work.tasks[0], { objective: 'x' }, 'captain', 'r')
+  const bare = teamWith([{ id: 't1', subject: 'bump the version', status: 'in_progress', dependencies: [], createdAt: 0, updatedAt: 0, kind: 'work' }])
+  const result = amendTaskContract(bare, bare.tasks[0], { objective: 'x' }, 'captain', 'r')
   assert.equal(result.ok, false)
   assert.match(result.error, /kind=work/)
+})
+
+test('a work task that carries a contract is amendable (iteration-trial t5)', () => {
+  const work = teamWith([implTask({
+    kind: 'work',
+    inScope: ['package.json', 'README.md'],
+    outOfScope: ['scripts/', 'docs/'],
+    acceptance: ['package.json version is bumped'],
+    verify: ['corepack pnpm build'],
+  })])
+  const task = work.tasks[0]
+  const result = amendTaskContract(work, task, {
+    outOfScope: ['scripts/', 'docs/', 'src/'],
+    verifyWrites: ['package.json', 'README.md'],
+  }, 'captain', 'the release verify chain must not be able to write src/')
+  assert.equal(result.ok, true, result.error)
+  assert.deepEqual(result.task.outOfScope, ['scripts/', 'docs/', 'src/'])
+  assert.deepEqual(result.task.verifyWrites, ['package.json', 'README.md'])
+  assert.deepEqual(result.task.revisions[0].fields.sort(), ['outOfScope', 'verifyWrites'])
 })
 
 test('amendment requires a reason, an author, and at least one contract field', () => {
@@ -159,3 +179,74 @@ test('durable-state validation accepts well-formed revisions and rejects malform
   assert.equal(hasValidQualityTaskFields({ revisions: [{ at: 1, by: 'captain', reason: 'r', fields: [], previous: {} }] }), false)
   assert.equal(hasValidQualityTaskFields({ revisions: 'nope' }), false)
 })
+
+// --- contract coherence (§3.7, validateContractCoherence through amendTaskContract) ---
+
+test('an inScope/outOfScope overlap is rejected instead of producing an unsatisfiable write scope', () => {
+  const team = teamWith([implTask({ inScope: ['src/'], outOfScope: ['test/'] })])
+  const task = team.tasks[0]
+  const result = amendTaskContract(team, task, { outOfScope: ['docs/', 'src/log.ts'] }, 'captain', 'narrow the write scope')
+  assert.equal(result.ok, false)
+  assert.match(result.error, /inScope "src\/" overlaps outOfScope "src\/log\.ts"/)
+})
+
+test('verifyWrites outside the write scope is rejected; inside it is recorded', () => {
+  const team = teamWith([implTask({ inScope: ['src/', 'scripts/'], outOfScope: ['docs/'] })])
+  const task = team.tasks[0]
+  const outside = amendTaskContract(team, task, { verifyWrites: ['docs/badge.json'] }, 'captain', 'declare the badge write')
+  assert.equal(outside.ok, false)
+  assert.match(outside.error, /verifyWrites entry "docs\/badge\.json" is inside outOfScope/)
+  const undeclared = amendTaskContract(team, task, { verifyWrites: ['release-notes/v2.md'] }, 'captain', 'declare the notes write')
+  assert.equal(undeclared.ok, false)
+  assert.match(undeclared.error, /outside inScope/)
+  const inside = amendTaskContract(team, task, { verifyWrites: ['scripts/badge.json'] }, 'captain', 'declare the badge write')
+  assert.equal(inside.ok, true, inside.error)
+  assert.deepEqual(inside.task.verifyWrites, ['scripts/badge.json'])
+})
+
+test('acceptance naming an outOfScope path is a hard conflict; a verify command mentioning one is a warning', () => {
+  const team = teamWith([implTask({ inScope: ['src/'], outOfScope: ['scripts/', 'README_ZH.md'] })])
+  const task = team.tasks[0]
+  const conflict = amendTaskContract(team, task, { acceptance: ['README_ZH.md documents the new flag'] }, 'captain', 'acceptance names a forbidden path')
+  assert.equal(conflict.ok, false)
+  assert.match(conflict.error, /README_ZH\.md/)
+  assert.match(conflict.error, /outOfScope/)
+  const warning = amendTaskContract(team, task, { verify: ['node scripts/bump.mjs --dry'] }, 'captain', 'verify references scripts/')
+  assert.equal(warning.ok, true, warning.error)
+  assert.ok((warning.task.contractWarnings ?? []).length >= 1)
+  assert.match(warning.task.contractWarnings.join('; '), /scripts\/bump\.mjs/)
+})
+
+test('T3.7: a pure-name deliverable is a label, not a path, and is not range-checked', () => {
+  const coherence = validateContractCoherence(undefined, {
+    kind: 'work',
+    objective: 'Cut the release',
+    inScope: ['package.json', 'README.md'],
+    deliverables: ['version bump', 'README.md'],
+  })
+  assert.deepEqual(coherence.conflicts, [], JSON.stringify(coherence.conflicts))
+  const outside = validateContractCoherence(undefined, {
+    kind: 'work',
+    objective: 'Cut the release',
+    inScope: ['package.json'],
+    deliverables: ['README.md'],
+  })
+  assert.ok(outside.conflicts.some((item) => item.includes('README.md')), JSON.stringify(outside.conflicts))
+})
+
+test('F6: verifyWrites and rerunCwd are amendable contract fields; malformed values are refused', () => {
+  const team = teamWith([implTask({ inScope: ['src/'] })])
+  const task = team.tasks[0]
+  const amended = amendTaskContract(team, task, { verifyWrites: ['src/generated.ts'], rerunCwd: 'agent-teams-plugin' }, 'captain', 'record the verify write and the monorepo dir')
+  assert.equal(amended.ok, true, amended.error)
+  assert.deepEqual(amended.task.verifyWrites, ['src/generated.ts'])
+  assert.equal(amended.task.rerunCwd, 'agent-teams-plugin')
+  assert.deepEqual(amended.revision.fields, ['verifyWrites', 'rerunCwd'])
+  const traversal = amendTaskContract(team, task, { rerunCwd: '../outside' }, 'captain', 'bad dir')
+  assert.equal(traversal.ok, false)
+  assert.match(traversal.error, /rerunCwd/)
+  const control = amendTaskContract(team, task, { rerunCwd: 'agent\u0000teams' }, 'captain', 'control char')
+  assert.equal(control.ok, false)
+  assert.match(control.error, /control characters/)
+})
+

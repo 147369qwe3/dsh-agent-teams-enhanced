@@ -4,14 +4,15 @@
  */
 
 import {
+  type RepairScopeBasis,
   type ReviewFinding,
   type TaskKind,
   type TeamState,
   type TeamTask,
 } from './types.ts'
 
-import { DEFAULT_REVIEW_OBJECTIVE, sanitizeReviewAcceptance, sanitizeReviewObjective } from './qg-contract.ts'
-import { excludedFindingsOf, repairScopeFromFindings, stripLineAnchors, unresolvedFindings } from './qg-findings.ts'
+import { DEFAULT_REVIEW_OBJECTIVE, sanitizeReviewAcceptance, sanitizeReviewObjective, validateContractCoherence } from './qg-contract.ts'
+import { citedOutsideScope, excludedFindingsOf, repairScopeFromRevision, stripLineAnchors, unresolvedFindings } from './qg-findings.ts'
 import { OPEN_FOLLOW_UP_STATUSES, taskKindOf } from './qg-kinds.ts'
 import { inScopeOverlap } from './qg-paths.ts'
 import { resolveReviewPolicy, reviewEligibilityError, reviewedTargetOf } from './qg-review-chain.ts'
@@ -34,6 +35,11 @@ export interface PlannedFollowUpTask {
   sourceFindingIds?: string[]
   findingSourceTaskIds?: string[]
   reviewedTaskId?: string
+  /** Findings refused as contract material: default-excluded or cited outside the repaired scope. */
+  excludedFindingIds?: string[]
+  nonGoals?: string[]
+  /** Where a generated repair's inScope came from; recorded on the task. */
+  scopeBasis?: RepairScopeBasis
   /**
    * Paths whose current bytes the generated contract was derived from. The
    * caller snapshots them so the work order can later be marked stale.
@@ -135,21 +141,32 @@ function verificationFailureAcceptance(closed: TeamTask): string[] {
 function generatedRepairDescription(
   closed: TeamTask,
   excluded: readonly ReviewFinding[],
+  outside: readonly ReviewFinding[],
+  basis: RepairScopeBasis,
+  sourceId: string,
 ): string {
   const lines = [
     `Auto-generated repair round derived from the findings of ${closed.id} (${taskKindOf(closed)}).`,
     'The plugin did not verify the finding text: line numbers were removed because an edit anywhere above them invalidates them, and claims such as a target count, a symbol that still exists, or an action the product supports are the reporter\'s, not confirmed facts. Locate the cited code by content anchor (symbol, string, call site) and check every acceptance item against the current workspace before editing; if an item is already satisfied or impossible as written, report that instead of forcing a change.',
   ]
+  if (basis === 'changedPaths') {
+    lines.push(`inScope is what ${sourceId} actually recorded as changed (including build output); it was not parsed out of the finding text.`)
+  } else {
+    lines.push(`${sourceId} recorded no changedPaths, so inScope keeps the source task's own declared scope.`)
+  }
   if (excluded.length > 0) {
     lines.push(`Excluded from this contract on purpose: ${excluded.map((finding) => finding.file ?? finding.id).join(', ')} — the completion gate refuses those paths by default, so they need a human decision rather than a member edit.`)
+  }
+  if (outside.length > 0) {
+    lines.push(`Also excluded: ${outside.map((finding) => finding.file ?? finding.id).join(', ')} — each cites a path ${sourceId} never changed, so a repair limited to the repaired revision cannot own it; open a separate task if the finding is real.`)
   }
   return lines.join(' ')
 }
 
 export interface PlanQualityFollowUpOptions {
   /**
-   * Whether a derived path exists in the workspace. Used only to classify a
-   * finding as excluded-only; without it every derived path counts.
+   * Deprecated and unused: a finding's prose is no longer parsed for paths, so
+   * there is nothing to test for existence. Kept so older callers still type-check.
    */
   pathExists?: (path: string) => boolean
 }
@@ -157,7 +174,6 @@ export interface PlanQualityFollowUpOptions {
 export function planQualityFollowUp(
   team: TeamState,
   closed: TeamTask,
-  options: PlanQualityFollowUpOptions = {},
 ): PlanQualityFollowUpResult {
   const empty = { created: [] as PlannedFollowUpTask[], tasks: [] as PlannedFollowUpTask[] }
   const escalate = (reason: string): PlanQualityFollowUpResult => ({ ...empty, escalated: true, status: 'escalated', reason })
@@ -196,7 +212,7 @@ export function planQualityFollowUp(
   if (sourceId === undefined) return empty
   const source = team.tasks.find((item) => item.id === sourceId)
   const findings = unresolvedFindings(closed)
-  const excluded = excludedFindingsOf(findings, options.pathExists)
+  const excluded = excludedFindingsOf(findings)
   const actionable = findings.filter((finding) => !excluded.includes(finding))
   if (findings.length > 0 && actionable.length === 0) {
     return {
@@ -207,41 +223,75 @@ export function planQualityFollowUp(
       excludedFindings: excluded.map((finding) => finding.id),
     }
   }
-  const findingIds = actionable.map((finding) => finding.id)
-  if (hasOpenFollowUp(team, sourceId, findingIds)) return empty
+  // The repair's write surface is the revision that is being repaired, never
+  // the finding text and never a cited file the revision did not change: a
+  // finding that points somewhere else describes a different change (REVIEW-
+  // BINDING F4). Such findings are excluded with the reason, not silently.
+  const repairScope = repairScopeFromRevision(source, actionable)
+  const outside = citedOutsideScope(actionable, repairScope.scope)
+  const repairable = actionable.filter((finding) => !outside.includes(finding))
+  const excludedIds = [...excluded, ...outside].map((finding) => finding.id)
+  if (actionable.length > 0 && repairable.length === 0) {
+    return {
+      ...empty,
+      escalated: true,
+      status: 'escalated',
+      reason: `every finding of ${closed.id} that cites a path is outside the repaired revision's changedPaths (${[...excluded, ...outside].map((finding) => finding.file ?? finding.id).join(', ')}); a repair limited to ${sourceId} cannot own those paths — a human must decide`,
+      excludedFindings: excludedIds,
+    }
+  }
+  const findingIds = repairable.map((finding) => finding.id)
+  if (repairable.length > 0 && hasOpenFollowUp(team, sourceId, findingIds)) return empty
   if (countRepairAttempts(team, sourceId, findingIds) >= policy.maxRepairAttempts) {
     return escalate(`${sourceId} already used ${policy.maxRepairAttempts} automatic repair attempts for these findings`)
   }
 
-  // inScope is derived from the actionable findings below: the observed file
-  // plus any workspace-relative paths referenced by the requiredFix
-  // instructions, minus everything the completion gate refuses by default.
-  const repairScope = repairScopeFromFindings(actionable, source?.inScope)
   const verifyCommands = source?.verify ?? closed.verify
   const implementer = schedulableAssignee(source?.assignee, team)
   // The causal edge to the failed gate is recorded explicitly: it cannot be a
   // `dependencies` entry, because a failed task never reaches `completed` and
   // `unsatisfiedDependencies` would then make this repair unclaimable forever.
   const repairDependencies = [sourceId]
+  const objective = source?.objective ?? closed.objective ?? `Fix findings from ${sourceId}`
+  const outOfScope = withoutScopeConflicts(source?.outOfScope, repairScope.scope)
+  const acceptance = repairable.length > 0
+    ? repairable.map((finding) => stripLineAnchors(finding.requiredFix))
+    : verificationFailureAcceptance(closed)
+  // A generated contract must be internally coherent before it is handed out:
+  // it was derived mechanically, so an overlap or an impossible acceptance item
+  // is a bug in the derivation, not something the member can negotiate.
+  const coherence = validateContractCoherence(team, {
+    kind: 'repair',
+    objective,
+    inScope: repairScope.scope,
+    outOfScope,
+    acceptance,
+    verify: verifyCommands,
+    generated: true,
+  }, `repair-round-${nextRound}`)
+  if (coherence.conflicts.length > 0) {
+    return escalate(`the generated repair contract for ${closed.id} is internally inconsistent: ${coherence.conflicts.join('; ')}`)
+  }
   const repair: PlannedFollowUpTask = {
     id: `repair-round-${nextRound}`,
     kind: 'repair',
     subject: `repair-round-${nextRound}`,
-    description: generatedRepairDescription(closed, excluded),
+    description: generatedRepairDescription(closed, excluded, outside, repairScope.basis, sourceId),
     assignee: implementer,
     dependencies: repairDependencies,
     round: nextRound,
-    objective: source?.objective ?? closed.objective ?? `Fix findings from ${sourceId}`,
-    inScope: repairScope,
-    outOfScope: withoutScopeConflicts(source?.outOfScope, repairScope),
+    objective,
+    inScope: repairScope.scope,
+    outOfScope,
+    nonGoals: excludedIds.length === 0 ? undefined : [`Excluded findings (not repaired here): ${excludedIds.join(', ')}`],
     verify: verifyCommands,
-    acceptance: actionable.length > 0
-      ? actionable.map((finding) => stripLineAnchors(finding.requiredFix))
-      : verificationFailureAcceptance(closed),
+    acceptance,
     sourceTaskId: sourceId,
     sourceFindingIds: findingIds,
     findingSourceTaskIds: [closed.id],
-    contractPaths: repairScope,
+    excludedFindingIds: excludedIds.length > 0 ? excludedIds : undefined,
+    contractPaths: repairScope.scope,
+    scopeBasis: repairScope.basis,
   }
   const checker = schedulableAssignee(
     closed.assignee !== implementer ? closed.assignee : undefined,

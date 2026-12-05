@@ -4,14 +4,15 @@
  * @module dsh-agent-teams/quality-gates
  */
 export { taskKindOf, isQualityKind, isVerdictKind, isTaskKind, isReviewVerdict, isFindingSeverity } from './qg-kinds.ts';
-export { normalizeWorkspacePath, pathMatchesScope, isDefaultExcludedPath, classifyChangedPath, collectChangedPaths, inScopeOverlap } from './qg-paths.ts';
+export { normalizeWorkspacePath, pathMatchesScope, isDefaultExcludedPath, classifyChangedPath, collectChangedPaths, inScopeOverlap, normalizeRerunDir, isDocumentationPath, isVersionMetadataPath, isGeneratedPath, isSemanticPath } from './qg-paths.ts';
 export type { PathClassification } from './qg-paths.ts';
 export { resolveReviewPolicy, isReviewPolicy, reviewEligibilityError, reviewChainDead, reviewBlocker, reviewedTargetOf, repairCoversDependency, pendingWriteDependencies } from './qg-review-chain.ts';
 export { validateCreateTask, taskEvidenceError, evaluateQualityCompletion } from './qg-create-completion.ts';
 export type { CreateTaskInput, ValidateCreateTaskResult, QualityCompletionUpdate, QualityCompletionResult } from './qg-create-completion.ts';
-export { repairScopeFromFindings, findingDerivedPaths, excludedFindingsOf, stripLineAnchors } from './qg-findings.ts';
-export { DEFAULT_REVIEW_ACCEPTANCE, DEFAULT_REVIEW_OBJECTIVE, amendTaskContract, looksLikeGateTestContract, sanitizeReviewObjective, sanitizeReviewAcceptance } from './qg-contract.ts';
-export type { ContractAmendmentInput, AmendTaskContractResult } from './qg-contract.ts';
+export { repairScopeFromRevision, findingDerivedPaths, citedOutsideScope, excludedFindingsOf, stripLineAnchors } from './qg-findings.ts';
+export type { RepairScope } from './qg-findings.ts';
+export { DEFAULT_REVIEW_ACCEPTANCE, DEFAULT_REVIEW_OBJECTIVE, amendTaskContract, validateContractCoherence, contractPathTokens, looksLikeGateTestContract, sanitizeReviewObjective, sanitizeReviewAcceptance } from './qg-contract.ts';
+export type { ContractAmendmentInput, AmendTaskContractResult, ContractCoherenceInput, ContractCoherence } from './qg-contract.ts';
 export { planQualityFollowUp, buildCoverageMatrix } from './qg-follow-up.ts';
 export type { PlannedFollowUpTask, PlanQualityFollowUpResult, CoverageRow, PlanQualityFollowUpOptions } from './qg-follow-up.ts';
 export { artifactDriftDetails, artifactDrift, gapDrift, contractStaleness } from './qg-drift.ts';

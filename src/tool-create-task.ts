@@ -4,7 +4,7 @@
  */
 
 import { appendTeamEvent, captainSessionOf } from './events.ts'
-import { normalizeBlankOptionalTaskFields, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
+import { assertWritableTeam, normalizeBlankOptionalTaskFields, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
 import { requireToolPolicy } from './tool-policies.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
@@ -39,6 +39,9 @@ export function registerCreateTaskTool(env: ToolEnv): void {
       outOfScope: { type: 'array', items: { type: 'string' }, description: 'Workspace-relative POSIX paths this task must not change.' },
       acceptance: { type: 'array', items: { type: 'string' }, description: 'Acceptance criteria. Required for quality kinds.' },
       verify: { type: 'array', items: { type: 'string' }, description: 'Verification commands. Required for implementation/repair.' },
+      verifyWrites: { type: 'array', items: { type: 'string' }, description: 'Workspace-relative paths the verify chain is expected to write. Declared so a command may legitimately touch generated files; coherence-checked against inScope/outOfScope at creation.' },
+      rerunCwd: { type: 'string', description: 'Workspace-relative directory the plugin re-runs this task\'s verification commands in (for example a monorepo package). Inherits the team rerun_cwd, then the workspace root. Absolute paths and `..` are rejected.' },
+      strictBinding: { type: 'boolean', description: 'Review only: record every byte and require all of it to match, documentation and version metadata included. Use when the documentation itself is the deliverable; the default keeps a later docs/version bump from overturning a code verdict.' },
       deliverables: { type: 'array', items: { type: 'string' }, description: 'Expected deliverable paths or names.' },
       nonGoals: { type: 'array', items: { type: 'string' }, description: 'Explicit non-goals.' },
       reviewedTaskId: { type: 'string', description: 'Existing AgentTeams implementation/repair task id. Required for kind=review; an external repository audit is kind=work.' },
@@ -67,6 +70,7 @@ export function registerCreateTaskTool(env: ToolEnv): void {
           kind: { type: 'string', required: true },
           assignee: { type: 'string' },
           quality_hint: { type: 'string' },
+          contract_warnings: { type: 'array', items: { type: 'string' } },
           policy_check: { type: 'string' },
         },
       },
@@ -74,6 +78,7 @@ export function registerCreateTaskTool(env: ToolEnv): void {
         type: 'text',
         text: `Task "${value.subject}" created as ${value.task_id} (status ${value.status}, kind ${value.kind}, ${value.assignee ? `assigned to ${value.assignee}` : 'unassigned shared pool'}).`
           + (value.quality_hint === undefined ? '' : `\n${value.quality_hint}`)
+          + (value.contract_warnings === undefined ? '' : `\nContract warnings (the task was created; fix these before work starts or a worker will discover them the hard way): ${value.contract_warnings.join('; ')}`)
           + (value.policy_check === undefined ? '' : `\n${value.policy_check}`),
       }],
     },
@@ -114,6 +119,9 @@ export function registerCreateTaskTool(env: ToolEnv): void {
           outOfScope: input.outOfScope,
           acceptance: input.acceptance,
           verify: input.verify,
+          verifyWrites: input.verifyWrites,
+          rerunCwd: input.rerunCwd,
+          strictBinding: typeof input.strictBinding === 'boolean' ? input.strictBinding : undefined,
           deliverables: input.deliverables,
           nonGoals: input.nonGoals,
           reviewedTaskId: input.reviewedTaskId,
@@ -151,6 +159,9 @@ export function registerCreateTaskTool(env: ToolEnv): void {
         const acceptance = kind === 'review' || kind === 'requirements'
           ? sanitizeReviewAcceptance(input.acceptance)
           : input.acceptance
+        // validateCreateTask normalizes '.' (the explicit root marker); use its
+        // value so create_task and amend_task persist the same representation.
+        const rerunCwd = gate.task?.rerunCwd ?? input.rerunCwd
         const task: TeamTask = {
           id: `t${fresh.taskSeq + 1}`,
           subject: args.subject,
@@ -168,6 +179,10 @@ export function registerCreateTaskTool(env: ToolEnv): void {
           ...input.outOfScope === undefined ? {} : { outOfScope: input.outOfScope },
           ...acceptance === undefined ? {} : { acceptance },
           ...input.verify === undefined ? {} : { verify: input.verify },
+          ...input.verifyWrites === undefined ? {} : { verifyWrites: input.verifyWrites },
+          ...rerunCwd === undefined ? {} : { rerunCwd },
+          ...input.strictBinding !== true ? {} : { strictBinding: true },
+          ...gate.warnings === undefined ? {} : { contractWarnings: gate.warnings },
           ...input.deliverables === undefined ? {} : { deliverables: input.deliverables },
           ...input.nonGoals === undefined ? {} : { nonGoals: input.nonGoals },
           ...input.reviewedTaskId === undefined ? {} : { reviewedTaskId: input.reviewedTaskId },
@@ -184,6 +199,10 @@ export function registerCreateTaskTool(env: ToolEnv): void {
         }
         fresh.taskSeq += 1
         fresh.tasks.push(task)
+        // The durable reader is the primary guard, but persisting a record it
+        // would reject takes down every tool for this team on the next read.
+        // Validate before the write so a bad create leaves the workspace alone.
+        assertWritableTeam(fresh)
         await writeTeam(stateRoot, fresh)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/task-created', {
           teamId: fresh.id,
@@ -206,6 +225,7 @@ export function registerCreateTaskTool(env: ToolEnv): void {
           kind: taskKindOf(task),
           ...task.assignee !== undefined ? { assignee: task.assignee } : {},
           ...hint === undefined ? {} : { quality_hint: hint },
+          ...gate.warnings === undefined ? {} : { contract_warnings: gate.warnings },
           ...policyHint === undefined ? {} : { policy_check: policyHint },
         }
       })

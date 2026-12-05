@@ -15,6 +15,12 @@ export interface CreateTaskInput {
     outOfScope?: string[];
     acceptance?: string[];
     verify?: string[];
+    /** Produced paths that verify commands are expected to write; optional. */
+    verifyWrites?: string[];
+    /** Where verification reruns execute, relative to the team workspace. */
+    rerunCwd?: string;
+    /** Review only: bind every recorded byte instead of the semantic subset. */
+    strictBinding?: boolean;
     deliverables?: string[];
     nonGoals?: string[];
     reviewedTaskId?: string;
@@ -29,6 +35,8 @@ export interface ValidateCreateTaskResult {
     ok: boolean;
     error?: string;
     kind?: TaskKind;
+    /** Contract inconsistencies that did not block creation but must be visible. */
+    warnings?: string[];
     task?: Partial<TeamTask>;
     team?: TeamState;
 }

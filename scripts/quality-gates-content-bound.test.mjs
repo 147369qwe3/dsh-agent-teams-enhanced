@@ -27,6 +27,8 @@ import { mkdtempSync, mkdirSync, rmSync, statSync, readFileSync, writeFileSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { canDeclareDelivery, describeQualityLoop } from '../lib/quality-gates.js'
+import { bindClosingVerdict } from '../lib/tools-guards.js'
+import { renderStatus } from '../lib/tools-profile.js'
 
 const STATS_V1 = [
   'export function median(values) {',
@@ -491,6 +493,118 @@ test('#161 review: an unbound legacy pass cannot supersede a real drift blocker'
   }
 })
 
+// --- §4.8 review semantic binding: docs / version edits must not overturn a code review ---
+
+const SEMANTIC_PATHS = ['lib/stats.js', 'test/stats.test.js']
+
+test('#4.1: a version-only edit after the pass does not overturn a code review that bound the semantic bytes', async () => {
+  const root = workspace()
+  try {
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: REVIEWED_PATHS,
+      reviewedArtifacts: readArtifacts(root, REVIEWED_PATHS),
+      reviewedSemanticArtifacts: readArtifacts(root, SEMANTIC_PATHS),
+    })
+    const baseline = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(baseline.ok, true, JSON.stringify(baseline))
+
+    await pause(10)
+    writeFileSync(join(root, 'package.json'), PACKAGE_V1.replace('0.0.0', '0.0.1'))
+    const versionBump = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(versionBump.ok, true, `a version bump overturned the code review: ${JSON.stringify(versionBump)}`)
+
+    writeFileSync(join(root, 'lib', 'stats.js'), STATS_V2)
+    const codeEdit = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(codeEdit.ok, false, `a code edit slipped past the semantic binding: ${JSON.stringify(codeEdit)}`)
+    assert.ok(codeEdit.blockers.some((item) => item.includes('lib/stats.js')), JSON.stringify(codeEdit.blockers))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#4.2: a deleted semantic file still blocks (missing bytes are never a match)', async () => {
+  const root = workspace()
+  try {
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: REVIEWED_PATHS,
+      reviewedArtifacts: readArtifacts(root, REVIEWED_PATHS),
+      reviewedSemanticArtifacts: readArtifacts(root, SEMANTIC_PATHS),
+    })
+    await pause(10)
+    unlinkSync(join(root, 'test', 'stats.test.js'))
+    const gone = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(gone.ok, false, JSON.stringify(gone))
+    assert.ok(gone.blockers.some((item) => item.includes('test/stats.test.js')), JSON.stringify(gone.blockers))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#4.3: a docs-only review group stays fully strict (no semantic subset to bind)', async () => {
+  const root = workspace()
+  try {
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: REVIEWED_PATHS,
+      reviewedArtifacts: readArtifacts(root, REVIEWED_PATHS),
+      reviewedSemanticArtifacts: [],
+    })
+    await pause(10)
+    writeFileSync(join(root, 'package.json'), PACKAGE_V1.replace('0.0.0', '0.0.2'))
+    const blocked = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(blocked.ok, false, `a docs-only group was treated as semantic: ${JSON.stringify(blocked)}`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#4.4: strict_binding keeps the whole tree strict even when the semantic subset is recorded', async () => {
+  const root = workspace()
+  try {
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: REVIEWED_PATHS,
+      reviewedArtifacts: readArtifacts(root, REVIEWED_PATHS),
+      reviewedSemanticArtifacts: readArtifacts(root, SEMANTIC_PATHS),
+      strictBinding: true,
+    })
+    await pause(10)
+    writeFileSync(join(root, 'package.json'), PACKAGE_V1.replace('0.0.0', '0.0.3'))
+    const blocked = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(blocked.ok, false, `strict_binding did not keep the version file strict: ${JSON.stringify(blocked)}`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#4.5: the pass records the semantic subset itself; a missing file at bind time keeps full strictness', async () => {
+  const root = workspace()
+  try {
+    const state = team()
+    const review = state.tasks[1]
+    bindClosingVerdict(root, state, review)
+    assert.equal(review.reviewedArtifacts?.length, REVIEWED_PATHS.length)
+    assert.deepEqual(
+      (review.reviewedSemanticArtifacts ?? []).map((artifact) => artifact.path).sort(),
+      [...SEMANTIC_PATHS].sort(),
+    )
+
+    unlinkSync(join(root, 'package.json'))
+    const partial = team()
+    bindClosingVerdict(root, partial, partial.tasks[1])
+    assert.equal(
+      partial.tasks[1].reviewedSemanticArtifacts,
+      undefined,
+      'a pass formed while a recorded file was missing must not degrade to the semantic subset',
+    )
+    assert.equal(partial.tasks[1].reviewedArtifacts?.length, REVIEWED_PATHS.length)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('#161 review: a narrower new pass cannot clear drift on a path it never reviewed', async () => {
   const root = abWorkspace()
   try {
@@ -534,4 +648,172 @@ test('#161 review: a narrower new pass cannot clear drift on a path it never rev
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// --- REVIEW-BINDING F2/F3: existence is always checked on the full set; only content drift degrades ---
+
+test('REVIEW-BINDING F2: deleting a recorded non-semantic file still blocks even when the semantic subset is bound', async () => {
+  const root = workspace()
+  try {
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: REVIEWED_PATHS,
+      reviewedArtifacts: readArtifacts(root, REVIEWED_PATHS),
+      reviewedSemanticArtifacts: readArtifacts(root, SEMANTIC_PATHS),
+    })
+    await pause(10)
+    unlinkSync(join(root, 'package.json'))
+    const delivery = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(delivery.ok, false, `the semantic subset hid a deleted recorded file: ${JSON.stringify(delivery)}`)
+    assert.ok(delivery.blockers.some((item) => item.includes('package.json')), JSON.stringify(delivery.blockers))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('REVIEW-BINDING F3/T4.1: a version bump after the pass is advisory drift, never a blocker', async () => {
+  const root = workspace()
+  try {
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: REVIEWED_PATHS,
+      reviewedArtifacts: readArtifacts(root, REVIEWED_PATHS),
+      reviewedSemanticArtifacts: readArtifacts(root, SEMANTIC_PATHS),
+    })
+    await pause(10)
+    writeFileSync(join(root, 'package.json'), PACKAGE_V1.replace('0.0.0', '0.0.9'))
+    const delivery = canDeclareDelivery(state, { artifacts: readArtifacts(root, REVIEWED_PATHS) })
+    assert.equal(delivery.ok, true, JSON.stringify(delivery))
+    assert.equal((delivery.blockers ?? []).length, 0, JSON.stringify(delivery.blockers))
+    assert.ok(
+      delivery.warnings.some((item) => item.includes('advisory drift:') && item.includes('package.json')),
+      `the version change was silent: ${JSON.stringify(delivery.warnings)}`,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('REVIEW-BINDING F3/T4.4 (t8 shape): a release bump touching docs and the stamp leaves the code review valid, with advisories', async () => {
+  const root = workspace()
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true })
+    mkdirSync(join(root, 'docs'), { recursive: true })
+    writeFileSync(join(root, 'src', 'x.ts'), 'export const x = 1\n')
+    writeFileSync(join(root, 'ENHANCED.md'), '# enhanced\n')
+    writeFileSync(join(root, 'HANDOFF.md'), '# handoff\n')
+    writeFileSync(join(root, 'docs', 'd.md'), '# d\n')
+    writeFileSync(join(root, 'lib', 'git-artifact-stamp.json'), '{"stamp":1}\n')
+    const reviewed = ['src/x.ts', 'ENHANCED.md', 'HANDOFF.md', 'docs/d.md', 'lib/git-artifact-stamp.json', 'package.json']
+    const state = team()
+    state.tasks[0].changedPaths = reviewed
+    state.tasks[0].inScope = ['src/', 'docs/', 'ENHANCED.md', 'HANDOFF.md', 'lib/', 'package.json']
+    Object.assign(state.tasks[1], {
+      reviewedAttempt: 1,
+      reviewedScope: reviewed,
+      reviewedArtifacts: readArtifacts(root, reviewed),
+      reviewedSemanticArtifacts: readArtifacts(root, ['src/x.ts']),
+    })
+    const baseline = canDeclareDelivery(state, { artifacts: readArtifacts(root, reviewed) })
+    assert.equal(baseline.ok, true, JSON.stringify(baseline))
+
+    await pause(10)
+    for (const path of ['ENHANCED.md', 'HANDOFF.md', 'docs/d.md']) writeFileSync(join(root, path), '# bumped\n')
+    writeFileSync(join(root, 'lib', 'git-artifact-stamp.json'), '{"stamp":2}\n')
+    writeFileSync(join(root, 'package.json'), PACKAGE_V1.replace('0.0.0', '0.0.7'))
+    const bumped = canDeclareDelivery(state, { artifacts: readArtifacts(root, reviewed) })
+    assert.equal(bumped.ok, true, `a release bump overturned the code review: ${JSON.stringify(bumped)}`)
+    const advisories = bumped.warnings.filter((item) => item.includes('advisory drift:'))
+    assert.ok(advisories.length > 0, JSON.stringify(bumped.warnings))
+    assert.ok(advisories.every((item) => !item.includes('src/x.ts')), JSON.stringify(advisories))
+    assert.ok(advisories.some((item) => item.includes('ENHANCED.md')), JSON.stringify(advisories))
+
+    writeFileSync(join(root, 'src', 'x.ts'), 'export const x = 2\n')
+    const codeEdit = canDeclareDelivery(state, { artifacts: readArtifacts(root, reviewed) })
+    assert.equal(codeEdit.ok, false, `a code edit slipped through: ${JSON.stringify(codeEdit)}`)
+    assert.ok(codeEdit.blockers.some((item) => item.includes('src/x.ts')), JSON.stringify(codeEdit.blockers))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('REVIEW-BINDING T4.8: a new docs file under a reviewed directory scope is advisory, a new source file blocks', () => {
+  const root = workspace()
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true })
+    mkdirSync(join(root, 'docs'), { recursive: true })
+    writeFileSync(join(root, 'src', 'x.ts'), 'export const x = 1\n')
+    writeFileSync(join(root, 'docs', 'd.md'), '# d\n')
+    const watched = ['src/x.ts', 'docs/d.md']
+    const state = team({
+      reviewedAttempt: 1,
+      reviewedScope: ['src/', 'docs/'],
+      reviewedArtifacts: readArtifacts(root, watched),
+      reviewedSemanticArtifacts: readArtifacts(root, ['src/x.ts']),
+    })
+    state.tasks[0].changedPaths = watched
+    state.tasks[0].inScope = ['src/', 'docs/']
+    writeFileSync(join(root, 'docs', 'added.md'), '# added\n')
+    const docsAdded = canDeclareDelivery(state, {
+      artifacts: readArtifacts(root, watched),
+      expandedScope: [
+        { path: 'src/x.ts', present: true },
+        { path: 'docs/d.md', present: true },
+        { path: 'docs/added.md', present: true },
+      ],
+    })
+    assert.equal(docsAdded.ok, true, `a new docs file under a docs scope blocked delivery: ${JSON.stringify(docsAdded)}`)
+    writeFileSync(join(root, 'src', 'added.ts'), 'export const y = 2\n')
+    const codeAdded = canDeclareDelivery(state, {
+      artifacts: readArtifacts(root, watched),
+      expandedScope: [
+        { path: 'src/x.ts', present: true },
+        { path: 'docs/d.md', present: true },
+        { path: 'docs/added.md', present: true },
+        { path: 'src/added.ts', present: true },
+      ],
+    })
+    assert.equal(codeAdded.ok, false, `a new source file under a reviewed scope was absorbed: ${JSON.stringify(codeAdded)}`)
+    assert.ok(codeAdded.blockers.some((item) => item.includes('src/added.ts')), JSON.stringify(codeAdded.blockers))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('f5: status renders rerun cwd, the verdict binding, contract warnings and advisory drift', () => {
+  const text = renderStatus({
+    team_name: 'render-check',
+    viewer: 'captain',
+    members: [],
+    tasks: [{
+      id: 't1',
+      subject: 'code',
+      status: 'completed',
+      assignee: 'worker-a',
+      dependencies: [],
+      attempt: 1,
+      attempt_id: '',
+      reassigning: false,
+      kind: 'review',
+      binding: { target: 't0', attempt: 2, artifacts: 3, semantic: 2 },
+      contract_warnings: ['verify command references "docs/x.md", which is inside outOfScope "docs/"'],
+      scope_basis: 'changedPaths',
+      verify_writes: ['docs/user-guide.md'],
+      advisory_drift: ['advisory drift: t1 (review) recorded ENHANCED.md changed (sha256 aaaaaaaa -> bbbbbbbb) — the reviewed semantic bytes still match, so this does not block delivery'],
+      rerun: { at: 1, cwd: 'packages/app', base: 'workspace' },
+    }],
+    captain_inbox: [],
+    member_inboxes: {},
+    mailbox_warnings: [],
+    mailbox_warning_count: 0,
+    rerun_checks: true,
+    rerun_cwd: 'packages/app',
+  })
+  assert.match(text, /Verification rerun: on · cwd packages\/app \(relative to the team workspace\)/u)
+  assert.match(text, /binding: t0 attempt 2 · semantic 2\/3/u)
+  assert.match(text, /contract warnings: verify command references/u)
+  assert.match(text, /advisory drift: t1 \(review\) recorded ENHANCED\.md changed/u)
+  assert.match(text, /rerun cwd packages\/app \(workspace\)/u)
+  assert.match(text, /inScope basis: changedPaths/u)
+  assert.match(text, /verify writes: docs\/user-guide\.md/u)
 })

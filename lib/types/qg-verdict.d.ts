@@ -7,11 +7,36 @@ import { type DeliveryAudit } from './qg-delivery.ts';
 import { type ArtifactDriftDetail } from './qg-drift.ts';
 export interface ReviewBinding {
     artifacts: readonly ArtifactDigest[];
+    /**
+     * The subset a later drift check may rely on when the whole tree is not the
+     * subject: source, tests and configuration. Documentation/version metadata is
+     * still recorded in {@link artifacts} for audit, but does not invalidate the
+     * verdict on its own.
+     */
+    semantic?: readonly ArtifactDigest[];
     gaps?: readonly ArtifactScopeGap[];
     scope?: readonly string[];
     duringDrift?: readonly string[];
 }
 export declare function bindReviewToRevision(team: TeamState, task: TeamTask, binding: ReviewBinding): TeamTask;
+/**
+ * Which recorded bytes a later drift check compares against.
+ *
+ * When the reviewed group is nothing but documentation and version metadata the
+ * whole tree is the subject, so every recorded byte must still match — a review
+ * of docs-only work is not "code review" that a licence bump may ignore. In
+ * every other group only the semantic subset (source, tests, configuration)
+ * decides, so arriving README/version edits do not overturn a code verdict.
+ * This is what kept a version bump from invalidating iteration-trial's t7.
+ */
+export declare function boundDigests(item: TeamTask): readonly ArtifactDigest[] | undefined;
+/**
+ * Paths whose content change may invalidate this verdict, or `undefined` when
+ * every recorded byte still counts. Existence/readability is never downgraded:
+ * see {@link splitArtifactDrift}. The documentation-only group and
+ * `strict_binding` keep the whole recorded set strict.
+ */
+export declare function boundPaths(item: TeamTask): ReadonlySet<string> | undefined;
 /**
  * Scope a verdict must bind, accumulated **per judged write** so that the
  * binding side and the checking side agree.
@@ -40,7 +65,26 @@ export declare function verdictScopePatterns(team: TeamState, task: TeamTask): s
  * review chain. Without this, a review created while the ancestor was still open
  * becomes permanently unclaimable the moment the ancestor fails (F4/TOCTOU).
  */
+export interface VerdictDrift {
+    /** Reasons the verdict no longer describes the workspace (always delivery blockers). */
+    blockers: ArtifactDriftDetail[];
+    /**
+     * Non-behavioural recorded bytes that moved on (documentation, version
+     * metadata, generated output). Reported as advisory drift so delivery stays
+     * allowed but never silently: the reviewed semantic bytes still match.
+     */
+    advisories: ArtifactDriftDetail[];
+}
+export declare function verdictDriftDetails(team: TeamState, item: TeamTask, audit: DeliveryAudit): VerdictDrift;
+/** Blocker-only view of {@link verdictDriftDetails}, kept for existing callers. */
 export declare function verdictDrift(team: TeamState, item: TeamTask, audit: DeliveryAudit): ArtifactDriftDetail[];
+/**
+ * Advisory drift across every completed gate: recorded non-semantic bytes that
+ * changed after the verdict but left the reviewed behaviour intact. Delivery
+ * reports these as warnings (never blockers), so a release bump is visible
+ * without overturning a code review.
+ */
+export declare function verdictAdvisories(team: TeamState, audit: DeliveryAudit): string[];
 /**
  * Every completed verdict that claims to cover the current revision but no
  * longer does.

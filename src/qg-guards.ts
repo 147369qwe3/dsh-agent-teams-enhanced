@@ -92,17 +92,19 @@ export function isArtifactSnapshot(value: unknown): value is ArtifactSnapshot {
 // sending reviewedTaskId:"" or profile:""), which would otherwise be written
 // to team.json and then brick the whole team state on reload.
 
-const BLANK_SENSITIVE_STRING_FIELDS = ['objective', 'reviewedTaskId', 'sourceTaskId', 'toolPolicy'] as const
+const BLANK_SENSITIVE_STRING_FIELDS = ['objective', 'reviewedTaskId', 'sourceTaskId', 'toolPolicy', 'rerunCwd'] as const
 
 const BLANK_SENSITIVE_STRING_LIST_FIELDS = [
   'inScope',
   'outOfScope',
   'acceptance',
   'verify',
+  'verifyWrites',
   'deliverables',
   'nonGoals',
   'changedPaths',
   'sourceFindingIds',
+  'excludedFindingIds',
   'supersedes',
   'coverageOf',
 ] as const
@@ -125,9 +127,14 @@ export function normalizeBlankOptionalTaskFields<T extends object>(task: T): T {
     const value = next[key]
     if (!Array.isArray(value)) continue
     const kept = value.filter((item) => !(typeof item === 'string' && item.trim() === ''))
-    if (kept.length === value.length) continue
-    if (kept.length === 0) delete next[key]
-    else next[key] = kept
+    // Empty and all-blank lists are both "absent": persisting [] would be a
+    // present-but-empty value the durable reader rejects (issue #105/#188
+    // class), so the delete is unconditional.
+    if (kept.length === 0) {
+      delete next[key]
+      continue
+    }
+    next[key] = kept
   }
   return normalizeSentinelNumericTaskFields(next) as T
 }
@@ -209,7 +216,7 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   if (value['reviewedAttempt'] !== undefined && !(Number.isSafeInteger(value['reviewedAttempt']) && (value['reviewedAttempt'] as number) >= 0)) {
     return false
   }
-  const stringLists = ['inScope', 'outOfScope', 'acceptance', 'verify', 'deliverables', 'nonGoals', 'changedPaths', 'sourceFindingIds', 'findingSourceTaskIds', 'supersedes', 'coverageOf'] as const
+  const stringLists = ['inScope', 'outOfScope', 'acceptance', 'verify', 'deliverables', 'nonGoals', 'changedPaths', 'sourceFindingIds', 'excludedFindingIds', 'findingSourceTaskIds', 'supersedes', 'coverageOf'] as const
   for (const key of stringLists) {
     if (value[key] === undefined) continue
     if (!Array.isArray(value[key]) || !(value[key] as unknown[]).every(nonemptyString)) return false
@@ -231,6 +238,8 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   }
   if (value['reviewedArtifacts'] !== undefined
     && (!Array.isArray(value['reviewedArtifacts']) || !value['reviewedArtifacts'].every(isArtifactDigest))) return false
+  if (value['reviewedSemanticArtifacts'] !== undefined
+    && (!Array.isArray(value['reviewedSemanticArtifacts']) || !value['reviewedSemanticArtifacts'].every(isArtifactDigest))) return false
   if (value['reviewedGaps'] !== undefined
     && (!Array.isArray(value['reviewedGaps']) || value['reviewedGaps'].length === 0 || !value['reviewedGaps'].every(isArtifactScopeGap))) return false
   if (value['reviewedScope'] !== undefined && !nonemptyStringList(value['reviewedScope'])) return false
@@ -239,6 +248,12 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   if (value['verdictStartSnapshot'] !== undefined && !isArtifactSnapshot(value['verdictStartSnapshot'])) return false
   if (value['handoff'] !== undefined && !isTaskHandoff(value['handoff'])) return false
   if (value['rerun'] !== undefined && !isTaskRerun(value['rerun'])) return false
+  if (value['verifyWrites'] !== undefined && !nonemptyStringList(value['verifyWrites'])) return false
+  if (value['rerunCwd'] !== undefined && !nonemptyString(value['rerunCwd'])) return false
+  if (value['scopeBasis'] !== undefined
+    && value['scopeBasis'] !== 'changedPaths' && value['scopeBasis'] !== 'sourceInScope') return false
+  if (value['contractWarnings'] !== undefined && !nonemptyStringList(value['contractWarnings'])) return false
+  if (value['strictBinding'] !== undefined && typeof value['strictBinding'] !== 'boolean') return false
   if (value['landedAt'] !== undefined && !(Number.isSafeInteger(value['landedAt']) && (value['landedAt'] as number) >= 0)) return false
   if (value['landedCommit'] !== undefined && !nonemptyString(value['landedCommit'])) return false
   return true
@@ -248,6 +263,8 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
 export function isTaskRerun(value: unknown): boolean {
   if (!isRecord(value)) return false
   if (!(Number.isSafeInteger(value['at']) && (value['at'] as number) >= 0)) return false
+  if (value['cwd'] !== undefined && typeof value['cwd'] !== 'string') return false
+  if (value['base'] !== undefined && value['base'] !== 'workspace' && value['base'] !== 'worktree') return false
   if (!Array.isArray(value['results']) || value['results'].length === 0) return false
   return value['results'].every((item) => {
     if (!isRecord(item)) return false

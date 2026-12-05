@@ -4,112 +4,136 @@
  */
 
 import {
+  type RepairScopeBasis,
   type ReviewFinding,
   type TeamTask,
 } from './types.ts'
 
-import { classifyChangedPath, isDefaultExcludedPath, normalizeWorkspacePath } from './qg-paths.ts'
+import { isDefaultExcludedPath, isDirectoryPattern, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
 import { nonemptyString } from './qg-shared.ts'
 
 export function unresolvedFindings(task: TeamTask): ReviewFinding[] {
   return (task.findings ?? []).filter((finding) => finding.resolved !== true)
 }
 
-const REPAIR_SCOPE_PATH_PATTERN = /(?:[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-]+)+|[\w.\-]+\.(?:tsx?|jsx?|mjs|cjs|json|md|txt|ya?ml|py|rs|go|java|html?|css|scss|sh|ps1|toml|xml|sql))(?::\d+)?/gu
+const LINE_ANCHOR_PATTERN = /(?<!\/\/)(?<=[A-Za-z_./\\-][A-Za-z0-9_./\\-]*):\d+(?:-\d+)?\b/gu
 
-const REPAIR_SCOPE_LINE_SUFFIX = /:\d+$/
+/** Repair source: the implementation / previous successful artifact. */
+export interface RepairScope {
+  scope?: string[]
+  basis: RepairScopeBasis
+}
+
+function normalizeCandidate(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const normalized = normalizeWorkspacePath(raw)
+  if (normalized === undefined || isDefaultExcludedPath(normalized)) return undefined
+  return normalized
+}
 
 /**
- * Derive the repair round's inScope from the findings that caused it.
+ * Derive an auto-generated repair task's `inScope` from the implementation it
+ * repairs, not from the reviewing text (iteration-trial finding, hardened by
+ * REVIEW-BINDING F4).
  *
- * `finding.file` records where the problem was OBSERVED, but the fix often
- * targets a different file named in `requiredFix` (docs vs sample data,
- * config vs code). Deriving the scope from both keeps the auto-generated
- * repair contract satisfiable; deriving from `file` alone can produce a
- * contract where the acceptance ("edit README.md") names a path the scope
- * forbids, so no honest completion exists and the repair dead-locks.
+ * `finding.file` records where a problem was OBSERVED; `requiredFix` is prose
+ * written for a human. Parsing that prose for paths kept producing audits that
+ * demanded — or forbade — files the fix never touched ("console/stream write"
+ * became a "path"), so a contract built from it could contradict itself. The
+ * write this repair is fixing already recorded the truth in `changedPaths`,
+ * including build output, so that list is the scope. Directory patterns the
+ * source already declared are kept only when they actually cover a recorded
+ * change, which keeps the audit shape familiar without inventing coverage.
  *
- * Absolute and otherwise illegal paths are dropped (they can never match
- * workspace-relative scope patterns anyway), and so are paths the completion
- * gate refuses by default (`secrets/` segments, `.env*`, `.git`, `.dsh`,
- * `id_rsa*` — issue #183). `classifyChangedPath` checks that default-exclusion
- * set BEFORE inScope, so collecting such a path here would generate a contract
- * that demands an edit the gate calls `out_of_scope`: no honest completion
- * exists and the repair burns its rounds. Contract generation and the
- * completion gate must agree; the exemption channel stays the user-configured
- * outOfScope list, never a reviewer's finding.
+ * A finding's `file` never widens the scope: a cited path the repaired
+ * revision did not change is either untouched by this repair or belongs to a
+ * different change, and demanding it here would hand the member a write it was
+ * never authorised to make. Such findings are excluded with the reason
+ * (see {@link citedOutsideScope}).
  *
- * When nothing legal remains, the source task's own inScope is kept as the
- * fallback. Over-inclusion is accepted otherwise: inScope is an audit upper
- * bound, and the requiredFix text still tells the implementer what to touch.
- * Keep every remaining derived path until the generator resolves inherited
- * exclusions; filtering those first would silently discard a required fix
- * target.
+ * Fallbacks, in order:
+ * 1. `changedPaths` of the repaired implementation (normal case);
+ * 2. the source task's `inScope`, unchanged from the legacy generator.
  */
-
-export function repairScopeFromFindings(
+export function repairScopeFromRevision(
+  source: TeamTask | undefined,
   findings: readonly ReviewFinding[],
-  fallback: string[] | undefined,
-): string[] | undefined {
-  const derived: string[] = []
-  for (const finding of findings) {
-    for (const path of findingDerivedPaths(finding)) {
-      if (isDefaultExcludedPath(path) || derived.includes(path)) continue
-      derived.push(path)
+): RepairScope {
+  void findings
+  const changed: string[] = []
+  for (const raw of source?.changedPaths ?? []) {
+    const normalized = normalizeCandidate(raw)
+    if (normalized === undefined || changed.includes(normalized)) continue
+    changed.push(normalized)
+  }
+  if (changed.length > 0) {
+    const scope = [...changed]
+    for (const pattern of source?.inScope ?? []) {
+      if (!isDirectoryPattern(pattern)) continue
+      const normalized = normalizeWorkspacePath(pattern)
+      if (normalized === undefined || isDefaultExcludedPath(normalized)) continue
+      const trimmed = pattern.trim().replaceAll('\\', '/')
+      if (scope.includes(trimmed)) continue
+      if (!changed.some((path) => pathMatchesScope(path, trimmed))) continue
+      scope.push(trimmed)
     }
+    return { scope, basis: 'changedPaths' }
   }
-  return derived.length > 0 ? derived : fallback === undefined ? undefined : [...new Set(fallback)]
+  const fallback: string[] = []
+  for (const pattern of source?.inScope ?? []) {
+    const trimmed = pattern.trim().replaceAll('\\', '/')
+    const normalized = normalizeWorkspacePath(trimmed)
+    if (normalized === undefined || isDefaultExcludedPath(normalized)) continue
+    const kept = normalized === '' ? '.' : isDirectoryPattern(trimmed) ? `${normalized}/` : normalized
+    if (!fallback.includes(kept)) fallback.push(kept)
+  }
+  return fallback.length > 0 ? { scope: fallback, basis: 'sourceInScope' } : { scope: undefined, basis: 'sourceInScope' }
 }
 
 /**
- * Every workspace-relative path one finding names, before any exclusion rule:
- * the observed file plus the fix targets referenced by `requiredFix`.
+ * Findings whose own `file` is outside the derived repair scope. The fix did
+ * not touch that path, so requiring it would widen the write surface beyond the
+ * revision under repair; they are surfaced as `excludedFindingIds`/`nonGoals`
+ * for the captain instead of silently dropped.
  */
-
-export function findingDerivedPaths(finding: ReviewFinding): string[] {
-  const paths: string[] = []
-  const push = (raw: string): void => {
-    const normalized = normalizeWorkspacePath(raw.replace(REPAIR_SCOPE_LINE_SUFFIX, ''))
-    if (normalized === undefined || paths.includes(normalized)) return
-    paths.push(normalized)
-  }
-  if (nonemptyString(finding.file)) push(finding.file)
-  for (const match of finding.requiredFix.matchAll(REPAIR_SCOPE_PATH_PATTERN)) push(match[0])
-  return paths
-}
-
-/**
- * Findings whose every cited path is default-excluded. They cannot become an
- * honest repair contract (see {@link repairScopeFromFindings}), so they are
- * surfaced to the captain instead of silently disappearing or dead-locking a
- * member. A finding that names no path at all is NOT excluded: it simply falls
- * back to the judged task's own scope, exactly as before.
- */
-
-export function excludedFindingsOf(
+export function citedOutsideScope(
   findings: readonly ReviewFinding[],
-  pathExists?: (path: string) => boolean,
+  scope: readonly string[] | undefined,
 ): ReviewFinding[] {
+  if (scope === undefined || scope.length === 0) return []
   return findings.filter((finding) => {
     const paths = findingDerivedPaths(finding)
     if (paths.length === 0) return false
-    const own = normalizeWorkspacePath(finding.file ?? '')
-    return paths.every((path) => {
-      if (isDefaultExcludedPath(path)) return true
-      // A path extracted from prose that does not exist is not something the
-      // workspace can act on (real run: "console/stream write" became a
-      // repair scope while the finding's actual target was excluded). The
-      // finding's own `file` always counts, so "create this new file" stays
-      // actionable.
-      if (pathExists === undefined || path === own) return false
-      return !pathExists(path)
-    })
+    return paths.every((path) => !scope.some((pattern) => pathMatchesScope(path, pattern)))
+  })
+}
+
+/**
+ * Every workspace-relative path one finding actually cites: its own `file`.
+ * `requiredFix` is prose and is never parsed for paths any more.
+ */
+export function findingDerivedPaths(finding: ReviewFinding): string[] {
+  if (!nonemptyString(finding.file)) return []
+  const normalized = normalizeWorkspacePath(finding.file)
+  return normalized === undefined ? [] : [normalized]
+}
+
+/**
+ * Findings whose observed file is default-excluded. They cannot become an
+ * honest repair contract (see {@link repairScopeFromRevision}), so they are
+ * surfaced to the captain instead of silently disappearing or dead-locking a
+ * member. A finding with no `file` is NOT excluded: it falls back to the judged
+ * task's own scope, exactly as before.
+ */
+export function excludedFindingsOf(findings: readonly ReviewFinding[]): ReviewFinding[] {
+  return findings.filter((finding) => {
+    const paths = findingDerivedPaths(finding)
+    if (paths.length === 0) return false
+    return paths.every((path) => isDefaultExcludedPath(path))
   })
 }
 
 /** Captain-only amendment payload: replacement values for contract fields. */
-
-const LINE_ANCHOR_PATTERN = /(?<!\/\/)(?<=[A-Za-z_./\\-][A-Za-z0-9_./\\-]*):\d+(?:-\d+)?\b/gu
 
 /** Remove drifting line anchors from generated contract text. */
 
@@ -122,4 +146,3 @@ export function stripLineAnchors(text: string): string {
  * the member must resolve. A verification carries no review findings, so the
  * generator uses the evidence the task itself recorded.
  */
-

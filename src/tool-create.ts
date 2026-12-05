@@ -6,6 +6,7 @@
 import { appendTeamEvent } from './events.ts'
 import { leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
 import { createTeamDir, findTeamByParticipant, readTeam, sanitizeKey, withPreflightLedger, withTeamLock, writeTeam } from './state.ts'
+import { normalizeRerunDir } from './quality-gates.ts'
 import { captainLockKey, requireCaptain, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { isEmptyInlinePlan } from './tools-plan.ts'
@@ -53,6 +54,10 @@ export function registerCreateTool(env: ToolEnv): void {
         type: 'boolean',
         description: 'Opt-in zero-trust verification: when true, completing a verification task re-runs its commandsRun in the workspace and rejects claims that do not match the actual results. Defaults to off.',
       },
+      rerun_cwd: {
+        type: 'string',
+        description: 'Workspace-relative directory that reruns execute in (for example a monorepo package such as "agent-teams-plugin"). Defaults to the team workspace root. Absolute paths and `..` are rejected; a missing directory fails the completion closed. Per-task overrides use create_task/amend_task rerunCwd.',
+      },
       isolation: {
         type: 'string',
         enum: ['worktree'],
@@ -75,6 +80,7 @@ export function registerCreateTool(env: ToolEnv): void {
           state_dir: { type: 'string', required: true },
           phase: { type: 'string', required: true },
           rerun_checks: { type: 'boolean' },
+          rerun_cwd: { type: 'string' },
           isolation: { type: 'string' },
           worktree_include: { type: 'array', items: { type: 'string' } },
           profile: { type: 'string' },
@@ -90,6 +96,7 @@ export function registerCreateTool(env: ToolEnv): void {
           ? `Team "${value.team_name}" plan created under ${value.state_dir}. It is staged: finish the roster and DAG, then wait for the user to edit and approve it. Do not start or approve it yourself.`
           : `Team "${value.team_name}" created (id ${value.team_id}) under ${value.state_dir}. You are the captain.`)
           + (value.rerun_checks === true ? '\nVerification rerun: on — the plugin re-runs verification commands itself; self-reported results are not trusted.' : '')
+          + (value.rerun_cwd === undefined ? '' : `\nVerification rerun cwd: ${value.rerun_cwd === '' ? '.' : value.rerun_cwd} (relative to the team workspace).`)
           + (value.isolation === 'worktree' ? '\nWorktree isolation: on — members work in independent git copies; land results with agent_teams_land.' : '')
           + (value.worktree_include === undefined ? '' : `\nWorktree include: ${value.worktree_include.join(', ')} — copied into every new member copy.`)
           + (value.quality_gates === undefined ? '' : `\nQuality gates: ${value.quality_gates}`)
@@ -145,6 +152,22 @@ export function registerCreateTool(env: ToolEnv): void {
       // the profile / inline-plan exclusion below stays untouched.
       const inlinePlan = args.plan !== undefined && !isEmptyInlinePlan(args.plan) ? args.plan : undefined
       if (profileName !== undefined && inlinePlan !== undefined) throw new Error('choose either a configured profile or an inline plan')
+      // Validate the rerun directory BEFORE anything is written: a rejected
+      // create must not leave a team directory (or an empty state) behind
+      // (WORK-ORDER F7). An explicit empty value is refused instead of being
+      // read as the root (T1.4): "no directory" and "the workspace root" are
+      // easy to confuse, and once persisted the difference is invisible.
+      let rerunCwdPatch: string | undefined
+      if (args.rerun_cwd !== undefined) {
+        if (args.rerun_cwd.trim() === '') {
+          throw new Error('rerun_cwd is invalid: pass "." (or omit it) to use the team workspace root; an empty string is not a directory')
+        }
+        const resolved = normalizeRerunDir(args.rerun_cwd)
+        if (!resolved.ok) throw new Error(`rerun_cwd is invalid: ${resolved.reason}`)
+        // '.' is the explicit root marker; persisting it keeps "asked for the
+        // root" distinguishable from "never asked" on the durable record.
+        rerunCwdPatch = resolved.relative === '' ? '.' : resolved.relative
+      }
       const created = await withTeamLock(captainLockKey(stateRoot, captain.id), async () => {
         const current = await findTeamByParticipant(stateRoot, captain.id, await leadIdentityOfAsync(ctx, captain.session))
         if (current !== undefined) {
@@ -204,6 +227,12 @@ export function registerCreateTool(env: ToolEnv): void {
           created.state.isolation = 'worktree'
           flagsChanged = true
         }
+        if (rerunCwdPatch !== undefined) {
+          if (created.state.rerunCwd !== rerunCwdPatch) {
+            created.state.rerunCwd = rerunCwdPatch
+            flagsChanged = true
+          }
+        }
         if (worktreeInclude.length > 0 && created.state.isolationInclude === undefined) {
           created.state.isolationInclude = worktreeInclude
           flagsChanged = true
@@ -259,6 +288,7 @@ export function registerCreateTool(env: ToolEnv): void {
           state_dir: join(stateRoot, snapshot.id),
           phase: snapshot.phase ?? 'running',
           ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
+          ...snapshot.rerunCwd === undefined ? {} : { rerun_cwd: snapshot.rerunCwd },
           ...snapshot.isolation === undefined ? {} : { isolation: snapshot.isolation },
           ...snapshot.isolationInclude === undefined ? {} : { worktree_include: snapshot.isolationInclude },
           // A bare team carries no profile: no protocol excerpt reaches its

@@ -1,9 +1,19 @@
 /**
  * 阶段四②：零信任验收重跑（学 goal-loop 的门控自检，只搬这一个机制）。
- * 团队开启 rerun_checks 后，verification 任务交活时插件自己在主工作区
+ * 团队开启 rerun_checks 后，verification 任务交活时插件自己在工作区
  * 重跑 commandsRun，实际结果与成员自报对不上即打回。默认关闭，行为不变。
+ *
+ * The commands do not have to run at the workspace root: `rerun_cwd` (team
+ * default, per-task override) names a workspace-relative directory such as a
+ * monorepo package. The directory is resolved against whichever base the stage
+ * is bound to (the shared workspace, or the member worktree before landing) and
+ * must stay inside it — a symlink that escapes the base is refused rather than
+ * silently reading files outside the team's tree.
  */
 import { spawn } from 'node:child_process'
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
+import { normalizeRerunDir } from './qg-paths.ts'
 
 export interface RerunClaim {
   command: string
@@ -22,7 +32,62 @@ export interface RerunOutcome {
 /** Per-command ceiling; a hung verify must not hold the team lock forever. */
 export const RERUN_TIMEOUT_MS = 120_000
 
-function runOnce(workspace: string, command: string): Promise<number | null> {
+export type RerunBase = 'workspace' | 'worktree'
+
+export interface ResolvedRerunCwd {
+  /** Absolute directory the commands run in. */
+  dir: string
+  /** Which root `relative` is relative to. */
+  base: RerunBase
+  /** Normalized directory relative to `base`; empty means the base itself. */
+  relative: string
+}
+
+export type RerunCwdResolution = { ok: true; value: ResolvedRerunCwd } | { ok: false; reason: string }
+
+function realPathOrUndefined(path: string): string | undefined {
+  try {
+    return realpathSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve a `rerun_cwd` against a base directory. An absent value keeps the
+ * pre-existing behaviour (run at the base root). Everything else fails closed:
+ * a missing directory, a file instead of a directory, or a symlink/`..` that
+ * escapes the base is reported as a reason the caller rejects the completion.
+ */
+export function resolveRerunCwd(
+  baseDir: string,
+  base: RerunBase,
+  raw: string | undefined,
+): RerunCwdResolution {
+  const normalized = normalizeRerunDir(raw)
+  if (!normalized.ok) {
+    return { ok: false, reason: `rerun cwd ${JSON.stringify(raw ?? '')} is not a workspace-relative path (${normalized.reason})` }
+  }
+  const relativeDir = normalized.relative
+  const dir = relativeDir === '' ? resolve(baseDir) : resolve(baseDir, relativeDir)
+  try {
+    if (!statSync(dir).isDirectory()) return { ok: false, reason: `rerun cwd "${relativeDir}" is not a directory` }
+  } catch {
+    return { ok: false, reason: `rerun cwd "${relativeDir}" does not exist under the team workspace (${baseDir})` }
+  }
+  const rootReal = realPathOrUndefined(baseDir)
+  const dirReal = realPathOrUndefined(dir)
+  if (rootReal === undefined || dirReal === undefined) {
+    return { ok: false, reason: `rerun cwd "${relativeDir}" cannot be resolved under the team workspace (${baseDir})` }
+  }
+  const escape = relative(rootReal, dirReal)
+  if (escape !== '' && (isAbsolute(escape) || escape === '..' || escape.startsWith(`..${'\\'}`) || escape.startsWith('../'))) {
+    return { ok: false, reason: `rerun cwd "${relativeDir}" resolves outside the team workspace (${baseDir})` }
+  }
+  return { ok: true, value: { dir, base, relative: relativeDir } }
+}
+
+function runOnce(cwd: string, command: string): Promise<number | null> {
   return new Promise((resolve) => {
     let settled = false
     const finish = (code: number | null) => {
@@ -33,7 +98,7 @@ function runOnce(workspace: string, command: string): Promise<number | null> {
     }
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(command, { shell: true, cwd: workspace, windowsHide: true, stdio: 'ignore' })
+      child = spawn(command, { shell: true, cwd, windowsHide: true, stdio: 'ignore' })
     } catch {
       resolve(null)
       return
@@ -47,11 +112,11 @@ function runOnce(workspace: string, command: string): Promise<number | null> {
   })
 }
 
-/** Re-run every claimed command sequentially in the workspace. */
-export async function rerunCommands(workspace: string, claims: readonly RerunClaim[]): Promise<RerunOutcome[]> {
+/** Re-run every claimed command sequentially in `cwd` (resolved by {@link resolveRerunCwd}). */
+export async function rerunCommands(cwd: string, claims: readonly RerunClaim[]): Promise<RerunOutcome[]> {
   const outcomes: RerunOutcome[] = []
   for (const claim of claims) {
-    const actual = await runOnce(workspace, claim.command)
+    const actual = await runOnce(cwd, claim.command)
     const ok = actual !== null && (
       Number.isSafeInteger(claim.exitCode)
         ? actual === claim.exitCode

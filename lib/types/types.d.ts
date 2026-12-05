@@ -158,8 +158,19 @@ export interface TaskRerunResult {
 export interface TaskRerun {
     /** When the rerun happened (epoch ms). */
     at: number;
+    /** Which root the commands ran under: the shared workspace or the member worktree. */
+    base?: 'workspace' | 'worktree';
+    /** Directory the commands actually ran in, relative to that root (`.` for the root). */
+    cwd?: string;
     results: TaskRerunResult[];
 }
+/**
+ * Where an auto-generated repair task's `inScope` came from. `changedPaths` is
+ * the normal case (the implementation it repairs recorded what it touched);
+ * `findings` is the fallback for a source that recorded nothing; `sourceInScope`
+ * is the legacy last resort.
+ */
+export type RepairScopeBasis = 'changedPaths' | 'sourceInScope';
 export interface TeamTask {
     /**
      * Owner-declared tool-policy id this task narrows its owner to. Only a
@@ -224,6 +235,14 @@ export interface TeamTask {
     /** Scope of that verdict that could not be fully enumerated, if any. */
     reviewedGaps?: ArtifactScopeGap[];
     /**
+     * The part of `reviewedArtifacts` whose content belongs to the semantic
+     * revision the verdict judged (source, tests, contracts). A later change to
+     * only documentation/version metadata no longer invalidates the verdict;
+     * a change or deletion of these paths still does. Absent on legacy records,
+     * which are read as "every recorded artifact is semantic".
+     */
+    reviewedSemanticArtifacts?: ArtifactDigest[];
+    /**
      * Scope patterns the verdict bound (e.g. `lib/`). A file that appears under
      * one of them later was never reviewed, so the verdict must not claim it.
      */
@@ -256,6 +275,8 @@ export interface TeamTask {
      */
     findingSourceTaskIds?: string[];
     sourceFindingIds?: string[];
+    /** Findings the generated repair refused as contract material (default-excluded or cited outside its scope). */
+    excludedFindingIds?: string[];
     /**
      * Tasks this one replaces after they were cancelled or failed. Recorded so a
      * plan that changed mid-flight keeps its trail: cancelling a started task and
@@ -273,6 +294,24 @@ export interface TeamTask {
     handoff?: TaskHandoff;
     /** Plugin-side rerun record; only written on rerun_checks teams. */
     rerun?: TaskRerun;
+    /**
+     * Workspace-relative directory the plugin re-runs this verification task's
+     * commands in (e.g. a monorepo package). Absent falls back to the team-level
+     * `rerunCwd`, then to the base workspace root.
+     */
+    rerunCwd?: string;
+    /** Paths a verification/implementation task expects its own `verify` chain to write. */
+    verifyWrites?: string[];
+    /** Contract coherence warnings recorded at creation; hard conflicts never create the task. */
+    contractWarnings?: string[];
+    /** Where an auto-generated repair task's inScope was derived from. */
+    scopeBasis?: RepairScopeBasis;
+    /**
+     * Opts a verdict out of semantic binding: every recorded byte must still
+     * match, documentation and version metadata included. For reviews where the
+     * documentation itself is the deliverable.
+     */
+    strictBinding?: boolean;
     /** When this task's member branch landed in the main workspace (epoch ms). */
     landedAt?: number;
     /** Merge commit recorded by agent_teams_land. */
@@ -475,6 +514,12 @@ export interface TeamState {
      * Missing means off (durable compatibility with older teams).
      */
     rerunChecks?: boolean;
+    /**
+     * Workspace-relative directory rerun_checks re-runs commands in by default
+     * (a monorepo package, say). Missing means the team workspace root, which
+     * keeps older teams running exactly where they ran before.
+     */
+    rerunCwd?: string;
     /**
      * Opt-in worktree isolation: members work in independent git copies and
      * results land through agent_teams_land. Missing means off (durable

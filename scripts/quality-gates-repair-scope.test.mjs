@@ -2,21 +2,36 @@
 /**
  * Regression tests for auto-repair inScope derivation (planQualityFollowUp).
  *
- * Incident: a review finding observed the mismatch in `data/sample.txt` but
- * its requiredFix said "edit README.md". The generated repair round declared
- * inScope from `finding.file` alone, so its acceptance ("edit README.md")
- * named a path the scope forbade — no honest completion existed and the
- * repair dead-locked (worker blocked, downstream review permanently pending).
+ * Fix (§2, iteration-trial): the generated repair inScope is derived from the
+ * changedPaths the repaired implementation actually recorded — not from prose.
+ * `repairScopeFromFindings` used to regex-scan `finding.requiredFix` for paths,
+ * so a sentence written for a human reader silently became the repair's write
+ * contract: the scope tracked text instead of the tree, and inherited directory
+ * patterns were widened to "whatever the sentence mentioned".
  *
- * Issue #173: derive every required path before dropping inherited exclusions
- * that conflict with the generated repair scope. Handwritten contracts still
- * enforce outOfScope first.
+ * Incident: a review finding observed the mismatch in `data/sample.txt` but its
+ * requiredFix said "edit README.md". The repair then declared README.md in
+ * inScope even though the implementation never changed it — a path nobody
+ * reviewed became writable, and the old F_DOC case shipped README.md changes
+ * that no changedPath ever recorded.
+ *
+ * Contract after the fix:
+ *   1. source.changedPaths (normalized, default-excluded removed, de-duplicated);
+ *   2. source.inScope directory patterns kept only when they cover a recorded change;
+ *   3. otherwise findings' observed `file`;
+ *   4. otherwise the source inScope verbatim.
+ * Prose still feeds acceptance text (stripLineAnchors) and nothing else.
  *
  * Run: node --test scripts/quality-gates-repair-scope.test.mjs
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyChangedPath, evaluateQualityCompletion, planQualityFollowUp, repairScopeFromFindings } from '../lib/quality-gates.js'
+import {
+  classifyChangedPath,
+  evaluateQualityCompletion,
+  planQualityFollowUp,
+  repairScopeFromRevision,
+} from '../lib/quality-gates.js'
 
 function finding(extra = {}) {
   return { id: 'F1', severity: 'medium', problem: 'problem', requiredFix: 'fix it', ...extra }
@@ -52,92 +67,127 @@ function failedReview(extra = {}) {
   }
 }
 
-test('repair scope includes the fix target named in requiredFix, not just the observed file', () => {
-  const scope = repairScopeFromFindings(
-    [finding({ file: 'data/sample.txt', requiredFix: 'change README.md:5 to "2 lines / 5 words"' })],
-    ['data/sample.txt'],
-  )
-  assert.ok(scope.includes('README.md'), `README.md missing from ${JSON.stringify(scope)}`)
-  assert.ok(scope.includes('data/sample.txt'), `observed file missing from ${JSON.stringify(scope)}`)
+test('repair scope is the changedPaths the implementation recorded, never the finding prose', () => {
+  const source = {
+    inScope: ['src/', 'lib/'],
+    changedPaths: ['src/app/config.ts', 'docs/readme-fix.md'],
+  }
+  const scope = repairScopeFromRevision(source, [
+    finding({ file: 'src/app/config.ts', requiredFix: 'change README.md:5 and lib/util.ts to agree' }),
+  ])
+  assert.equal(scope.basis, 'changedPaths')
+  assert.deepEqual(scope.scope, ['src/app/config.ts', 'docs/readme-fix.md', 'src/'])
+  assert.ok(!scope.scope.includes('README.md'), `prose path leaked into ${JSON.stringify(scope.scope)}`)
+  assert.ok(!scope.scope.includes('lib/util.ts'), `prose path leaked into ${JSON.stringify(scope.scope)}`)
 })
 
-test('repair scope drops absolute paths that can never match workspace-relative patterns', () => {
-  const scope = repairScopeFromFindings(
-    [finding({ file: 'F:\\team\\data\\sample.txt', requiredFix: 'update README.md sample reference to 5 words' })],
-    ['src/'],
+test('inherited directory patterns are kept only when they cover a recorded change', () => {
+  const scope = repairScopeFromRevision(
+    { inScope: ['src/', 'lib/', 'docs/'], changedPaths: ['src/a.ts'] },
+    [finding({ file: 'src/a.ts' })],
   )
-  assert.deepEqual(scope, ['README.md'])
+  assert.equal(scope.basis, 'changedPaths')
+  assert.deepEqual(scope.scope, ['src/a.ts', 'src/'])
 })
 
-test('repair scope falls back to the source inScope when findings name nothing legal', () => {
-  const scope = repairScopeFromFindings(
-    [finding({ requiredFix: 'reinstall the tool globally and retry' })],
-    ['src/'],
-  )
-  assert.deepEqual(scope, ['src/'])
+test('a source that recorded no changedPaths falls back to the source inScope, never the finding file', () => {
+  const scope = repairScopeFromRevision({ inScope: ['src/'] }, [finding({ file: 'docs/guide.md' })])
+  assert.equal(scope.basis, 'sourceInScope')
+  assert.deepEqual(scope.scope, ['src/'])
+  assert.ok(!scope.scope.includes('docs/guide.md'), `a finding must not widen the repair scope: ${JSON.stringify(scope.scope)}`)
 })
 
-test('line-number suffixes are stripped from derived paths', () => {
-  const scope = repairScopeFromFindings(
-    [finding({ requiredFix: 'rewrite docs/guide.md:42 to match the new flow' })],
-    undefined,
-  )
-  assert.deepEqual(scope, ['docs/guide.md'])
+test('nothing legal falls back to the source inScope', () => {
+  const scope = repairScopeFromRevision({ inScope: ['src/', 'docs/'] }, [finding({ requiredFix: 'reinstall the tool globally and retry' })])
+  assert.equal(scope.basis, 'sourceInScope')
+  assert.deepEqual(scope.scope, ['src/', 'docs/'])
 })
 
-test('end-to-end: generated repair round is satisfiable for the incident shape', () => {
+test('default-excluded changedPaths are dropped and the fallback continues to the source inScope', () => {
+  const scope = repairScopeFromRevision(
+    { inScope: ['src/'], changedPaths: ['.env.local', 'src/secrets/token.ts'] },
+    [finding({ file: 'src/app/config.ts' })],
+  )
+  assert.equal(scope.basis, 'sourceInScope')
+  assert.deepEqual(scope.scope, ['src/'])
+})
+
+test('line-number anchors are stripped from acceptance text but never become scope', () => {
+  const result = planQualityFollowUp(
+    teamWithSource({ changedPaths: ['docs/guide.md'] }),
+    failedReview({ findings: [finding({ file: 'docs/guide.md', requiredFix: 'rewrite docs/guide.md:42 to match the new flow' })] }),
+  )
+  const repair = result.created.find((item) => item.kind === 'repair')
+  assert.deepEqual(repair.acceptance, ['rewrite docs/guide.md to match the new flow'])
+  assert.deepEqual(repair.inScope, ['docs/guide.md'])
+})
+
+test('end-to-end: generated repair is satisfiable from changedPaths and keeps the source contract untouched', () => {
+  const state = teamWithSource({
+    inScope: ['data/'],
+    outOfScope: ['README.md'],
+    changedPaths: ['data/sample.txt', 'lib/wc.js'],
+  })
+  const original = structuredClone(state)
   const closed = failedReview({
     findings: [finding({
       file: 'data/sample.txt',
       requiredFix: 'A (recommended) change README.md to "2 lines / 5 words"; do not modify wc.js',
     })],
   })
-  const result = planQualityFollowUp(teamWithSource(), closed)
+  const result = planQualityFollowUp(state, closed)
   const repair = result.created.find((item) => item.kind === 'repair')
   assert.ok(repair, 'repair round must be generated')
-  assert.ok(repair.inScope.includes('README.md'), `README.md missing from ${JSON.stringify(repair.inScope)}`)
-  assert.ok(
-    repair.acceptance.every((criterion) => criterion.length > 0),
-    'acceptance must stay non-empty',
-  )
+  assert.deepEqual(repair.inScope, ['data/sample.txt', 'lib/wc.js', 'data/'])
+  assert.equal(repair.scopeBasis, 'changedPaths')
+  assert.deepEqual(repair.contractPaths, repair.inScope)
+  assert.deepEqual(repair.outOfScope, ['README.md'])
+  assert.deepEqual(state, original, 'source contract must remain untouched')
+  const review = result.created.find((item) => item.kind === 'review')
+  assert.equal(review.reviewedTaskId, repair.id)
+  for (const path of repair.inScope) {
+    const concretePath = path.endsWith('/') ? `${path}fixed.ts` : path
+    assert.equal(classifyChangedPath(concretePath, repair.inScope, repair.outOfScope), 'in_scope')
+    const completion = evaluateQualityCompletion({ ...repair, status: 'in_progress' }, {
+      status: 'completed', changedPaths: [concretePath],
+      acceptanceResults: repair.acceptance.map((criterion) => ({ criterion, status: 'passed' })),
+      commandsRun: [{ command: 'pnpm test', status: 'passed', exitCode: 0 }],
+    })
+    assert.equal(completion.ok, true, completion.error)
+  }
+  for (const path of repair.outOfScope) {
+    assert.equal(classifyChangedPath(path, repair.inScope, repair.outOfScope), 'out_of_scope')
+  }
 })
 
-for (const [label, source, findings, expectedScope, expectedExclusions] of [
-  ['real F_DOC incident',
-    { inScope: ['data/sample.txt'], outOfScope: ['README.md', 'check-data.mjs', 'reports/'] },
-    [finding({ file: 'data/sample.txt', requiredFix: 'Edit README.md to contain exactly 2 words. Keep data/sample.txt unchanged.' })],
-    ['data/sample.txt', 'README.md'], ['check-data.mjs', 'reports/']],
-  ['directory exclusion covers observed and required paths',
-    { inScope: ['src/'], outOfScope: ['deploy/', 'go.mod'] },
-    [finding({ file: 'deploy/old.txt', requiredFix: 'edit deploy/new.txt and deploy/old.txt' }), finding({ file: 'deploy/old.txt' })],
-    ['deploy/old.txt', 'deploy/new.txt'], ['go.mod']],
-  ['fallback scope has duplicates and overlapping exclusions',
-    { inScope: ['src/', 'src/'], outOfScope: ['src/private.ts', 'docs/'] },
-    [finding()], ['src/'], ['docs/']],
-]) {
-  test(`generated repair is completable: ${label}`, () => {
-    const state = teamWithSource(source)
-    const original = structuredClone(state)
-    const closed = failedReview({ findings })
-    const result = planQualityFollowUp(state, closed)
-    const repair = result.created.find((item) => item.kind === 'repair')
-    assert.deepEqual(repair.inScope, expectedScope)
-    assert.deepEqual(repair.outOfScope, expectedExclusions)
-    assert.deepEqual(state, original, 'source contract must remain untouched')
-    assert.deepEqual(repair.acceptance, findings.map((item) => item.requiredFix))
-    for (const path of expectedScope) {
-      const concretePath = path.endsWith('/') ? `${path}fixed.ts` : path
-      assert.equal(classifyChangedPath(concretePath, repair.inScope, repair.outOfScope), 'in_scope')
-      const completion = evaluateQualityCompletion({ ...repair, status: 'in_progress' }, {
-        status: 'completed', changedPaths: [concretePath],
-        acceptanceResults: repair.acceptance.map((criterion) => ({ criterion, status: 'passed' })),
-        commandsRun: [{ command: 'pnpm test', status: 'passed', exitCode: 0 }],
-      })
-      assert.equal(completion.ok, true, completion.error)
-    }
-    assert.equal(result.created.find((item) => item.kind === 'review').reviewedTaskId, repair.id)
-    for (const path of expectedExclusions) {
-      assert.equal(classifyChangedPath(path, repair.inScope, repair.outOfScope), 'out_of_scope')
-    }
-  })
-}
+test('T2.5: a finding that cites a path outside the repaired changedPaths is excluded and never widens the scope', () => {
+  const state = teamWithSource({ changedPaths: ['src/a.ts'] })
+  const result = planQualityFollowUp(state, failedReview({
+    findings: [
+      finding({ id: 'F1', file: 'scripts/other.mjs', requiredFix: 'add the helper next to src/a.ts' }),
+      finding({ id: 'F2', file: 'src/a.ts', requiredFix: 'align src/a.ts with the new flow' }),
+    ],
+  }))
+  const repair = result.created.find((item) => item.kind === 'repair')
+  assert.ok(repair, 'one in-scope finding still produces a repair')
+  assert.deepEqual(repair.inScope, ['src/a.ts', 'src/'])
+  assert.deepEqual(repair.sourceFindingIds, ['F2'])
+  assert.deepEqual(repair.excludedFindingIds, ['F1'])
+  assert.ok((repair.nonGoals ?? []).join(' ').includes('F1'), JSON.stringify(repair.nonGoals))
+  assert.ok(!repair.inScope.includes('scripts/other.mjs'))
+  assert.ok((repair.description ?? '').includes('scripts/other.mjs'), repair.description)
+})
+
+test('T2.6: when every finding cites a path outside the repaired revision the loop refuses to generate a repair', () => {
+  const state = teamWithSource({ changedPaths: ['src/a.ts'] })
+  const result = planQualityFollowUp(state, failedReview({
+    findings: [
+      finding({ id: 'F1', file: 'scripts/one.mjs' }),
+      finding({ id: 'F2', file: 'scripts/two.mjs' }),
+    ],
+  }))
+  assert.equal(result.created.length, 0)
+  assert.equal(result.escalated, true)
+  assert.match(result.reason, /every finding of t2 that cites a path is outside/)
+  assert.deepEqual(result.excludedFindings, ['F1', 'F2'])
+})

@@ -259,6 +259,39 @@ interface TeamTask {
   sourceTaskId?: string        // repair 对应的实现/上一轮产物
   sourceFindingIds?: string[]
   coverageOf?: string[]        // 覆盖的用户约束/目标条目
+
+  // —— 2026-12《quality-gate-hardening》四处修复新增的可选字段 ——
+  reviewedArtifacts?: ArtifactDigest[]         // review / requirements 实际读过的字节，全量保留
+  reviewedSemanticArtifacts?: ArtifactDigest[] // 其中驱动漂移判定的语义子集；缺省 = 整包严格
+  reviewedGaps?: ArtifactScopeGap[]
+  reviewedScope?: string[]
+  reviewedDuringDrift?: string
+  scopeBasis?: 'changedPaths' | 'sourceInScope' // 自动 repair 的 inScope 来源（不再有 findings 回退）
+  verifyWrites?: string[]      // verify 链预期写入的路径，创建时必须整体落在 inScope 内
+  rerunCwd?: string            // 任务级重跑目录（工作区相对）；缺省继承团队，再缺省为根 ''
+  contractWarnings?: string[]  // 创建 / amend 时的一致性告警（不阻断）
+  strictBinding?: boolean      // review 专用：整包严格绑定，不启用语义子集
+  rerun?: {                    // 插件重跑 verification 的结果（rerun_checks 开启时）
+    at: number
+    results: CommandResult[]
+    cwd: string                // 实际执行目录（工作区相对，'' = 根）
+    base: 'workspace' | 'worktree' // cwd 相对于团队主工作区，还是成员副本
+  }
+}
+
+interface ArtifactDigest {
+  path: string
+  present: boolean
+  size?: number
+  mtimeMs?: number
+  sha256?: string
+  unreadable?: boolean
+  reason?: string
+}
+
+interface ArtifactScopeGap {
+  pattern: string
+  reason: string
 }
 ```
 
@@ -282,6 +315,8 @@ interface ReviewPolicy {
 interface TeamState {
   // 现有字段
   reviewPolicy?: ReviewPolicy
+  rerunChecks?: boolean  // 已有：verification 交活时插件自己重跑命令
+  rerunCwd?: string      // 新增：团队级重跑目录，工作区相对，'' 表示根；任务级 rerunCwd 覆盖它
 }
 
 interface TeamProfileConfig {
@@ -307,6 +342,8 @@ interface TeamProfileConfig {
 - `findings[].id` 非空且同一任务内不重复。
 
 旧文件缺字段必须仍能 cold-resume。
+
+新增可选字段时，`hasValidQualityTaskFields`（`src/qg-guards.ts:200`）与 `isTeamState`（`src/state.ts:1496`）要同时加校验；只加一处的话，带新字段的状态文件要么被读端拒绝，要么在写盘后每次加载都报错。2026-12 的四处修复新增的字段（`reviewedSemanticArtifacts`、`verifyWrites`、`rerunCwd`、`scopeBasis`、`contractWarnings`、`strictBinding`、`rerun.cwd/base`、`team.rerunCwd`）都遵循这一条。
 
 建团队目录时 `createTeamDir` 先跑同一套持久化校验：读端会拒绝的记录（例如两个任务共用一个 id）在写盘前就报错，不会先落一份 `team.json` 再让后续每次读取都抛异常。`writeTeam` 保持只做原子写入，校验责任留在调用方和工具参数解析层。
 
@@ -339,6 +376,9 @@ interface TeamProfileConfig {
   coverageOf?: string[]
   resume?: boolean
   resumeReason?: string
+  verifyWrites?: string[]   // 2026-12：verify 链预期写入的路径
+  rerunCwd?: string         // 2026-12：任务级重跑目录
+  strictBinding?: boolean   // 2026-12：review 整包严格绑定
 }
 ```
 
@@ -367,6 +407,17 @@ interface TeamProfileConfig {
 9. 需求未收敛时，Captain 协议和工具层都要挡实现：
    - 若团队已有 `kind=requirements` 任务，且没有一条 `completed + verdict=pass`，拒绝创建 `implementation`。
    - 若完全没有 requirements 任务，允许创建；这是兼容无质量配置的旧用法。质量 profile 必须先建 requirements。
+10. 合同内部一致性（`validateContractCoherence`，`src/qg-contract.ts:272`）在创建时对**所有** kind 执行一次，硬冲突拒绝创建，软问题写进 `contractWarnings` 并随 `create_task` 的 `contract_warnings` 返回：
+    - C1（硬）：`inScope` 与 `outOfScope` 有重叠，报 `inScope "<命中项>" overlaps outOfScope "<被禁止项>": the same paths cannot be both required and forbidden; remove one entry or split the task`；两侧写法完全相同则报 `"<path>" is listed in both inScope and outOfScope; ...`。
+    - C2（硬）：`verifyWrites` 声明了路径但没有非空 `inScope`；条目不是工作区相对路径；条目落在 `outOfScope`（报 `... is inside outOfScope "<pattern>"; a verify chain cannot be asked to write what the contract forbids`）或不在 `inScope`（报 `... is outside inScope; the chain would write an undeclared path`）。
+    - C3（硬）：`deliverables` 同样不得落在 `outOfScope` 或 `inScope` 之外——产物不可能在合同之外生成。
+    - C4（硬，写入类 kind）：`acceptance` 文本里点名的路径落在 `outOfScope`，报 `acceptance names "<path>", which is inside outOfScope "<pattern>"; the acceptance criterion and the write scope cannot both hold`。写入类 kind 是 `work` / `implementation` / `repair` / `integration`（`CONTRACT_WRITE_KINDS`）；`requirements` / `review` / `verification` 不写文件，同样的文本降级为 warning。
+    - C5 / C6（软）：`verify` 命令或 `objective` / `description` 文本里点名的路径落在 `outOfScope`，只告警——命令可能只是读它，或不把路径当参数。
+    - C7（软）：`work` 的 `inScope` 与另一条 OPEN 写入任务的 `inScope` 相交，告警 `work inScope overlaps the open write task <id> at <paths>; serialize these tasks or let one write task own the paths`。真正的硬拒绝仍只针对 `implementation|repair`（规则 7）。
+    - C8（软）：`work` 声明了合同字段却没有 `objective`。
+    - 文本路径提取（`contractPathTokens`）只认带空格 / 引号 / 括号 / `=` / `:` 前缀，且要么有多段路径、要么带已知扩展名的 token；含 `*`、`-` 开头、`..` 开头、`://` 的串一律跳过。URL 里的 `docs/x.md`、`isolation:"worktree"`、`--out=dist/x.js` 不会误判。
+11. `rerun_cwd`（团队级，snake_case 参数）用 `normalizeRerunDir` 校验：必须是工作区相对目录，绝对路径、`~`、盘符、`..` 逃逸、默认硬排除目录（`.git` / `.dsh` / `.agent-teams` / `.env*` / `secrets` / `id_rsa*`）都拒绝，报 `rerun_cwd is invalid: <原因>`；空串等同于根。校验发生在建队提交之后、返回结果之前，非法值不会留下半建的团队。
+12. 任务级 `rerunCwd` 同样在创建时用 `normalizeRerunDir` 校验，失败即拒绝创建。
 
 ### 6.2 更新 / 完成任务
 
@@ -400,6 +451,13 @@ interface TeamProfileConfig {
 4. `output` 仍然保存，供人和下游阅读；但结构化字段才是门禁真相。
 5. 成员仍必须提交当前 `attempt_id`。
 6. 实现者不能把自己的实现任务标成 review pass。review 任务必须由 review 角色 / 被指派的 reviewer 完成。
+7. `rerun_checks` 开启时的零信任重跑（`src/tool-update-task.ts`，`src/rerun.ts`）：
+   - 只在 `kind=verification` 且本次提交 `completed` 时触发。缺 `commandsRun` 直接拒绝：`rerun_checks is enabled: verification task <id> must report commandsRun before it can complete`。
+   - 命令在解析出的目录里顺序执行，每条 120 秒超时；期望结果用 claim 的 `exitCode`（安全整数）严格比较，没给就按 `passed→0 / failed→非 0`。对不上就拒绝完成，报 `verification rerun rejected task <id>: the plugin re-ran the commands in the workspace and the actual results do not match the claim (...)`。
+   - 结果写进 `task.rerun = { at, results, cwd, base }`，`cwd` 是工作区相对目录（`''` 为根），`base` 说明它是相对于团队主工作区还是成员副本。
+   - 目录解析顺序：任务 `rerunCwd` → 团队 `rerun_cwd` → `''`（根）。成员在隔离副本里工作时基址取副本（`base: 'worktree'`，目录 `worktreePath(stateRoot, teamId, 成员名)`），否则取团队主工作区（`base: 'workspace'`）。解析要求目录存在、是目录、`realpath` 后仍在基址内；任何一条不满足都抛 `rerun cwd rejected for task <id>: <原因>`，任务保持未完成——失败关闭，不猜一个目录去跑。
+   - `agent_teams_land` 在主工作区按 `base: 'workspace'` 重新解析同一目录再重跑一遍；失败则回滚合并，报 `land rolled back for <成员>: verification <id> failed in the main workspace (...)`。两阶段各用各的基址：副本里跑过不代表主树里能过。
+   - 已知边界：`status` 只渲染 `rerun` 的命令与退出码，不渲染 `cwd` / `base`；这两项只存在 `team.json` 里，需要排查时直接读状态文件。
 
 review 涉及两套**不同**的任务集合，不要混用：
 
@@ -450,7 +508,7 @@ repair-round-(N+1)
   sourceFindingIds=未解决 findings
   dependencies=[sourceTaskId]   // 成功产物，不是 failed review
   round=N+1
-  inScope=从 findings.file 收窄；若没有 file 则继承 source.inScope
+  inScope=按 scopeBasis 反推（见 6.3.1）
   verify=继承 source.verify
   acceptance=每个 finding 的 requiredFix
 
@@ -464,6 +522,22 @@ review-round-(N+1)
 ```
 
 若原任务是 `requirements`，自动创建的是下一轮 requirements / challenge，而不是代码 repair。命名保持 `requirements-round-N`。
+
+### 6.3.1 自动 repair 的写范围按 `scopeBasis` 反推
+
+`planQualityFollowUp`（`src/qg-follow-up.ts`）调 `repairScopeFromRevision`（`src/qg-findings.ts`），按固定优先级取范围，来源写进 repair 的 `scopeBasis`（取值只有 `changedPaths` 与 `sourceInScope`）：
+
+1. `changedPaths`：被修复实现（`sourceTaskId`）的 `source.changedPaths` 归一化后非空时用它，丢掉默认硬排除项与重复项。`source.inScope` 里的目录型 pattern 只有在确实覆盖到某个 changed path 时才追加（排在具体文件之后）：修复因此可以在实现已获准的目录内新增文件，又不会因为一个过宽的 `src/` 声明拿到整棵树。
+2. `sourceInScope`：source 没有任何可用的 changedPaths——例如失败轮——只能继承 `source.inScope`，并保留目录形态的尾 `/`。
+
+finding 的 `file` 不参与范围推导：`requiredFix` / acceptance 正文、点名的目标文件都不会把 repair 的写范围撑大。被引用的 finding 若指向范围外的路径，记进 `excludedFindingIds` 与 `nonGoals` 并不参与修复；全部被引用 finding 都越界时不生成 repair，直接升级。`acceptance` 仍逐条取 `stripLineAnchors(requiredFix)`，那是验收文字，不是范围。
+
+生成的 repair 把 `contractPaths` 记为这份范围并生成 `contractSnapshot`，交付时能看出 auto-generated 的 acceptance/inScope 描述的是哪一版工作区。
+
+两种场景不生成 repair：
+
+- findings 的 `file` 全部指向默认硬排除路径（`.agent-teams/`、`.dsh/`、`.env*`、`secrets/`、`id_rsa*` 等）：这些路径修不了也不该进任务范围，直接升级（`escalated: true`、`status: 'escalated'`，reason 写明 default-excluded，并记 `excludedFindings`）。混合情况下只剔除被排除的 finding，其余照常生成。
+- 达到 `maxRepairAttempts` 上限：沿用原有升级逻辑。
 
 自动创建前检查：
 
@@ -573,16 +647,43 @@ Captain 或系统在 status 中投影：
 
 历史证据的兼容边界：已经 `completed` 的旧记录不重写、不迁移，但在被用于新的交付判定时同样要满足当前规则。若历史 `commandsRun` 自相矛盾（例如 `passed` 配非零 `exitCode`），Captain 需要新建一条 verification 补上当前证据，并**再跑一条新的 review**：这条 review 的 `createdAt` 不早于该 verification 的 `updatedAt`，且依赖闭包含这个 verification id。只有 verification 没有新 review 时仍然阻塞，报 `... but no independent review of <id> is recorded; re-review the verified revision before delivery`。
 
+### 6.8 review 语义绑定：按行为绑定字节，不按整包
+
+2026-12 之前，一条 review 的 verdict 绑的是它读过的全部字节，之后任何纯文档或版本改动都会让它漂移，把一份仍然成立的代码审查推翻。现在的规则：
+
+**记录两层，都不缩水。**
+
+- `reviewedArtifacts`：review / requirements 完成时实际读过的全部字节（`ArtifactDigest[]`），保持全量——审计和“审过哪些路径”的回答都靠它。
+- `reviewedSemanticArtifacts`：其中真正驱动漂移判定的语义子集。只有满足降级资格时才写入。
+
+**路径分类器**（`src/qg-paths.ts`，纯函数）：`isDocumentationPath`（`.md/.mdx/.txt/.rst` 等扩展名、`README*/CHANGELOG*/LICENSE*/HANDOFF*/ENHANCED*` 等文件名、`docs/ release-notes/ notes/` 等目录段，`:149`）、`isVersionMetadataPath`（`package.json`、`pnpm-lock.yaml/yarn.lock/package-lock.json`、`*-stamp.json`，`:161`）、`isGeneratedPath`（`dist/ build/ out/ coverage/ node_modules/`，`:169`），其余是语义路径（`:181`）。
+
+`lib/` 刻意不算生成物：本插件自己的 `lib/` 是 build 产物，但通用门禁不能假定所有仓库的 `lib/` 都是产物，且“编译产物与源码匹配”本身就是要审的行为。本仓库只有 `lib/git-artifact-stamp.json` 这类戳记走版本元数据，`lib/*.js` 仍按语义代码对待。
+
+**降级资格**（`bindClosingVerdict`，`src/tools-guards.ts:54`）：同时满足才写语义子集——任务没有 `strictBinding: true`；记录下来的每个字节都 present、可读、有 sha256（拿不到完整快照就不降级）；至少一个语义路径、至少一个非语义路径；非语义项全部属于文档 / 版本元数据 / 生成物。否则整包严格。
+
+**漂移判定**（`verdictDriftDetails` / `splitArtifactDrift`，`src/qg-verdict.ts` 与 `src/qg-drift.ts:38`）：存在性检查永远用全量 `reviewedArtifacts`——记录后缺失、当前不可读、记录时不可读、新增与删除一律阻断（文档改动可以降级，文件消失不行）。内容变化（sha256）才看语义子集：`boundPaths` 返回了语义集合时，只把集合内路径的内容变化算阻断，集合外的内容变化进 advisory；`boundPaths` 为 `undefined`（没有语义子集、或 `strictBinding: true`）时整包严格比较。
+
+**全局过滤而非按组过滤**：`boundPaths` 是**整条 verdict 一个集合**，不是「每个写入任务一组」。所以“分组全文档则整包严格”不是逐组判断出来的，而是由写记录时的降级资格（`bindClosingVerdict` 只在同时存在语义与非语义路径时写子集）保证的；混合 lineage 下，若整组都被降级，则整条 verdict 的非语义内容变化都是 advisory，读起来要比单组审查更宽——这是已知的取舍，重在“删除永远阻断”这一硬线。
+
+**覆盖检查仍然全量**：`reviewCoverageIssue` / `canDeclareDelivery` 判断“这条 verdict 是否覆盖某个写入任务的 changedPaths”时用 `reviewedArtifacts`，不会因为语义子集漏掉路径。语义子集只作用于“内容字节是否还匹配”这一项。
+
+**逃生口**：`create_task` 的 `strictBinding: true`（仅 review 有意义）让该条 verdict 整包严格，给“文档本身就是交付物”的审查用。
+
+已知边界：`status` 现在渲染 `binding: semantic N/M`、`contract warnings:` 摘要与 `advisory drift` 行（f5 已补），但只显示摘要文本，要确认一条 pass 绑定的是哪一层字节，仍以 `team.json` 里的 `reviewedArtifacts`/`reviewedSemanticArtifacts` 为准。
+
 ## 7. 工具与事件
 
 ### 7.1 现有工具改动
 
 | 工具 | 改动 |
 |---|---|
-| `agent_teams_create_task` | 增加合同字段；halt 默认拒绝；质量 kind 强制合同；范围冲突拒绝 |
-| `agent_teams_update_task` | 增加 verdict / findings / changedPaths / acceptanceResults / commandsRun；按 kind 拒绝非法 completed |
-| `agent_teams_status` | 增加 kind、round、verdict、findings 摘要、coverage matrix、escalated、halt/resume 状态 |
-| `agent_teams_create` | profile 可带 `reviewPolicy`；快照到 `team.profile` / `team.reviewPolicy` |
+| `agent_teams_create` | 增加合同字段；halt 默认拒绝；质量 kind 强制合同；范围冲突拒绝；新增 `rerun_cwd`（团队级重跑目录，`normalizeRerunDir` 校验），返回与渲染都带 `rerun_cwd`；profile 可带 `reviewPolicy`，快照到 `team.profile` / `team.reviewPolicy` |
+| `agent_teams_create_task` | 增加合同字段；halt 默认拒绝；质量 kind 强制合同；范围冲突拒绝；新增 `verifyWrites` / `rerunCwd` / `strictBinding`，创建时跑 `validateContractCoherence`，软告警经 `contract_warnings` 返回 |
+| `agent_teams_amend_task` | 合同改写；`kind=work` 已有合同字段时可 amend（无合同字段仍拒）；改写后同样跑一致性校验。可选参数覆盖 `verifyWrites` / `rerunCwd`（整组替换，不做增量）：`rerunCwd` 传 `.` 表示显式使用工作区根——它会覆盖继承的团队 `rerun_cwd`，而不是清空后继承；省略该字段保留当前值；空串一律拒绝 |
+| `agent_teams_update_task` | 增加 verdict / findings / changedPaths / acceptanceResults / commandsRun；按 kind 拒绝非法 completed；`rerun_checks` 开启时按 `rerunCwd` 解析目录并记录 `rerun.cwd/base` |
+| `agent_teams_land` | 在主工作区按 `base: 'workspace'` 重新解析同一个重跑目录再重跑；目录不可用或重跑失败则回滚合并 |
+| `agent_teams_status` | 增加 kind、round、verdict、findings 摘要、coverage matrix、escalated、halt/resume 状态；`rerun` 只渲染命令与退出码 |
 
 ### 7.2 新工具
 

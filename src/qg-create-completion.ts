@@ -16,7 +16,8 @@ import {
 } from './types.ts'
 
 import { OPEN_STATUSES, WRITE_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
-import { classifyChangedPath, inScopeOverlap } from './qg-paths.ts'
+import { classifyChangedPath, inScopeOverlap, normalizeRerunDir } from './qg-paths.ts'
+import { validateContractCoherence } from './qg-contract.ts'
 import { authorLineage, reviewEligibilityError, supersedes } from './qg-review-chain.ts'
 import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList, openHighFindings } from './qg-shared.ts'
 
@@ -32,6 +33,12 @@ export interface CreateTaskInput {
   outOfScope?: string[]
   acceptance?: string[]
   verify?: string[]
+  /** Produced paths that verify commands are expected to write; optional. */
+  verifyWrites?: string[]
+  /** Where verification reruns execute, relative to the team workspace. */
+  rerunCwd?: string
+  /** Review only: bind every recorded byte instead of the semantic subset. */
+  strictBinding?: boolean
   deliverables?: string[]
   nonGoals?: string[]
   reviewedTaskId?: string
@@ -47,6 +54,8 @@ export interface ValidateCreateTaskResult {
   ok: boolean
   error?: string
   kind?: TaskKind
+  /** Contract inconsistencies that did not block creation but must be visible. */
+  warnings?: string[]
   task?: Partial<TeamTask>
   team?: TeamState
 }
@@ -153,6 +162,24 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
     }
   }
 
+  // A contract that contradicts itself produces a task nobody can complete: the
+  // worker is held to a verify list whose commands may not touch the declared
+  // out-of-scope paths. Check the whole shape at creation, for every kind — an
+  // auto-generated work order is exactly as expensive to discover the conflict
+  // in as a hand-written one (iteration-trial t5).
+  const coherence = validateContractCoherence(team, input)
+  if (coherence.conflicts.length > 0) {
+    return { ok: false, error: `contract is internally inconsistent: ${coherence.conflicts.join('; ')}` }
+  }
+  let rerunCwd: string | undefined = input.rerunCwd
+  if (input.rerunCwd !== undefined) {
+    const resolved = normalizeRerunDir(input.rerunCwd)
+    if (!resolved.ok) return { ok: false, error: `rerun_cwd is invalid: ${resolved.reason}` }
+    // '.' is the explicit root marker; keep it so a task can override an
+    // inherited team rerun_cwd instead of silently falling back to it.
+    rerunCwd = resolved.relative === '' ? '.' : resolved.relative
+  }
+
   if (WRITE_KINDS.includes(kind) && nonemptyStringList(input.inScope)) {
     for (const other of team.tasks) {
       if (!WRITE_KINDS.includes(taskKindOf(other))) continue
@@ -193,6 +220,7 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
     ok: true,
     kind,
     team: nextTeam,
+    ...coherence.warnings.length === 0 ? {} : { warnings: coherence.warnings },
     task: {
       subject: input.subject,
       kind,
@@ -205,6 +233,8 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
       ...input.outOfScope === undefined ? {} : { outOfScope: input.outOfScope },
       ...input.acceptance === undefined ? {} : { acceptance: input.acceptance },
       ...input.verify === undefined ? {} : { verify: input.verify },
+      ...input.verifyWrites === undefined ? {} : { verifyWrites: input.verifyWrites },
+      ...rerunCwd === undefined ? {} : { rerunCwd },
       ...input.deliverables === undefined ? {} : { deliverables: input.deliverables },
       ...input.nonGoals === undefined ? {} : { nonGoals: input.nonGoals },
       ...input.reviewedTaskId === undefined ? {} : { reviewedTaskId: input.reviewedTaskId },

@@ -84,6 +84,24 @@ test('#175A: a generated repair records the failed gate whose findings it fixes'
   assert.ok(repair.dependencies.includes('t1'), 'repair lost its upstream dependency')
 })
 
+test('#175A: the generated repair takes its write scope from what the implementation changed', () => {
+  // Before hardening, the repair scope was parsed out of the finding text, so a
+  // finding that mentioned a doc file could hand the repair write access the
+  // implementation never touched (or miss the file it did touch). The scope now
+  // follows `source.changedPaths`; prose is no longer consulted.
+  const team = baseTeam([
+    implementation({ changedPaths: ['src/app.js', 'src/router.js'], inScope: ['src/'] }),
+    failedReview({ findings: [{ id: 'F1', severity: 'high', problem: 'p', requiredFix: 'touch README.md and docs/guide.md', file: undefined }] }),
+  ])
+  const planned = planQualityFollowUp(team, team.tasks[1])
+  const repair = planned.created.find((item) => item.kind === 'repair')
+  assert.ok(repair, 'no repair generated')
+  assert.deepEqual(repair.inScope, ['src/app.js', 'src/router.js', 'src/'])
+  assert.equal(repair.scopeBasis, 'changedPaths')
+  assert.deepEqual(repair.contractPaths, repair.inScope)
+  assert.ok(!repair.inScope.some((path) => path.startsWith('docs/') || path === 'README.md'), 'finding prose leaked into the repair scope')
+})
+
 test('#175A: a failed gate cannot be a dependency edge, or the repair could never be claimed', () => {
   // Why the causal link is a dedicated field: `unsatisfiedDependencies` only
   // accepts dependencies whose status is `completed`, and a failed task never

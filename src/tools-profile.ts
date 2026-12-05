@@ -188,7 +188,7 @@ export function renderStatus(value: JsonValue): string {
       worktree?: string
       spawn_error?: string
     }[]
-    tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string; supersedes?: string[]; policy_rejection?: { reasonCode: string; operation: string; at: number; member: string | null }; consult?: { references: string[]; max_turns: number; turns: number; tokens?: number; token_budget?: number; deadline?: string; allowed_tools?: string[] } }[]
+    tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string; supersedes?: string[]; rerun?: { at: number; cwd?: string; base?: string }; binding?: { target: string; attempt: number; artifacts: number; semantic: number }; contract_warnings?: string[]; scope_basis?: string; verify_writes?: string[]; strict_binding?: boolean; advisory_drift?: string[]; policy_rejection?: { reasonCode: string; operation: string; at: number; member: string | null }; consult?: { references: string[]; max_turns: number; turns: number; tokens?: number; token_budget?: number; deadline?: string; allowed_tools?: string[] } }[]
     captain_inbox: { from: string; content: string }[]
     member_inbox?: { from: string; content: string }[]
     member_inboxes: Record<string, { count: number; latest: string; held_back?: number }>
@@ -204,6 +204,9 @@ export function renderStatus(value: JsonValue): string {
     closing?: string
     quality?: { gates?: string; gated_tasks?: number; work_tasks?: number; verdicts_on_ungated_tasks?: number }
     warnings?: string[]
+    rerun_checks?: boolean
+    rerun_cwd?: string
+    advisory_drift?: string[]
   }
   const flags = [
     team.halted ? 'halted' : undefined,
@@ -220,6 +223,9 @@ export function renderStatus(value: JsonValue): string {
     ...team.profile === undefined ? [] : [`Profile: ${team.profile.name}${team.profile.task_planning ? ` [${team.profile.task_planning}]` : ''}${team.profile.protocol ? ` —${team.profile.protocol}` : ''}`],
     ...team.loop_summary ? [`Loop: ${team.loop_state ?? ''} —${team.loop_summary}`.replace(/^Loop:  —/u, 'Loop: ')] : [],
     `Viewing as: ${team.viewer}`,
+    ...team.rerun_checks === true
+      ? [`Verification rerun: on · cwd ${team.rerun_cwd === undefined || team.rerun_cwd === '' ? '.' : team.rerun_cwd} (relative to the team workspace)`]
+      : [],
     `Members (${team.members.length}):`,
     ...team.members.map((member) => {
       const route = member.provider && member.model ? ` · ${member.provider}/${member.model}` : ''
@@ -248,6 +254,22 @@ export function renderStatus(value: JsonValue): string {
         ? ''
         : `\n      policy rejected ${task.policy_rejection.reasonCode} at ${task.policy_rejection.operation}`
           + (task.policy_rejection.member === null ? '' : ` (member ${task.policy_rejection.member})`)
+      const rerunCwd = task.rerun?.cwd === undefined
+        ? ''
+        : `\n      rerun cwd ${task.rerun.cwd === '' ? '.' : task.rerun.cwd} (${task.rerun.base ?? 'workspace'})`
+      // A pass bound to a semantic subset deserves to be visible: "reviewed the
+      // code, not the release notes" is a different claim from "reviewed all".
+      const binding = task.binding === undefined
+        ? ''
+        : `\n      binding: ${task.binding.target} attempt ${task.binding.attempt} · semantic ${task.binding.semantic}/${task.binding.artifacts}`
+      const contractWarnings = task.contract_warnings === undefined || task.contract_warnings.length === 0
+        ? ''
+        : `\n      contract warnings: ${task.contract_warnings.slice(0, 3).join('; ')}${task.contract_warnings.length > 3 ? ` (+${task.contract_warnings.length - 3} more)` : ''}`
+      const scopeBasis = task.scope_basis === undefined ? '' : `\n      inScope basis: ${task.scope_basis}`
+      const verifyWrites = task.verify_writes === undefined ? '' : `\n      verify writes: ${task.verify_writes.join(', ')}`
+      const advisory = task.advisory_drift === undefined || task.advisory_drift.length === 0
+        ? ''
+        : `\n      advisory drift: ${task.advisory_drift.map((item) => item.replace(/^advisory drift:\s*/u, '')).join('; ')}`
       // Same reasoning for the envelope: the captain created a bound, so it has
       // to be able to see the bound and how close the task is to it.
       // The budget prints as a pair so the ceiling cannot be mistaken for another
@@ -266,7 +288,7 @@ export function renderStatus(value: JsonValue): string {
           + tokenField
           + (task.consult.deadline === undefined ? '' : ` · deadline ${task.consult.deadline}`)
           + (task.consult.allowed_tools === undefined ? '' : ` · tools ${task.consult.allowed_tools.length}`)
-      return `  - ${task.id} [${task.status}]${kind}${round}${verdict}${fixes} attempt ${task.attempt}${handoff}${seed} ${task.subject} →${task.assignee || 'unassigned'}${deps}${output}${evidence}${rejection}${consult}`
+      return `  - ${task.id} [${task.status}]${kind}${round}${verdict}${fixes} attempt ${task.attempt}${handoff}${seed} ${task.subject} →${task.assignee || 'unassigned'}${deps}${output}${evidence}${rejection}${consult}${rerunCwd}${binding}${contractWarnings}${scopeBasis}${verifyWrites}${advisory}`
     }),
     ...team.quality === undefined ? [] : [
       team.quality.gates === 'off'
@@ -284,6 +306,10 @@ export function renderStatus(value: JsonValue): string {
     ...(team.delivery?.warnings ?? []).length === 0 ? [] : [
       'Gate warnings (delivery is not blocked, but these recorded verdicts or generated work orders no longer describe the current bytes):',
       ...(team.delivery?.warnings ?? []).map((warning) => `  - ${warning}`),
+    ],
+    ...(team.advisory_drift ?? []).length === 0 ? [] : [
+      'Advisory drift (non-semantic files changed after the pass; the reviewed code still matches):',
+      ...(team.advisory_drift ?? []).map((warning) => `  - ${warning}`),
     ],
     `Captain inbox (${team.captain_inbox.length}):`,
     ...team.captain_inbox.map((message) => `  - [${message.from}] ${message.content}`),

@@ -9,7 +9,7 @@ import { sessionLeadsTeamAsync } from './lineage.ts'
 import { mailboxContent, readCurrentMailboxLocked } from './mailbox.ts'
 import { memberActivity } from './members.ts'
 import { memberUsesWorktree } from './worktree.ts'
-import { qualityGateSummary } from './quality-gates.ts'
+import { qualityGateSummary, verdictAuditNotes } from './quality-gates.ts'
 import { CAPTAIN_KEY, acknowledgeMailbox, buildCoverageMatrix, canDeclareDelivery, describeQualityLoop, readTaskToolPolicyRejections, readTeam, taskKindOf, type TaskToolPolicyRejectionRecord, withTeamLock } from './state.ts'
 import { participantIdentityOf, requireCaptain, requireFreshParticipant, requireParticipantTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { memberOperationParent } from './tools-lifecycle.ts'
@@ -80,6 +80,13 @@ export function registerStatusTool(env: ToolEnv): void {
       })
       const activity = memberActivity(ctx, team.members.map((member) => member.id))
       const audit = await auditor.audit(workspace, team, stateRoot)
+      // Advisory drift never blocks delivery; it still has to be visible, or a
+      // release bump looks like an unchanged workspace.
+      const advisoryDrift = audit.artifacts === undefined
+        ? []
+        : verdictAuditNotes(team, audit)
+          .filter((note) => note.level === 'warning' && (note.message.startsWith('advisory drift:') || note.message.startsWith('predates content-bound verdicts')))
+          .map((note) => note.message)
       const members = team.members
         .filter((member) => member.status !== 'removed')
         .map((member) => ({
@@ -126,8 +133,23 @@ export function registerStatusTool(env: ToolEnv): void {
         } },
         ...task.rerun === undefined ? {} : { rerun: {
           at: task.rerun.at,
+          ...task.rerun.cwd === undefined ? {} : { cwd: task.rerun.cwd },
+          ...task.rerun.base === undefined ? {} : { base: task.rerun.base },
           results: task.rerun.results.map(item => ({ command: item.command, exitCode: item.exitCode, ok: item.ok })),
         } },
+        ...task.reviewedTaskId === undefined ? {} : { binding: {
+          target: task.reviewedTaskId,
+          attempt: task.reviewedAttempt ?? 0,
+          artifacts: task.reviewedArtifacts?.length ?? 0,
+          semantic: task.reviewedSemanticArtifacts?.length ?? 0,
+        } },
+        ...task.contractWarnings === undefined ? {} : { contract_warnings: task.contractWarnings },
+        ...task.scopeBasis === undefined ? {} : { scope_basis: task.scopeBasis },
+        ...task.verifyWrites === undefined ? {} : { verify_writes: task.verifyWrites },
+        ...task.strictBinding === undefined ? {} : { strict_binding: task.strictBinding },
+        ...advisoryDrift.length === 0
+          ? {}
+          : { advisory_drift: advisoryDrift.filter((message) => message.includes(`${task.id} (`)) },
         ...task.landedAt === undefined ? {} : { landed_at: task.landedAt },
         ...task.landedCommit === undefined ? {} : { landed_commit: task.landedCommit },
         findings_open: (task.findings ?? []).filter((finding) => finding.resolved !== true).length,
@@ -210,6 +232,7 @@ export function registerStatusTool(env: ToolEnv): void {
         ...team.isolation === undefined ? {} : { isolation: team.isolation },
         ...team.isolationInclude === undefined ? {} : { worktree_include: team.isolationInclude },
         ...team.rerunChecks === true ? { rerun_checks: true } : {},
+        ...team.rerunCwd === undefined ? {} : { rerun_cwd: team.rerunCwd },
         loop_state: loop.state,
         loop_summary: loop.summary,
         deliverable: loop.deliverable,

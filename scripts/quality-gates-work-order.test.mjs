@@ -203,16 +203,21 @@ test('#174: a deleted cited file is reported and a completed order is not', { sk
     const team = teamWithReview()
     const followUp = applyQualityFollowUp(team, team.tasks[1], (paths) => artifacts.snapshotWorkspacePaths(root, paths))
     const repair = followUp.created.find((item) => item.kind === 'repair')
-    assert.deepEqual(qualityGates.contractStaleness(repair, artifacts.digestWorkspacePaths(root, ['lib/stats.js'])), [])
+    // The repair inherits the directory pattern `lib/` because it covers the one
+    // changed file, so its order snapshot legitimately spans every file under it
+    // (T2.4 in the hardening spec). Compare against that same set.
+    const recorded = repair.contractSnapshot.artifacts.map((item) => item.path).sort()
+    assert.deepEqual(recorded, ['lib/format.js', 'lib/stats.js'])
+    assert.deepEqual(qualityGates.contractStaleness(repair, artifacts.digestWorkspacePaths(root, recorded)), [])
     unlinkSync(join(root, 'lib', 'stats.js'))
-    const stale = qualityGates.contractStaleness(repair, artifacts.digestWorkspacePaths(root, ['lib/stats.js']))
+    const stale = qualityGates.contractStaleness(repair, artifacts.digestWorkspacePaths(root, recorded))
     assert.equal(stale.length, 1)
     assert.match(stale[0], /deleted|absent|missing|no longer/iu)
     const closed = {
       ...team,
       tasks: [...team.tasks.filter((item) => item.id !== repair.id), { ...repair, status: 'completed' }],
     }
-    assert.deepEqual(qualityGates.workOrderWarnings(closed, artifacts.digestWorkspacePaths(root, ['lib/stats.js'])), [])
+    assert.deepEqual(qualityGates.workOrderWarnings(closed, artifacts.digestWorkspacePaths(root, recorded)), [])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

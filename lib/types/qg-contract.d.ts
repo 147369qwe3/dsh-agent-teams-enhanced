@@ -11,6 +11,8 @@ export interface ContractAmendmentInput {
     verify?: string[];
     inScope?: string[];
     outOfScope?: string[];
+    verifyWrites?: string[];
+    rerunCwd?: string;
 }
 export interface AmendTaskContractResult {
     ok: boolean;
@@ -36,3 +38,32 @@ export declare function amendTaskContract(team: TeamState, task: TeamTask, input
 export declare function looksLikeGateTestContract(value: string | undefined): boolean;
 export declare function sanitizeReviewObjective(value: string | undefined, fallback?: string): string;
 export declare function sanitizeReviewAcceptance(values: readonly string[] | undefined): string[];
+export interface ContractCoherenceInput {
+    kind?: string;
+    objective?: string;
+    description?: string;
+    inScope?: string[];
+    outOfScope?: string[];
+    acceptance?: string[];
+    verify?: string[];
+    deliverables?: string[];
+    verifyWrites?: string[];
+    /** Set for contracts the plugin derives itself (auto-generated repairs). */
+    generated?: boolean;
+}
+export interface ContractCoherence {
+    conflicts: string[];
+    warnings: string[];
+}
+/**
+ * Workspace paths mentioned in prose. The pattern is intentionally narrow:
+ * words such as `plan/exit` in normal English stay out unless they match a
+ * known file suffix, and URLs (`https://…`), globs and CLI flags are skipped.
+ */
+export declare function contractPathTokens(text: string): string[];
+/**
+ * Check a task contract for contradictions before it becomes durable. Returns
+ * hard `conflicts` (the caller refuses the create/amend) and `warnings` (the
+ * contract is suspicious but legal; recorded on the task for readers).
+ */
+export declare function validateContractCoherence(team: TeamState | undefined, input: ContractCoherenceInput, selfId?: string): ContractCoherence;

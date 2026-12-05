@@ -2,7 +2,7 @@
  * qg-follow-up: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
-import { type TaskKind, type TeamState, type TeamTask } from './types.ts';
+import { type RepairScopeBasis, type TaskKind, type TeamState, type TeamTask } from './types.ts';
 export interface PlannedFollowUpTask {
     id?: string;
     kind: TaskKind;
@@ -20,6 +20,11 @@ export interface PlannedFollowUpTask {
     sourceFindingIds?: string[];
     findingSourceTaskIds?: string[];
     reviewedTaskId?: string;
+    /** Findings refused as contract material: default-excluded or cited outside the repaired scope. */
+    excludedFindingIds?: string[];
+    nonGoals?: string[];
+    /** Where a generated repair's inScope came from; recorded on the task. */
+    scopeBasis?: RepairScopeBasis;
     /**
      * Paths whose current bytes the generated contract was derived from. The
      * caller snapshots them so the work order can later be marked stale.
@@ -44,10 +49,10 @@ export interface CoverageRow {
 }
 export interface PlanQualityFollowUpOptions {
     /**
-     * Whether a derived path exists in the workspace. Used only to classify a
-     * finding as excluded-only; without it every derived path counts.
+     * Deprecated and unused: a finding's prose is no longer parsed for paths, so
+     * there is nothing to test for existence. Kept so older callers still type-check.
      */
     pathExists?: (path: string) => boolean;
 }
-export declare function planQualityFollowUp(team: TeamState, closed: TeamTask, options?: PlanQualityFollowUpOptions): PlanQualityFollowUpResult;
+export declare function planQualityFollowUp(team: TeamState, closed: TeamTask): PlanQualityFollowUpResult;
 export declare function buildCoverageMatrix(goalItems: readonly string[], tasks: readonly TeamTask[]): CoverageRow[];

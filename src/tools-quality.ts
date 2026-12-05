@@ -136,7 +136,7 @@ export function applyQualityFollowUp(
   snapshotPaths?: (paths: readonly string[]) => ArtifactSnapshot,
   pathExists?: (path: string) => boolean,
 ): { created: TeamTask[]; escalated: boolean; reason?: string; excludedFindings?: string[] } {
-  const planned = planQualityFollowUp(team, closed, pathExists === undefined ? {} : { pathExists })
+  const planned = planQualityFollowUp(team, closed)
   if (planned.escalated === true) team.escalated = true
   const created: TeamTask[] = []
   const existing = [...team.tasks]
@@ -176,8 +176,11 @@ export function applyQualityFollowUp(
       ...draft.verify === undefined ? {} : { verify: draft.verify },
       ...draft.sourceTaskId === undefined ? {} : { sourceTaskId: draft.sourceTaskId },
       ...draft.sourceFindingIds === undefined ? {} : { sourceFindingIds: draft.sourceFindingIds },
+      ...draft.excludedFindingIds === undefined ? {} : { excludedFindingIds: draft.excludedFindingIds },
+      ...draft.nonGoals === undefined ? {} : { nonGoals: draft.nonGoals },
       ...draft.findingSourceTaskIds === undefined ? {} : { findingSourceTaskIds: draft.findingSourceTaskIds },
       ...draft.reviewedTaskId === undefined ? {} : { reviewedTaskId: idBySubject.get(draft.reviewedTaskId) ?? draft.reviewedTaskId },
+      ...draft.scopeBasis === undefined ? {} : { scopeBasis: draft.scopeBasis },
       ...contractSnapshot === undefined ? {} : { contractSnapshot },
     }
     team.tasks.push(next)

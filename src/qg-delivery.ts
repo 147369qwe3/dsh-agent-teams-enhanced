@@ -11,12 +11,12 @@ import {
 } from './types.ts'
 
 import { taskEvidenceError } from './qg-create-completion.ts'
-import { artifactDriftDetails, contractStaleness } from './qg-drift.ts'
+import { contractStaleness, splitArtifactDrift } from './qg-drift.ts'
 import { FOLLOW_UP_VISIBLE_STATUSES, OPEN_FOLLOW_UP_STATUSES, VERDICT_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
 import { classifyChangedPath, isDirectoryPattern, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
 import { reviewBlocker, reviewEligibilityError, reviewedLineage, reviewedTargetOf } from './qg-review-chain.ts'
 import { dependencyClosureContains } from './qg-shared.ts'
-import { bindsRecordedRevision, verdictBindingIssues, verdictDrift } from './qg-verdict.ts'
+import { bindsRecordedRevision, boundPaths, verdictBindingIssues, verdictDrift } from './qg-verdict.ts'
 
 export interface DeliveryResult {
   ok: boolean
@@ -179,7 +179,7 @@ function reviewCoverageIssue(team: TeamState, review: TeamTask, audit: DeliveryA
     if (during.length > 0) return `the workspace changed while the verdict was being formed (${during.join(', ')})`
     if ((review.reviewedArtifacts?.length ?? 0) === 0) return 'no artifact bytes were recorded, so the judged revision cannot be identified'
     if (audit.artifacts === undefined) return 'the workspace was not audited, so the recorded bytes cannot be confirmed'
-    return `the recorded bytes no longer match (${artifactDriftDetails(review.reviewedArtifacts, audit.artifacts).map(entry => entry.message).join('; ') || 'artifact digests differ'})`
+    return `the recorded bytes no longer match (${splitArtifactDrift(review.reviewedArtifacts, boundPaths(review), audit.artifacts).blockers.map(entry => entry.message).join('; ') || 'artifact digests differ'})`
   }
   const drift = verdictDrift(team, review, audit)
   if (drift.length > 0) return drift.map(entry => entry.message).join('; ')
@@ -336,6 +336,9 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
 
   const binding = verdictBindingIssues(team, audit)
   blockers.push(...binding.blockers)
+  // Advisory drift is delivered as a warning, never a blocker: a later release
+  // bump or regenerated build file is visible to the captain without
+  // overturning the code review it never touched (REVIEW-BINDING F3).
   warnings.push(...binding.warnings)
   if (audit.artifacts !== undefined) {
     warnings.push(...workOrderWarnings(team, audit.artifacts).map((warning) => warning.message))

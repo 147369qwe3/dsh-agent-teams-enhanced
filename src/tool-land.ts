@@ -5,7 +5,7 @@
  */
 
 import { appendTeamEvent, captainSessionOf } from './events.ts'
-import { rerunCommands } from './rerun.ts'
+import { resolveRerunCwd, rerunCommands } from './rerun.ts'
 import { withTeamLock, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { TERMINAL_TASK_STATUSES } from './types.ts'
@@ -66,7 +66,15 @@ export function registerLandTool(env: ToolEnv): void {
           && task.kind === 'verification' && task.status === 'completed'
           && (task.commandsRun?.length ?? 0) > 0)
         for (const task of verifications) {
-          const outcomes = await rerunCommands(workspace, task.commandsRun ?? [])
+          // The rerun happens in the main tree after the merge, so the cwd is
+          // resolved against the main workspace — `base` is 'workspace' here
+          // even for tasks that ran under the member's worktree copy.
+          const resolved = resolveRerunCwd(workspace, 'workspace', task.rerunCwd ?? fresh.rerunCwd)
+          if (!resolved.ok) {
+            await rollbackLand(workspace).catch(() => undefined)
+            throw new Error(`land rolled back for ${member.name}: verification ${task.id} has an unusable rerun cwd (${resolved.reason}). The merge was undone, the branch is preserved; fix rerun_cwd and land again.`)
+          }
+          const outcomes = await rerunCommands(resolved.value.dir, task.commandsRun ?? [])
           const bad = outcomes.filter(item => !item.ok)
           if (bad.length > 0) {
             await rollbackLand(workspace).catch(() => undefined)
