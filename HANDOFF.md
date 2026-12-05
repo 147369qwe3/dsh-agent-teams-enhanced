@@ -1,6 +1,6 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第七轮「门禁加固」完成并提交（1108fb1）；版本 0.1.30-enhanced.18。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第七轮「门禁加固」完成并提交（1108fb1），并补两处上游对齐（交接单 2048 上限、include 安全边界文档）；版本 0.1.30-enhanced.18。
 
 ## 产品与仓库事实
 
@@ -30,6 +30,11 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
 
 ## 已完成（全部已提交）
 
+- 上游对齐（第七轮后）：`agent_teams_reassign_task` 的 handoff brief 加 2048 字符
+  总长硬上限（`src/tool-reassign-task.ts`，超限拒绝而非截断，避免静默丢 pitfalls）；
+  `worktree_include` 与 `docs/worktree-design.md` 4.2 写清“条目按字面复制、目录整棵
+  递归、密钥随副本走、白名单只列最小前置”；`scripts/handoff-envelope.test.mjs` 补
+  2048 边界用例。
 - 阶段一二：回归基准 + 两大文件拆分 + 存量测试修复（见 GOALS.md）。
 - 阶段三：③交接单（3f50162）、④拆任务纪律（8c05f90）、①worktree 设计稿
   （56369dd，docs/worktree-design.md，只设计未实施）。

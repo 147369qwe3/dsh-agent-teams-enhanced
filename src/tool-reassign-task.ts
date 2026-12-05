@@ -14,6 +14,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
 
+/** Upper bound for the whole handoff brief, so a successor assignment stays readable. */
+const HANDOFF_BRIEF_MAX_CHARS = 2048
+
 export function registerReassignTaskTool(env: ToolEnv): void {
   const { config, ctx, scheduler } = env
   ctx.tools.register(defineTool({
@@ -26,7 +29,7 @@ export function registerReassignTaskTool(env: ToolEnv): void {
       handoff: {
         type: 'object',
         additionalProperties: false,
-        description: 'Optional structured handoff brief for the successor: what the previous owner finished, what remains, and known pitfalls. Persisted on the task and injected into the successor\'s assignment prompt. A later reassignment without a brief clears it.',
+        description: 'Optional structured handoff brief for the successor: what the previous owner finished, what remains, and known pitfalls. Persisted on the task and injected into the successor\'s assignment prompt. done/remaining/pitfalls combined must stay within 2048 characters. A later reassignment without a brief clears it.',
         properties: {
           done: { type: 'string', description: 'What the previous owner already finished.' },
           remaining: { type: 'string', description: 'What is still left to do.' },
@@ -74,6 +77,10 @@ export function registerReassignTaskTool(env: ToolEnv): void {
           ;(handoffBrief ??= {})[key] = value.trim()
         }
         if (handoffBrief === undefined) throw new Error('handoff brief must carry at least one of done/remaining/pitfalls')
+        const briefLength = (handoffBrief.done?.length ?? 0) + (handoffBrief.remaining?.length ?? 0) + (handoffBrief.pitfalls?.length ?? 0)
+        if (briefLength > HANDOFF_BRIEF_MAX_CHARS) {
+          throw new Error(`handoff brief is ${briefLength} characters; keep done/remaining/pitfalls combined within ${HANDOFF_BRIEF_MAX_CHARS}`)
+        }
       }
 
       const revoked = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {

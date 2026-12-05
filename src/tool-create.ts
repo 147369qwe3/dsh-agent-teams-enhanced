@@ -66,7 +66,7 @@ export function registerCreateTool(env: ToolEnv): void {
       worktree_include: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Workspace-relative gitignored files or directories (for example .env or local generated assets) to copy into every new member copy. Requires isolation:"worktree". Entries from a committed .worktreeinclude file are added too.',
+        description: 'Workspace-relative gitignored files or directories (for example .env or local generated assets) to copy into every new member copy. Requires isolation:"worktree". Entries from a committed .worktreeinclude file are added too. Entries are copied literally: a directory is cloned recursively, so anything inside it — including secrets — travels with the copy. List only what a member needs to run the work (typically local .env values), never a directory that holds production keys. Large trees such as node_modules are expensive to copy per member.',
       },
     },
     output: {

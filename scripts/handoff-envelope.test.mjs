@@ -73,6 +73,11 @@ test('handoff brief is validated, persisted, and cleared by a bare reassign', as
     call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-b', handoff: 'just text' }),
     /must be an object/u,
   )
+  // 总长上限：三字段合计超过 2048 拒绝
+  await assert.rejects(
+    call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-b', handoff: { done: 'x'.repeat(1024), remaining: 'y'.repeat(1025) } }),
+    /combined within 2048/u,
+  )
   // 合法信封：持久化 + from/at 由工具记录
   const result = await call('agent_teams_reassign_task', {
     task_id: 't1',
@@ -91,6 +96,16 @@ test('handoff brief is validated, persisted, and cleared by a bare reassign', as
   await call('agent_teams_reassign_task', { task_id: 't1', assignee: 'worker-a' })
   const cleared = (await readTeam(stateRoot, 'handoff-demo')).tasks.find((task) => task.id === 't1')
   assert.equal(cleared.handoff, undefined)
+})
+
+test('handoff brief accepts exactly 2048 characters', async (t) => {
+  const { call } = await fixture(t)
+  const result = await call('agent_teams_reassign_task', {
+    task_id: 't1',
+    assignee: 'worker-b',
+    handoff: { done: 'x'.repeat(1024), remaining: 'y'.repeat(1024) },
+  })
+  assert.equal(result.assignee, 'worker-b')
 })
 
 test('assignment prompt carries the handoff brief to the successor', () => {
