@@ -1,13 +1,13 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第六轮「f1–f10 收尾」完成（未提交；版本仍 0.1.30-enhanced.17）。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第七轮「门禁加固」完成并提交（1108fb1）；版本 0.1.30-enhanced.18。
 
 ## 产品与仓库事实
 
 - 产品：`@local/dsh-agent-teams-enhanced`，用户私有 fork，**不合并上游**。
   源码 `D:\dsh开发\agent-teams-plugin`（main，无远端）。该目录以 junction 挂进
   运行中的 DSH：改 src 必须 `pnpm build` 才进 lib/，checkout 即时影响运行中插件。
-- 当前工作区版本：`0.1.30-enhanced.17`（未提交；版本收口见下）。
+- 当前工作区版本：`0.1.30-enhanced.18`（第七轮 hardening 已提交 1108fb1）。
 - 回退保险（tag）：`v0.1.30-enhanced.16-baseline`（拆分前原版）、
   `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）、
   `stage-4-done`（阶段四收尾）。
@@ -127,7 +127,7 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
      任务级是 `rerunCwd`（camel）。按兼容性保留，未做统一。
 - 可选后续（均未获用户指示，勿擅自开工）：
   - 真实团队试用 rerun_checks / isolation 各一次，收集手感；
-  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.17`（未提交；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
+  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.18`（已提交 1108fb1；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
   - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
 - 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
   （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行；

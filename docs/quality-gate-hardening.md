@@ -4,7 +4,7 @@
 > 读者：实现 / 修复任务的 Agent，以及复核这四项改动的 review 任务。
 > 输入：iteration-trial 团队的实战记录（`.agent-teams/archive/iteration-trial/team.json` 中的 t4→t6、t5、t7、t8），当前门禁实现见 `docs/quality-gates.md`。
 > 仓库：当前工作区根目录。所有路径都是工作区相对的 POSIX 路径。
-> 版本基线：`0.1.30-enhanced.17`。门禁现状已包含 `rerun_checks`、worktree 隔离、带合同的任务、自动 repair 与 review 字节绑定。
+> 版本基线：`0.1.30-enhanced.18`。门禁现状已包含 `rerun_checks`、worktree 隔离、带合同的任务、自动 repair 与 review 字节绑定。
 > 范围：只定义接口、默认值、校验、失败模式、兼容性、测试矩阵与改动文件清单。**本文件不含实现改动，也不授权改实现代码。**
 
 ## 0. 结论表
