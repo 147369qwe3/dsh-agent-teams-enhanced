@@ -19,7 +19,7 @@ const compat = await import(new URL('../src/harness-compat.ts', import.meta.url)
 
 await test('the manifest is a private local build of the fork', () => {
   assert.equal(pkg.name, '@local/dsh-agent-teams-enhanced')
-  assert.equal(pkg.version, '0.1.30-enhanced.19')
+  assert.equal(pkg.version, '0.1.30-enhanced.20')
   assert.equal(pkg.private, true)
   assert.notEqual(pkg.publishConfig?.access, 'public')
   assert.equal(pkg.publishConfig?.tag, 'next')

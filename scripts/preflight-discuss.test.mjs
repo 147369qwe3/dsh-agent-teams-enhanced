@@ -130,17 +130,22 @@ test('preflight tool description states opt-in high-intensity advice and proacti
   await assertNoTeamOrSpawn(f)
 })
 
-test('a failed model preserves the other draft and cannot fall through to team creation', async t => {
+test('a failed model keeps the completed draft as an unapproved plan instead of discarding it', async t => {
   const f = await fixture(t, async function* (options) {
     if (options.provider === 'beta') throw new Error('beta unavailable')
-    yield chunk('available-alpha-draft')
+    yield chunk('supported-alpha-draft')
   })
   const result = await f.execute({ goal: 'audit this repo', ...routeArgs })
-  assert.equal(result.status, 'discussion_failed')
-  assert.match(result.plan, /available-alpha-draft/u)
-  assert.match(result.next_step, /重试/u)
-  assert.match(result.next_step, /用户也可主动选择单模型/u)
-  assert.match(result.next_step, /放弃/u)
+  // One usable proposal is enough to synthesize; the failed route becomes an
+  // explicit unresolved item instead of a dead end that throws the good draft away.
+  assert.equal(result.status, 'awaiting_plan_approval')
+  assert.match(result.plan, /supported-alpha-draft/u)
+  const notes = result.unresolved.join('\n')
+  assert.match(notes, /只有部分讨论模型完成/u)
+  assert.match(notes, /beta\/b1/u)
+  const create = f.definitions.get('agent_teams_create')
+  await assert.rejects(create.execute({ name: 'Audit', description: result.plan, approval: 'required' }, { agent: f.captain, signal: new AbortController().signal }), /explicit user approval/u)
+  assert.equal(f.calls.filter(call => call.provider === 'beta').length, 2, 'a failed route is retried once before it is reported missing')
   await assertNoTeamOrSpawn(f)
 })
 
@@ -300,7 +305,7 @@ test('preflight enforces a local timeout even when the provider ignores cancella
   await assertNoTeamOrSpawn(f)
 })
 
-test('preflight caps oversized streamed output and honors configured char limit', async t => {
+test('preflight caps oversized streamed output and sizes its own token budget', async t => {
   const f = await fixture(t, async function* (_options, callNumber) {
     yield chunk('x'.repeat(90))
     if (callNumber < 3) yield chunk('y'.repeat(90))
@@ -308,7 +313,66 @@ test('preflight caps oversized streamed output and honors configured char limit'
   const result = await f.execute({ goal: 'bounded output', ...routeArgs })
   assert.equal(result.status, 'awaiting_plan_approval')
   assert.equal(result.plan.length, 25, 'synthesis output must be capped at the configured char limit')
-  assert.ok(f.calls.every(call => call.maxTokens === Math.ceil(25 / 4)))
+  // The token budget is its own knob: sparse thinking models need headroom even
+  // when the readable output stays short.
+  assert.ok(f.calls.every(call => call.maxTokens === 6000), 'default token budget must not derive from the char cap')
+  await assertNoTeamOrSpawn(f)
+})
+
+test('preflight honors an explicit token budget and low reasoning effort', async t => {
+  const f = await fixture(t, async function* (_options, callNumber) {
+    yield chunk(callNumber < 3 ? `proposal-${callNumber}` : 'clean-plan')
+  }, { preflightMaxTokens: 1234, preflightReasoningEffort: 'low' })
+  await f.execute({ goal: 'budgeted', ...routeArgs })
+  assert.ok(f.calls.every(call => call.maxTokens === 1234))
+  // The fixture runtime exposes no exact-model resolver, so the effort hint is
+  // skipped rather than failing the call.
+  assert.ok(f.calls.every(call => call.reasoningEffort === undefined))
+  await assertNoTeamOrSpawn(f)
+})
+
+test('preflight aborts a stalled stream by the idle budget, not only by the total timeout', async t => {
+  let release
+  const f = await fixture(t, async function* () {
+    yield chunk('partial')
+    await new Promise(resolve => { release = resolve })
+  }, { preflightIdleMs: 40, preflightTimeoutMs: 5000, preflightAttempts: 1 })
+  const result = await f.execute({ goal: 'idle budget', ...routeArgs })
+  assert.equal(result.status, 'discussion_failed')
+  assert.match(result.next_step, /stalled for 40 ms/u)
+  release?.()
+  await assertNoTeamOrSpawn(f)
+})
+
+test('preflight retries a transient failure and stays quiet about a recovered route', async t => {
+  const f = await fixture(t, async function* (options, callNumber) {
+    if (options.provider === 'alpha' && callNumber === 1) throw new Error('transient blip')
+    yield chunk(`draft-${options.provider}-${callNumber}`)
+  })
+  const result = await f.execute({ goal: 'retry once', ...routeArgs })
+  assert.equal(result.status, 'awaiting_plan_approval')
+  assert.equal(f.calls.filter(call => call.provider === 'alpha').length, 3, 'the recovered route ran twice (proposal + retry) plus the synthesis call')
+  assert.doesNotMatch(result.unresolved.join('\n'), /只有部分讨论模型完成/u)
+  await assertNoTeamOrSpawn(f)
+})
+
+test('preflight retry and abandon tolerate goal formatting drift instead of demanding the exact original string', async t => {
+  let failFirstRound = true
+  const f = await fixture(t, async function* (_options, callNumber) {
+    if (failFirstRound) throw new Error('provider down')
+    yield chunk(callNumber < 3 ? 'draft' : 'clean plan')
+  }, { preflightAttempts: 1 })
+  const first = await f.execute({ goal: 'Ship the thing.', ...routeArgs })
+  assert.equal(first.status, 'discussion_failed')
+  failFirstRound = false
+  const retry = await f.execute({ goal: ' ship   the thing ', ...routeArgs })
+  assert.equal(retry.status, 'awaiting_plan_approval')
+  assert.equal(retry.plan, 'clean plan')
+  const abandoned = await f.execute({ goal: 'SHIP  THE THING', abandon: true })
+  assert.match(String(abandoned.status ?? abandoned.next_step), /abandon|放弃/u)
+  // The cleared entry no longer blocks a different goal.
+  const next = await f.execute({ goal: 'a different goal', ...routeArgs })
+  assert.equal(next.status, 'awaiting_plan_approval')
   await assertNoTeamOrSpawn(f)
 })
 

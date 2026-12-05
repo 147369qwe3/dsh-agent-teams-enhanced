@@ -82,17 +82,48 @@ export interface Config {
      */
     toolPolicies?: Record<string, MemberToolPolicy>;
     /**
-     * Wall-clock budget in milliseconds for each preflight planning model call
-     * (default `60000`). Covers a single draft or synthesis stream; an expired
-     * call fails that model without creating a team. Never 0 or negative.
+     * Wall-clock ceiling in milliseconds for one preflight planning model call
+     * attempt (default `300000`); retries get their own attempt budget, so the
+     * worst case is attempt count times this value. Planning models routinely
+     * think for 40-60 s before the first token, so a 60 s ceiling failed most
+     * discussions on a slow route. Never 0 or negative.
      */
     preflightTimeoutMs?: number;
+    /**
+     * Idle budget in milliseconds for one preflight model call (default
+     * `150000`): the call fails when no chunk arrives for this long, and the
+     * budget restarts on every chunk. This is the stall detector; the wall-clock
+     * ceiling above still bounds the total. Never 0 or negative.
+     */
+    preflightIdleMs?: number;
     /**
      * Maximum characters retained from each preflight model response
      * (default `8000`). Extra streamed text is ignored so oversized drafts or a
      * runaway synthesis cannot blow up the approval payload. Never 0 or negative.
      */
     preflightMaxChars?: number;
+    /**
+     * Output-token ceiling for each preflight model call (default `6000`).
+     * Reasoning tokens count against it on most OpenAI-compatible endpoints, so a
+     * ceiling derived from the character cap (2000 for 8000 chars) left
+     * reasoning-heavy models with no room to write the plan. Never 0 or negative.
+     */
+    preflightMaxTokens?: number;
+    /**
+     * Total attempts per preflight model call, initial attempt included
+     * (default `2`). Retries use capped exponential backoff (500 ms, 1 s, 2 s …
+     * up to 8 s) and never follow a caller cancellation. Set `1` to disable
+     * retries. Never 0 or negative.
+     */
+    preflightAttempts?: number;
+    /**
+     * Reasoning effort requested from a preflight planning model (default
+     * `low`). Planning needs breadth, not long chains, and a high effort is the
+     * main reason a single call can spend its whole budget thinking. The effort is
+     * only sent when the model advertises it; an empty string leaves the model's
+     * own default in place.
+     */
+    preflightReasoningEffort?: string;
     /**
      * Default model routes for a preflight discussion, in priority order. When
      * the caller omits every provider/model argument, the first configured routes

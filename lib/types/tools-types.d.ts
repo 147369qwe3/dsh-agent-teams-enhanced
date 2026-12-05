@@ -29,10 +29,18 @@ export interface ToolsConfig {
     profiles: Record<string, import('./profiles.ts').TeamProfileConfig>;
     /** Owner-declared reusable member tool policies, keyed by policy id (#59). */
     toolPolicies: Record<string, MemberToolPolicy>;
-    /** Per-model-call wall clock budget for preflight planning (default 60000 ms). */
+    /** Wall-clock ceiling for one preflight planning call attempt; retries get their own budget (default 300000 ms). */
     preflightTimeoutMs?: number;
+    /** Idle stall budget for one preflight call, restarted on every chunk (default 150000 ms). */
+    preflightIdleMs?: number;
     /** Maximum characters retained from each preflight model response (default 8000). */
     preflightMaxChars?: number;
+    /** Output-token ceiling for each preflight call (default 6000). */
+    preflightMaxTokens?: number;
+    /** Total attempts per preflight call, initial one included (default 2). */
+    preflightAttempts?: number;
+    /** Reasoning effort requested when the model advertises it (default "low"; empty leaves the model default). */
+    preflightReasoningEffort?: string;
     /** Owner-configured default preflight routes, used when the caller passes none. */
     preflightDefaultRoutes?: Array<{
         provider: string;

@@ -7,8 +7,18 @@ import { withPreflightLedger } from './state.ts'
 import { preflightStateRootOf } from './tools-guards.ts'
 import { extractCleanPlan, loadPreflightDraft, wrapCleanPlan } from './tools-preflight.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
+
+/**
+ * Goal identity for the local preflight gate. Whitespace, case and trailing
+ * punctuation differences describe the same goal; the plan text stays exact,
+ * but a captain that rephrases a goal must not lose its own draft.
+ */
+function goalFingerprint(goal: string): string {
+  return goal.replace(/[\s\p{P}]+/gu, ' ').trim().toLocaleLowerCase('en-US')
+}
 
 export function registerPreflightDiscussTool(env: ToolEnv): void {
   const { config, ctx } = env
@@ -44,9 +54,11 @@ export function registerPreflightDiscussTool(env: ToolEnv): void {
       const goal = args.goal.trim()
       if (goal === '') throw new Error('preflight goal must not be empty')
       if (args.abandon === true) {
+        // Abandon is an explicit destructive intent: it clears this owner's
+        // outstanding draft even when the goal text is not repeated verbatim.
+        // The old exact-match refusal left a failed draft blocking every new
+        // goal, so the only way out was retrying the failing call.
         await withPreflightLedger(stateRoot, ownerId, ledger => {
-          const abandonedDraft = ledger.drafts[ownerId]
-          if (abandonedDraft !== undefined && abandonedDraft.goal !== goal) throw new Error('preflight abandon must target the outstanding draft goal')
           delete ledger.drafts[ownerId]
           delete ledger.approvals[ownerId]
         })
@@ -56,14 +68,14 @@ export function registerPreflightDiscussTool(env: ToolEnv): void {
         const approvedPlan = extractCleanPlan(args.approved_plan)
         await withPreflightLedger(stateRoot, ownerId, ledger => {
           const draft = ledger.drafts[ownerId]
-          if (draft === undefined || draft.status !== 'draft' || draft.plan !== approvedPlan || draft.goal !== goal) throw new Error('approved plan must exactly match the latest clean preflight draft for this goal; failed discussions require a successful retry before approval')
+          if (draft === undefined || draft.status !== 'draft' || draft.plan !== approvedPlan || goalFingerprint(draft.goal) !== goalFingerprint(goal)) throw new Error('approved plan must exactly match the latest clean preflight draft for this goal; failed discussions require a successful retry before approval')
           ledger.approvals[ownerId] = { ownerId, goal, plan: draft.plan!, attempt: draft.attempt }
         })
         const draft = (await loadPreflightDraft(stateRoot, ownerId))!
         return { status: 'plan_approved', suggested: false, plan: draft.plan, next_step: 'Exact plan approval is bound to this captain. Call agent_teams_create with approval="required" and description set to the clean plan text that was wrapped between the BEGIN/END CLEAN PLAN markers (without the markers and without surrounding instructions).' }
       }
       const previousDraft = await loadPreflightDraft(stateRoot, ownerId)
-      if (previousDraft !== undefined && previousDraft.goal !== goal) throw new Error('resolve the outstanding preflight draft for this goal by successful retry or explicit abandon before starting a different goal')
+      if (previousDraft !== undefined && goalFingerprint(previousDraft.goal) !== goalFingerprint(goal)) throw new Error('resolve the outstanding preflight draft for this goal by successful retry or explicit abandon before starting a different goal')
       const attempt = (previousDraft?.attempt ?? 0) + 1
       const highIntensity = /(?:audit|review|research|implementation|refactor|migration|跨.{0,8}文件|独立评审|仓库审计|外部取证|外部资料取证)/iu.test(goal)
         || /(?:3|[4-9]|[1-9][0-9]+)\s*(?:files|steps|个文件|步)/iu.test(goal)
@@ -119,27 +131,62 @@ export function registerPreflightDiscussTool(env: ToolEnv): void {
       // A new discussion invalidates any prior approval for this owner.
       await withPreflightLedger(stateRoot, ownerId, ledger => { delete ledger.approvals[ownerId] })
       const prompt = `You are an independent pre-team planning reviewer. Do not execute tasks or spawn agents. Propose a concise, clean staged team plan for this goal. Include a one-line goal, smallest useful roster with specific skills and model suggestions, task DAG with dependencies, verification, risks, and unresolved questions. Flag assumptions; do not invent decisions. Return plain text.\\n\\nGoal: ${goal}`
-      const call = async (route: { provider: string; model: string }, request: string) => {
-        // Local budgets: a preflight call must end on cancellation, on a wall-clock
-        // timeout, or when its output grows past the configured cap. Without these,
-        // a stalled or runaway model left the captain turn hanging.
-        const timeoutMs = config.preflightTimeoutMs ?? 60000
-        const maxChars = config.preflightMaxChars ?? 8000
-        const timeout = new AbortController()
-        const timer = setTimeout(() => timeout.abort(new Error(`preflight model call timed out after ${timeoutMs} ms`)), timeoutMs)
-        const signal = AbortSignal.any([exec.signal, timeout.signal])
+      // Local budgets: one preflight call ends on caller cancellation, on an
+      // idle stall, on a wall-clock ceiling, or when its output passes the
+      // configured cap. A stalled or reasoning-heavy model used to end the whole
+      // discussion at 60 s with nothing to show, so the idle budget now resets
+      // on every chunk and a failed attempt is retried once with backoff.
+      const timeoutMs = config.preflightTimeoutMs ?? 300000
+      const idleMs = config.preflightIdleMs ?? 150000
+      const maxChars = config.preflightMaxChars ?? 8000
+      const maxTokens = Math.max(1, config.preflightMaxTokens ?? 6000)
+      const attempts = Math.max(1, config.preflightAttempts ?? 2)
+      const effortId = (config.preflightReasoningEffort ?? 'low').trim()
+      // Effort support is adapter metadata: query it when the runtime exposes the
+      // exact-model resolver, and never fail a planning call over a missing effort.
+      const resolveExact = (ctx.llm as unknown as {
+        resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<{ reasoning?: { efforts?: readonly { id: unknown }[] } }>
+      }).resolveModelInfo
+      const effortFor = async (route: { provider: string; model: string }): Promise<ReasoningEffortId | undefined> => {
+        if (effortId === '' || typeof resolveExact !== 'function') return undefined
+        try {
+          const info = await resolveExact.call(ctx.llm, route.provider, route.model, exec.signal)
+          const offered = (info?.reasoning?.efforts ?? []).map(effort => String(effort.id))
+          return offered.includes(effortId) ? ReasoningEffortId(effortId) : undefined
+        } catch {
+          return undefined
+        }
+      }
+      const backoff = (ms: number): Promise<void> => new Promise<void>(resolve => {
+        if (exec.signal.aborted) { resolve(); return }
+        const timer = setTimeout(() => { exec.signal.removeEventListener('abort', finish); resolve() }, ms)
+        function finish(): void { clearTimeout(timer); resolve() }
+        exec.signal.addEventListener('abort', finish, { once: true })
+      })
+      const callOnce = async (route: { provider: string; model: string }, request: string, effort: ReasoningEffortId | undefined): Promise<string> => {
+        const controller = new AbortController()
+        const signal = AbortSignal.any([exec.signal, controller.signal])
         const abortError = (): Error => signal.reason instanceof Error ? signal.reason : new Error('preflight model call aborted')
+        const stallError = (): Error => new Error(`preflight model call stalled for ${idleMs} ms without output`)
+        let idleTimer = setTimeout(() => controller.abort(stallError()), idleMs)
+        const totalTimer = setTimeout(() => controller.abort(new Error(`preflight model call timed out after ${timeoutMs} ms`)), timeoutMs)
+        const rearmIdle = (): void => {
+          clearTimeout(idleTimer)
+          idleTimer = setTimeout(() => controller.abort(stallError()), idleMs)
+        }
         const aborted = new Promise<{ error: unknown }>(resolve => {
           const onAbort = () => resolve({ error: abortError() })
           if (signal.aborted) onAbort()
           else signal.addEventListener('abort', onAbort, { once: true })
         })
-        const iterator = ctx.llm.stream({ provider: route.provider, model: route.model,
-          // A generous token ceiling complements the character cap: providers stop
-          // earlier and the character cap below still wins if tokens are compact.
-          maxTokens: Math.max(1, Math.ceil(maxChars / 4)),
+        const iterator = ctx.llm.stream({
+          provider: route.provider,
+          model: route.model,
+          maxTokens,
+          ...effort === undefined ? {} : { reasoningEffort: effort },
           signal,
-          messages: [{ role: 'user', content: [{ type: 'text', text: request }] }] })[Symbol.asyncIterator]()
+          messages: [{ role: 'user', content: [{ type: 'text', text: request }] }],
+        })[Symbol.asyncIterator]()
         const chunks: string[] = []
         let total = 0
         try {
@@ -154,6 +201,7 @@ export function registerPreflightDiscussTool(env: ToolEnv): void {
             if (step.result.done) break
             const chunk = step.result.value
             if (signal.aborted) throw abortError()
+            rearmIdle()
             if (chunk.type === 'text-delta') {
               const remaining = maxChars - total
               if (remaining <= 0) break
@@ -167,30 +215,72 @@ export function registerPreflightDiscussTool(env: ToolEnv): void {
           }
           return chunks.join('').trim()
         } finally {
-          try { await iterator.return?.() } catch { /* stream already ended */ }
-          clearTimeout(timer)
+          clearTimeout(idleTimer)
+          clearTimeout(totalTimer)
+          // Cleanup is best effort: a provider that ignores cancellation must not
+          // hold the tool open after its budget already expired.
+          try {
+            await Promise.race([
+              Promise.resolve(iterator.return?.()).catch(() => undefined),
+              new Promise(resolve => setTimeout(resolve, 250)),
+            ])
+          } catch { /* stream already ended */ }
         }
+      }
+      const call = async (route: { provider: string; model: string }, request: string): Promise<string> => {
+        const effort = await effortFor(route)
+        let failure: unknown
+        let lastAttemptWasEmpty = false
+        for (let attempt = 1; attempt <= attempts; attempt += 1) {
+          if (exec.signal.aborted) throw exec.signal.reason instanceof Error ? exec.signal.reason : new Error('preflight model call aborted')
+          try {
+            const text = await callOnce(route, request, effort)
+            if (text !== '') return text
+            // An empty stream is a failure mode too: the observed 60 s timeout left
+            // both proposals empty, and one silent retry recovers a dropped response.
+            lastAttemptWasEmpty = true
+            failure = new Error('preflight model call returned no content')
+          } catch (error) {
+            lastAttemptWasEmpty = false
+            failure = error
+            // A caller cancellation ends the attempt loop; retrying a cancelled
+            // turn would bill another call the user already stopped.
+            if (exec.signal.aborted) throw error
+          }
+          if (attempt < attempts) await backoff(Math.min(8000, 500 * 2 ** (attempt - 1)))
+        }
+        if (lastAttemptWasEmpty) return ''
+        throw failure instanceof Error ? failure : new Error(String(failure))
       }
       const results = await Promise.all(routes.map(async route => {
         try { return { route, draft: await call(route, prompt), error: undefined as string | undefined } }
         catch (error) { return { route, draft: '', error: String(error) } }
       }))
       const drafts = results.map(result => result.draft)
-      const failed = results.find(result => result.error !== undefined || result.draft === '')
-      if (failed !== undefined) {
+      const failures = results.filter(result => result.error !== undefined || result.draft === '')
+      const failureText = failures
+        .map(result => `${result.route.provider}/${result.route.model}: ${result.error ?? 'empty model response'}`)
+        .join('；')
+      if (failures.length === results.length) {
         await withPreflightLedger(stateRoot, ownerId, ledger => {
           ledger.drafts[ownerId] = { goal, status: 'failed', attempt }
         })
         return {
         status: 'discussion_failed', suggested: highIntensity,
         plan: drafts.filter(Boolean).map((draft, index) => `## 未完成的讨论草稿 ${index + 1}\\n${draft}`).join('\\n\\n'),
-        unresolved: ['至少一个讨论模型未完成；此处仅保留已收到内容，不是批准计划。'],
-        next_step: `讨论未完成，未创建正式团队。可在此基础上重试；用户也可主动选择单模型（按已确认的 provider_a/model_a 重试），或放弃。错误：${failed.error ?? 'empty model response'}`,
+        unresolved: ['所有讨论模型都未完成；此处仅保留已收到内容，不是批准计划。'],
+        next_step: `讨论未完成，未创建正式团队。可在此基础上重试；用户也可主动选择单模型（按已确认的 provider_a/model_a 重试），或放弃。错误：${failureText}`,
         }
       }
+      // One completed proposal is enough to synthesize a clean plan; the failed
+      // route becomes an explicit unresolved item instead of discarding the draft
+      // that did arrive.
+      const secondView = drafts[1] ?? (routes.length > 1
+        ? `(第二路提案未完成：${failureText}。请只基于 Proposal A 整合，并把缺失的第二视角列为未决项)`
+        : '(single-model mode: synthesize Proposal A without inventing a second view)')
       let synthesis: string
       try {
-        synthesis = await call(routes[0]!, `Merge the two independent planning proposals below into one clean, concise plan. Keep only the smallest useful roster; include a goal, role-specific roster, task DAG/dependencies, verification, risks, assumptions, and unresolved questions. Preserve disagreements as unresolved items; do not invent decisions. Do not execute or spawn anything.\\n\\nGoal: ${goal}\\n\\nProposal A:\\n${drafts[0]}\\n\\nProposal B:\\n${drafts[1] ?? '(single-model mode: synthesize Proposal A without inventing a second view)'}`)
+        synthesis = await call(routes[0]!, `Merge the two independent planning proposals below into one clean, concise plan. Keep only the smallest useful roster; include a goal, role-specific roster, task DAG/dependencies, verification, risks, assumptions, and unresolved questions. Preserve disagreements as unresolved items; do not invent decisions. Do not execute or spawn anything.\\n\\nGoal: ${goal}\\n\\nProposal A:\\n${drafts[0]}\\n\\nProposal B:\\n${secondView}`)
       } catch (error) {
         await withPreflightLedger(stateRoot, ownerId, ledger => {
           ledger.drafts[ownerId] = { goal, status: 'failed', attempt }
@@ -203,12 +293,18 @@ export function registerPreflightDiscussTool(env: ToolEnv): void {
         })
         return { status: 'discussion_failed', suggested: highIntensity, plan: `## Proposal A\n${drafts[0]}\n\n## Proposal B\n${drafts[1] ?? ''}`, unresolved: ['整合未返回；请重试或放弃。'], next_step: '计划整合未返回内容。未创建正式团队；原始讨论仍为未批准草稿。' }
       }
+      const unresolved = failures.length === 0
+        ? ['模型提出的假设与分歧须向用户明确呈现；确认或补齐未决项后再请求批准。']
+        : [
+            `只有部分讨论模型完成（${failureText}）；整合仅基于已收到的一路观点，缺失视角须由用户确认后再批准。`,
+            '模型提出的假设与分歧须向用户明确呈现；确认或补齐未决项后再请求批准。',
+          ]
       await withPreflightLedger(stateRoot, ownerId, ledger => {
         ledger.drafts[ownerId] = { goal, status: 'draft', plan: synthesis, attempt }
       })
       return { status: 'awaiting_plan_approval', suggested: highIntensity,
         plan: synthesis,
-        unresolved: ['模型提出的假设与分歧须向用户明确呈现；确认或补齐未决项后再请求批准。'],
+        unresolved,
         providers: routes.map(route => route.provider),
         routes: routes.map(route => `${route.provider}/${route.model}`),
         next_step: '向用户展示整合后的干净计划及未决项。干净计划已被 BEGIN/END CLEAN PLAN 标记包裹在渲染文本中。得到明确批准后，调用本工具 approve_plan=true，并把 approved_plan 设为标记之间的纯计划文本（不含标记与外层指令），或原样传入整段带标记文本亦可；随后仅可用 agent_teams_create(approval="required", description=<同一份纯计划文本>) 创建。任何更改需重新讨论和批准。' }
