@@ -1,13 +1,13 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第二轮上游对齐（#140/#177/A2）完成，工作树待队长提交；版本 0.1.30-enhanced.19。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第二轮上游对齐（#140/#177/A2）完成并提交 `5261cfa`；版本 0.1.30-enhanced.19。
 
 ## 产品与仓库事实
 
 - 产品：`@local/dsh-agent-teams-enhanced`，用户私有 fork，**不合并上游**。
   源码 `D:\dsh开发\agent-teams-plugin`（main，无远端）。该目录以 junction 挂进
   运行中的 DSH：改 src 必须 `pnpm build` 才进 lib/，checkout 即时影响运行中插件。
-- 当前工作区版本：`0.1.30-enhanced.19`（第二轮对齐收口，工作树未提交；第七轮 hardening 已提交 1108fb1）。
+- 当前工作区版本：`0.1.30-enhanced.19`（第二轮对齐收口已提交 `5261cfa`；第七轮 hardening 已提交 1108fb1）。
 - 回退保险（tag）：`v0.1.30-enhanced.16-baseline`（拆分前原版）、
   `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）、
   `stage-4-done`（阶段四收尾）。
@@ -96,7 +96,7 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
   `worktree-isolation.test.mjs` 14→21 项（默认 true、显式 false、非隔离拒绝 true/false、
   状态往返、land 拒绝）。
 
-- 第五轮「四处门禁强化」（2026-12-05，未提交）：按 `docs/quality-gate-hardening.md`
+- 第五轮「四处门禁强化」（2026-12-05，已提交 `1108fb1`）：按 `docs/quality-gate-hardening.md`
   实现并补测（规格 512 行，含 33 条测试场景）。①rerun cwd：`create` 新增团队级
   `rerun_cwd`、`create_task` 新增任务级 `rerunCwd`；`resolveRerunCwd` 按成员副本/
   团队主树两种基址解析，校验存在、是目录、`realpath` 不越界，失败关闭；记录
@@ -113,7 +113,7 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
   测试新增/改写 89 项（8 个 scripts 文件），四条 verify 全绿，baseline 一致。
   改动：src 18 个文件、scripts 8 个、docs/quality-gates.md、ENHANCED.md、HANDOFF.md。
 
-- 第六轮「f1–f10 收尾」（2026-12-05，未提交）：按第二轮复审的 10 条 findings 收口。f1 空白新字段
+- 第六轮「f1–f10 收尾」（2026-12-05，已提交 `1108fb1`）：按第二轮复审的 10 条 findings 收口。f1 空白新字段
   不落盘（`BLANK_SENSITIVE_STRING_FIELDS`/`_LIST_FIELDS` 加 `rerunCwd`/`verifyWrites`，`create_task`
   写前 `assertWritableTeam`）；f2 漂移判定拆成 `splitArtifactDrift`：存在性/可读性/增删永远用全量
   `reviewedArtifacts` 判阻断，只有内容 sha256 变化才按 `boundPaths` 语义子集降级；f3 非语义内容变化
@@ -128,17 +128,31 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
   拒绝，`create`/`amend` 的空串明确报错；f10 文档计数与 §6.8 全局过滤语义对齐。
   测试：8 个 scripts 文件共 113 项全过；四条 verify 全绿，baseline 仍 52 团队/335 任务。
 
-- 第七轮「第三轮复审收尾」（2026-12-05，未提交）：`rerunCwd` 的 `'.'` 成为显式根标记——`amend_task`
+- 第七轮「第三轮复审收尾」（2026-12-05，已提交 `1108fb1`）：`rerunCwd` 的 `'.'` 成为显式根标记——`amend_task`
   传 `.` 时落盘为 `.`（覆盖继承的团队 `rerun_cwd`，而不是清空后继承），`create_task` 把 `./`
   归一为 `.`；`verifyWrites` 的空数组/全空白数组在落盘前无条件删除（与空白字符串同一处理）；
   `RepairScopeBasis` 移除了已不存在的 `findings` 取值，docs §6.3.1 与 §7.1 同步（repair 只从
   `changedPaths` 反推，空则回退 `source.inScope`）。新增 3 条用例（`rerun-checks.test.mjs`：
   `amend '.'` 钉根、`create_task './'` 归一、空/全空白 `verifyWrites` 不落盘）。
 
+- 第八轮「第二轮上游对齐」（2026-12-05，已提交 `5261cfa`）：#140 事件写保护回归
+  （`scripts/mock-dsh-session-loader.mjs` + `scripts/verify-events.mjs`，9 项，上游 11 类
+  + fork 独有 `member-landed`，`package.json` 接 `verify:events`）；#177 完成门禁区分
+  「默认排除」与「显式 inScope∩outOfScope」四类点名文案；A2 唤醒后保留 attempt
+  （`src/scheduler.ts` running 边不清 parked marker + `notifyParkedAttempt` 邮件 id 去重、
+  steer 锁外；`scripts/attempt-retention.test.mjs` 10 项，接 `verify:attempt-retention`）。
+  队长独立复跑 build / verify / baseline 全 0，版本 .19。
+  门禁把本交付标 blocked 的记账原因（不是代码失败）：t3 首次 attempt 被上游流中断
+  （`PI_AI_ERROR`）失败、由 t8 续作；集成时修了 R9 的既有竞态（补一行 waitFor
+  `deliveredAt`，发生在 t9 复审之后，`attempt-retention.test.mjs` sha
+  `78df7b4d → c00f6eb2`），故 t9 的字节绑定对当前版本已失效；若要门禁正式闭合，
+  需用户明确要求 resume 后给该行补一次只读复审。
+
 ## 未完成 / 下一步
 
-- 阶段四①②均已完成提交，tag `stage-4-done`。第五轮门禁强化实现+测试+文档已落盘但**未提交**；
-  `docs/quality-gate-hardening.md` 还是未跟踪文件，提交时一并 `git add`。
+- 阶段四①②均已完成提交，tag `stage-4-done`。第五轮至第七轮门禁强化均已提交
+  `1108fb1`（`docs/quality-gate-hardening.md` 随该提交入库）；第二轮上游对齐已提交
+  `5261cfa`，版本 `.19`，工作树干净。
 - 本轮已知缺口（2026-12-05，下一轮优先）：
   1. ~~`agent_teams_amend_task` 不暴露 `verifyWrites`/`rerunCwd`~~（第六轮 f6 已补：两个可选参数已放出，
      与 create_task 同校验）。
@@ -149,7 +163,7 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
      任务级是 `rerunCwd`（camel）。按兼容性保留，未做统一。
 - 可选后续（均未获用户指示，勿擅自开工）：
   - 真实团队试用 rerun_checks / isolation 各一次，收集手感；
-  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.19`（工作树待提交；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
+  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.19`（已提交 `5261cfa`；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
   - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
 - 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
   （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行；
