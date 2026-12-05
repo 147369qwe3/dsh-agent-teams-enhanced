@@ -16,10 +16,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { join } from 'node:path'
-import { deliverToMember } from './members.ts'
+import { deliverToMember, steerCaptainReport } from './members.ts'
 import { isCurrentMail, mailboxPrompt } from './mailbox.ts'
+import { appendTeamEvent, captainSessionOf } from './events.ts'
+import { nearestLiveLead } from './lineage.ts'
 import {
   appendConsultTrace,
+  appendMailbox,
+  createMessage,
+  readMailbox,
   markMailboxDelivered,
   discardMailboxMessages,
   beginTaskAttempt,
@@ -39,7 +44,7 @@ import { sumAssistantUsage, sessionOwnEvents } from './harness-compat.ts'
 import { MEMBER_TOOL_NAMES } from './tool-names.ts'
 import { contractStaleness, isVerdictKind, pendingWriteDependencies, reviewBlocker, taskKindOf, verdictScopePatterns, reviewEligibilityError } from './quality-gates.ts'
 import { digestWorkspacePaths, snapshotWorkspacePaths } from './artifacts.ts'
-import type { ConsultEnvelope, TeamMember, TeamState, TeamTask } from './types.ts'
+import type { ConsultEnvelope, TeamMember, TeamState, TeamMessage, TeamTask } from './types.ts'
 
 /** Per-dependency output cap in the assignment prompt. */
 export const DEPENDENCY_OUTPUT_MAX_CHARS = 2_000
@@ -597,6 +602,73 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
     },
   }
 
+  /**
+   * Tell the captain once per parked attempt that its member went idle with
+   * unfinished work (upstream 0.1.31 #301).
+   *
+   * The notice lives in the durable mailbox, not in a process-local set: the
+   * deterministic id is derived from (member, task, attempt), so repeated idle
+   * edges, repeated kicks and a restarted process all dedupe against mailbox
+   * history. The captain may still miss it (offline session), in which case the
+   * message stays pending for the next turn instead of being dropped.
+   */
+  const notifyParkedAttempt = async (stateRoot: string, teamId: string, agent: Agent): Promise<void> => {
+    const parked = await withTeamLock(teamLockKey(stateRoot, teamId), async (): Promise<{
+      captainSessionId: string
+      memberName: string
+      message: TeamMessage
+    } | undefined> => {
+      const fresh = await readTeam(stateRoot, teamId)
+      if (fresh === undefined || fresh.halted === true || fresh.phase === 'staged') return undefined
+      const current = fresh.members.find(candidate => candidate.id === agent.id && candidate.status !== 'removed')
+      if (current === undefined || current.status !== 'idle' || current.stopping === true) return undefined
+      const owned = ownedOpenTask(fresh.tasks, current.name)
+      if (owned?.attemptId === undefined) return undefined
+      // Only the attempt this process parked is worth a notice. A member that
+      // was re-dispatched or reassigned has a different capability and must not
+      // receive a "still parked" reminder.
+      if (owned.attemptId !== parkedAttempts.get(agent.id) || owned.reassigning === true) return undefined
+      const id = `parked-attempt:${JSON.stringify([current.id, owned.id, owned.attemptId])}`
+      const existing = await readMailbox(stateRoot, teamId, CAPTAIN_KEY)
+      if (existing.some(message => message.id === id)) return undefined
+      const content = `Member "${current.name}" is idle with open task ${owned.id} (attempt ${owned.attempt ?? 1}, attempt_id ${owned.attemptId}). Scheduling is parked; use agent_teams_send_message to continue the same attempt, or agent_teams_reassign_task to restart it.`
+      const message: TeamMessage = {
+        ...createMessage(CAPTAIN_KEY, CAPTAIN_KEY, content),
+        id,
+        sourceTaskId: owned.id,
+        sourceAttemptId: owned.attemptId,
+        sourceTaskStatus: owned.status,
+      }
+      await appendMailbox(stateRoot, teamId, CAPTAIN_KEY, message)
+      appendTeamEvent(
+        ctx,
+        captainSessionOf(ctx, fresh.captainSessionId, agent.session),
+        'agent-teams/message-sent',
+        { teamId: fresh.id, messageId: id, from: CAPTAIN_KEY, to: CAPTAIN_KEY, content, ts: message.ts },
+      )
+      return { captainSessionId: fresh.captainSessionId, memberName: current.name, message }
+    })
+    if (parked === undefined) return
+
+    // Steering can synchronously start a captain turn, so it must run outside
+    // the team lock (same ordering as upstream 0.1.31).
+    const team = await readTeam(stateRoot, teamId)
+    if (team === undefined) return
+    const captain = nearestLiveLead(ctx, team)
+    if (captain === undefined) return
+    const receipt = mailboxPrompt(teamId, CAPTAIN_KEY, [parked.message])
+    const accepted = steerCaptainReport(captain, CAPTAIN_KEY, parked.message.content, receipt)
+    if (accepted) {
+      await withTeamLock(teamLockKey(stateRoot, teamId), () => (
+        markMailboxDelivered(stateRoot, teamId, CAPTAIN_KEY, [parked.message.id])
+      ))
+    } else {
+      await withTeamLock(teamLockKey(stateRoot, teamId), () => (
+        releaseMailboxDelivery(stateRoot, teamId, CAPTAIN_KEY, [parked.message.id])
+      ))
+    }
+  }
+
   const syncMemberStatus = async (agent: Agent, status: AgentStatus): Promise<void> => {
     const workspace = agent.session.header.cwd ?? process.cwd()
     const stateRoot = stateRootOf(workspace, config)
@@ -666,14 +738,21 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           }
         }
         setConsultUsageBaseline(agent.id, events.length)
-      } else {
-        parkedAttempts.delete(agent.id)
       }
+      // Guidance can wake the member without replacing its parked attempt
+      // (upstream 0.1.31 #345): keep the marker until the attempt is replaced.
       if (current.status === next && !dirty) return
       current.status = next
       await writeTeam(stateRoot, fresh)
     })
-    if (status === 'idle') await runtime.kickMember(workspace, located.id, member.name)
+    if (status === 'idle') {
+      try {
+        await runtime.kickMember(workspace, located.id, member.name)
+        await notifyParkedAttempt(stateRoot, located.id, agent)
+      } catch (error: unknown) {
+        ctx.logger.warn(`agent-teams: parked-attempt notification failed for ${agent.id}: ${String(error)}`)
+      }
+    }
   }
 
   ctx.on('agent/status', ({ agent, status }) => {

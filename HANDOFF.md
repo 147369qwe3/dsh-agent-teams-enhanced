@@ -1,13 +1,13 @@
 # 交接文档（活文档，随进度更新）
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第七轮「门禁加固」完成并提交（1108fb1），并补两处上游对齐（交接单 2048 上限、include 安全边界文档）；版本 0.1.30-enhanced.18。
+用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：第二轮上游对齐（#140/#177/A2）完成，工作树待队长提交；版本 0.1.30-enhanced.19。
 
 ## 产品与仓库事实
 
 - 产品：`@local/dsh-agent-teams-enhanced`，用户私有 fork，**不合并上游**。
   源码 `D:\dsh开发\agent-teams-plugin`（main，无远端）。该目录以 junction 挂进
   运行中的 DSH：改 src 必须 `pnpm build` 才进 lib/，checkout 即时影响运行中插件。
-- 当前工作区版本：`0.1.30-enhanced.18`（第七轮 hardening 已提交 1108fb1）。
+- 当前工作区版本：`0.1.30-enhanced.19`（第二轮对齐收口，工作树未提交；第七轮 hardening 已提交 1108fb1）。
 - 回退保险（tag）：`v0.1.30-enhanced.16-baseline`（拆分前原版）、
   `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）、
   `stage-4-done`（阶段四收尾）。
@@ -40,12 +40,18 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
   `TERMINAL_TASK_STATUSES`）；#214 review 目标限 implementation/repair——已具备
   （`src/qg-review-chain.ts:131,237`、`src/qg-create-completion.ts:117`）；#215 独立
   评审所有权——已具备（`reviewLinkError` 校验作者链，create/claim/reassign/update/
-  scheduler/validateStagedGraph 均调用）；#177 矛盾契约说明——部分具备（显式
-  inScope∩outOfScope 在建团/建任务时已被 `validateContractCoherence` 硬拒，
-  `src/qg-contract.ts:287-291`；但完成时默认排除路径仍只报 `is out_of_scope`，
-  `src/qg-create-completion.ts:361`，未点名两列表）；#140 事件写保护回归——缺测试
-  （守卫在 `src/events.ts`，无 `verify-events`/mock loader 套件）。#371 附带两项
-  （round 透传、removed 成员 attempt 观察）经查为 fail-closed，未发现缺口。
+  scheduler/validateStagedGraph 均调用）。第二轮对齐补齐了 #177 与 #140：完成门禁按
+  「默认排除 / 显式 inScope∩outOfScope / 仅 outOfScope / undeclared」给四类可操作
+  文案（`src/qg-create-completion.ts`、`src/qg-paths.ts` 的 `defaultExclusionReason`），
+  回归在 `scripts/quality-gates-excluded-scope.test.mjs`；事件写保护回归
+  `scripts/verify-events.mjs` + `scripts/mock-dsh-session-loader.mjs` 已接入 `verify`
+  链（9 项：12 类越界不写、已识别事件照写、append 抛错不外泄、captain session
+  回退、event-types 漂移守卫）；A2（0.1.31 #345/#301）在 `src/scheduler.ts` 保留
+  running 边 parked marker 并新增 `notifyParkedAttempt`（确定性邮件 id 去重、
+  steer 在 team lock 外），回归 `scripts/attempt-retention.test.mjs`（10 项）与
+  `docs/attempt-retention.md`，`verify:attempt-retention` 已串入 `verify` 链。
+  #371 附带两项（round 透传、removed 成员 attempt
+  观察）经查为 fail-closed，未发现缺口。
 - 阶段一二：回归基准 + 两大文件拆分 + 存量测试修复（见 GOALS.md）。
 - 阶段三：③交接单（3f50162）、④拆任务纪律（8c05f90）、①worktree 设计稿
   （56369dd，docs/worktree-design.md，只设计未实施）。
@@ -143,7 +149,7 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
      任务级是 `rerunCwd`（camel）。按兼容性保留，未做统一。
 - 可选后续（均未获用户指示，勿擅自开工）：
   - 真实团队试用 rerun_checks / isolation 各一次，收集手感；
-  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.18`（已提交 1108fb1；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
+  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.19`（工作树待提交；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
   - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
 - 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
   （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行；

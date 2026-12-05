@@ -6,11 +6,20 @@ export type PathClassification = 'in_scope' | 'out_of_scope' | 'undeclared' | 'i
 export declare function normalizeWorkspacePath(path: string): string | undefined;
 export declare function pathMatchesScope(path: string, pattern: string): boolean;
 /**
- * Paths no quality contract may claim: version control, harness/plugin state,
- * secrets and private keys. Exported because the completion gate and contract
- * generation (including the artifact reader that must not walk into
- * `.agent-teams/`, `secrets/` or `.env*`) have to share exactly one predicate.
+ * Why a path can never belong to a quality contract. The completion gate turns
+ * this into a dedicated message (#177): a default-excluded path is not a scope
+ * violation the author can fix by narrowing a scope list, so reporting it as
+ * `out_of_scope` sends implementers looking for the wrong fix.
  */
+export type DefaultExclusionRule = 'vcs-metadata' | 'harness-state' | 'plugin-state' | 'env-file' | 'secrets-directory' | 'private-key';
+/**
+ * Paths no quality contract may claim: version control, harness/plugin state,
+ * secrets and private keys. The reason variant exists so the gate can name the
+ * rule; `isDefaultExcludedPath` remains the single predicate the artifact
+ * reader (which must not walk into `.agent-teams/`, `secrets/` or `.env*`)
+ * shares with the gate.
+ */
+export declare function defaultExclusionReason(path: string): DefaultExclusionRule | undefined;
 export declare function isDefaultExcludedPath(path: string): boolean;
 export declare function classifyChangedPath(path: string, inScope?: readonly string[], outOfScope?: readonly string[]): PathClassification;
 export declare function collectChangedPaths(gitStatusText: string): string[];

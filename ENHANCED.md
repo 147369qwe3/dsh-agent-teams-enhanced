@@ -62,7 +62,7 @@
 pnpm install --frozen-lockfile
 pnpm build
 pnpm pack
-dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.18.tgz
+dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.19.tgz
 ```
 
 把 `web` 换成实际使用的 profile。安装后停止并重启该 profile 的 Harness 进程，再刷新浏览器。
@@ -109,7 +109,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.18
 
 `dev-general` 与 `code-review` 的协议文本已按实际实现改写：`kind=review` 必须填 `reviewedTaskId`，目标任务必须是同队未完成的 implementation/repair，依赖图里要有这条边，评审人不能是实现者本人，也不能出现在被评审任务的 `writeAuthors` 里。claim、reassign、完成三个阶段都会校验，不满足时当场拒绝，不再写成“团队纪律”。
 
-三份模板文件本身没有版本字段，`src/profiles.ts` 和 `src/index.ts` 里 `profiles` 的 zod schema 也不校验版本。宿主按 schema 校验的是 profile 的内容（成员、策略引用、任务契约），不比对插件版本，所以模板源自上游 `0.1.30`、构建版本是 `0.1.30-enhanced.18` 这件事不会让安装或激活失败。整套路径上唯一的版本断言在 `templates/validate.mjs:16`（`manifest.version === '0.1.30'`），它对着被检查包自己的 manifest 断言，所以那份上游文件保持原样没改，本构建另用 `scripts/template-profiles.test.mjs` 对同一批模板跑同样的检查。
+三份模板文件本身没有版本字段，`src/profiles.ts` 和 `src/index.ts` 里 `profiles` 的 zod schema 也不校验版本。宿主按 schema 校验的是 profile 的内容（成员、策略引用、任务契约），不比对插件版本，所以模板源自上游 `0.1.30`、构建版本是 `0.1.30-enhanced.19` 这件事不会让安装或激活失败。整套路径上唯一的版本断言在 `templates/validate.mjs:16`（`manifest.version === '0.1.30'`），它对着被检查包自己的 manifest 断言，所以那份上游文件保持原样没改，本构建另用 `scripts/template-profiles.test.mjs` 对同一批模板跑同样的检查。
 
 ## 消息来源身份
 
@@ -121,7 +121,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.18
 
 ## 版本与发布通道
 
-版本号 `0.1.30-enhanced.18` 由 `scripts/release-metadata.mjs` 解析：`enhanced` 后缀表示“派生自某个已发布上游版本的本地构建”，映射到预览通道 `next`，不会被当成稳定版。`0.1.16-dev.1`、`0.1.16-alpha.01`、末尾带换行的版本、`v0.1.16`、`0.1` 仍然照旧被判为非法。
+版本号 `0.1.30-enhanced.19` 由 `scripts/release-metadata.mjs` 解析：`enhanced` 后缀表示“派生自某个已发布上游版本的本地构建”，映射到预览通道 `next`，不会被当成稳定版。`0.1.16-dev.1`、`0.1.16-alpha.01`、末尾带换行的版本、`v0.1.16`、`0.1` 仍然照旧被判为非法。
 
 新增一条约束：`private: true` 的包不能声明 `publishConfig.access = "public"`。
 
@@ -170,14 +170,16 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.18
 - `node scripts/check-install-channel.test.mjs`：2 项通过，用随附 pnpm 11.28.5 完成真实 registry 解析（冷却期内选中旧版本、到期后选中新版本），并验证本构建的包名被当场拒绝。需要 `DESKTOP_PNPM_CLI`。
 - `node scripts/harness-artifact-identity.test.mjs`：5 项通过。
 - `node scripts/harness-validation.test.mjs`：13 项通过，含“每个必需场景逐项复核而非只看汇总标志”与“同一场景的重复运行被拒”。
-- `node scripts/readme-version.mjs`：输出 `README version references match 0.1.30-enhanced.18`。
+- `node scripts/readme-version.mjs`：输出 `README version references match 0.1.30-enhanced.19`。
 - `node scripts/cordis-patch.mjs --check`：输出补丁与 manifest 及三份模板一致。
+- `node scripts/verify-events.mjs`：9 项通过。mock loader 把 `@deepseek-ai/dsh-session` 换成只声明 3 类 harness 事件的桩，据此钉死「本 fork 的 12 类 `agent-teams/*` 事件在未识别 harness 上全部跳过、已识别事件照写、`session.append` 抛错不外泄、captain session 回退」，另有 `src/event-types.ts` 的 union 漂移守卫（V7）。
+- `node --test scripts/attempt-retention.test.mjs`：10 项通过（R1–R9 与 R9b）。R1 在修复前失败（attempt `2`、重复 dispatch），覆盖「唤醒后 attempt 号保留」；R3/R4/R5/R9/R9b 覆盖「空闲未完成 attempt 只通知一次」与 steer 成功/失败两种投递结局。
 
 构建与全仓：
 
 - `pnpm build` 与 `pnpm typecheck` 退出码 0。`lib/client.js` 重建后注册名即为本包名，`lib/harness-compat.js` 已导出两个插件名常量，早前记录的两处「重建前预期失败」随之消失。
 - `pnpm verify` 退出码 0，末行为 `Git artifacts match source and build settings.`；F 系列定稿后重新 build、重跑 `pnpm verify:quality-gates` 与 `pnpm verify`，仍均为退出码 0。
-- 九个质量套件：F 系列新增 7 条后为 96 项，93 通过，3 项跳过（POSIX `chmod` 与符号链接权限探针，在 Windows 上不成立），0 失败；本轮再加 `quality-gates-verdict-scope.test.mjs` 8 项与 `quality-gates-plan-trail.test.mjs` 5 项，合计 110 项、106 通过、3 跳过、0 失败。
+- 九个质量套件：F 系列新增 7 条后为 96 项，93 通过，3 项跳过（POSIX `chmod` 与符号链接权限探针，在 Windows 上不成立），0 失败；本轮再加 `quality-gates-verdict-scope.test.mjs` 8 项与 `quality-gates-plan-trail.test.mjs` 5 项，合计 110 项、106 通过、3 跳过、0 失败；第二轮对齐后按 `verify:quality-gates` 的 12 个测试文件实测 139 项、136 通过、3 跳过、0 失败。
 - 第五轮（四处门禁强化，2026-12-05）：8 个测试文件新增/改写 113 个用例（`node --test` 逐文件全通过）；`corepack pnpm build`、`corepack pnpm verify` 退出码 0（`verify` 需 `PATH=D:\dsh开发\_realtest\_shim` 前缀）；`node scripts/real-data-baseline.mjs` 退出码 0，仍输出 52 团队 / 335 任务 / 8 个启用门禁。规格与 33 条测试场景在 `docs/quality-gate-hardening.md`。第六轮按复审 f1–f10 收尾后同一批命令仍全绿。
 - 第二轮核心门禁独立复审：A、B、D、E18 关闭，C 主体关闭；复审者用四条突变把对应测试改红，另写外部反例探针报出 F1..F7。F1..F7 修完后，父会话用同一批外部探针在最终 `lib/` 上复跑：目录/单文件 inScope 均 `ok:true`，排序分支不再被绑进 verdict，`reviewBlocker` 给出可操作原因，指向 review 的 repair 被创建期拒绝，评审创建后祖先失败的链路可 claim、完成并 `ok:true`。
 - 严格 UTF-8 检查：`src/`、`lib/`、`scripts/`、`docs/` 下所有 `.ts/.js/.mjs/.md` 用 `TextDecoder('utf-8',{fatal:true})` 解码通过，替换型字符数为 0。
@@ -217,6 +219,8 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.18
 
 - 第五轮（四处门禁强化，2026-12-05）：①`qg-paths.ts` 新增 `normalizeRerunDir` 与文档/版本元数据/生成物分类器；`rerun.ts` 新增 `resolveRerunCwd`（存在、是目录、realpath 不越界），`tool-update-task.ts` 与 `tool-land.ts` 按副本/主树两种基址解析并记录 `task.rerun={at,results,cwd,base}`。②`qg-findings.ts` 的 `repairScopeFromRevision` 改按 `scopeBasis` 反推（changedPaths 优先，空则回退 source.inScope；findings 的 `file` 不参与范围），`qg-follow-up.ts` 的 `planQualityFollowUp` 不再接收 options，`requiredFix` 散文不参与范围。③`qg-contract.ts` 新增 `validateContractCoherence`（C1–C4 硬拒、C5–C8 告警）与 `verifyWrites`/`rerunCwd` amend 支持；`qg-create-completion.ts` 创建时调用并把 `warnings` 交给 `contract_warnings`；`tool-amend-task.ts` 放开有契约的 work。④`qg-verdict.ts` 新增 `reviewedSemanticArtifacts` 与 `boundDigests`，`qg-drift.ts` 的 `artifactDriftDetails` 保持逐条路径判定，`tools-guards.ts` 的 `bindClosingVerdict` 按“记录完整 + 有语义 + 混杂非语义”决定是否降级，缺文件永不降级。测试在 `scripts/quality-gates-repair-scope.test.mjs`、`quality-gates-repair-wiring.test.mjs`、`quality-gates-excluded-scope.test.mjs`、`quality-gates-amend.test.mjs`、`quality-gates-content-bound.test.mjs`、`quality-gates-verdict-scope.test.mjs`、`quality-gates-work-order.test.mjs` 与 `rerun-checks.test.mjs`（8 个文件、113 项）。
 
+- 第七轮（上游对齐 r2）：#140 新增 `scripts/verify-events.mjs` 与 `scripts/mock-dsh-session-loader.mjs`（loader 短路 bare specifier `@deepseek-ai/dsh-session`，桩只声明 3 类 harness 事件；9 项含 12 类本 fork 事件全部跳过、已识别事件照写、`append` 抛错不外泄、captain session 回退与 union 漂移守卫），`package.json` 新增 `verify:events` 并串入 `verify` 链；#177 在 `src/qg-paths.ts` 新增 `defaultExclusionReason`（返回规则名），`src/qg-create-completion.ts` 的完成门禁把越界路径分成「默认排除 / 显式 inScope∩outOfScope / 仅 outOfScope / undeclared」四类可操作文案，5 条回归加在 `scripts/quality-gates-excluded-scope.test.mjs`；A2（0.1.31 #345/#301）在 `src/scheduler.ts` 保留 running 边的 parked marker，并新增 `notifyParkedAttempt`（确定性邮件 id 去重、steer 在 team lock 外、成功标记投递/失败保留 pending），回归 `scripts/attempt-retention.test.mjs` 10 项与 `docs/attempt-retention.md`，`verify:attempt-retention` 串入 `verify` 链。
+
 `src/capabilities.ts`、`src/client/*`、锁文件、开发依赖版本、兼容性历史声明与 `skills/` 目录未动（`src/types.ts` 只在 `TeamTask` 上加了可选的 `supersedes`）。`src/client/WorkspaceActivity.tsx` 的标签页 id 与 `src/capabilities.ts` 的提示节名保持不变，理由见上文。
 
 ## 验证命令
@@ -231,6 +235,8 @@ node --test scripts/upgrade-status.test.mjs
 node --test scripts/release-metadata.test.mjs
 node --test scripts/readme-version.test.mjs
 node scripts/readme-version.mjs
+node scripts/verify-events.mjs
+node --test scripts/attempt-retention.test.mjs
 node --test scripts/rerun-checks.test.mjs
 node --test scripts/quality-gates-repair-scope.test.mjs scripts/quality-gates-excluded-scope.test.mjs scripts/quality-gates-amend.test.mjs
 node --test scripts/quality-gates-content-bound.test.mjs scripts/quality-gates-verdict-scope.test.mjs

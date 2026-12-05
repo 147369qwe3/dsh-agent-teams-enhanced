@@ -16,10 +16,27 @@ import {
 } from './types.ts'
 
 import { OPEN_STATUSES, WRITE_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
-import { classifyChangedPath, inScopeOverlap, normalizeRerunDir } from './qg-paths.ts'
+import {
+  classifyChangedPath,
+  defaultExclusionReason,
+  inScopeOverlap,
+  normalizeRerunDir,
+  pathMatchesScope,
+  type DefaultExclusionRule,
+} from './qg-paths.ts'
 import { validateContractCoherence } from './qg-contract.ts'
 import { authorLineage, reviewEligibilityError, supersedes } from './qg-review-chain.ts'
 import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList, openHighFindings } from './qg-shared.ts'
+
+/** 完成门禁文案里对默认排除规则的称呼（#177）。 */
+const DEFAULT_RULE_LABEL: Record<DefaultExclusionRule, string> = {
+  'vcs-metadata': '.git',
+  'harness-state': '.dsh',
+  'plugin-state': '.agent-teams',
+  'env-file': '.env*',
+  'secrets-directory': 'secrets/',
+  'private-key': 'id_rsa*',
+}
 
 export interface CreateTaskInput {
   subject: string
@@ -355,10 +372,46 @@ export function evaluateQualityCompletion(
       if (changed === undefined) {
         return { ok: false, error: `${kind} completion requires changedPaths` }
       }
+      const inScope = task.inScope ?? []
+      const outOfScope = task.outOfScope ?? []
       for (const path of changed) {
-        const classification = classifyChangedPath(path, task.inScope ?? [], task.outOfScope ?? [])
-        if (classification !== 'in_scope') {
-          return { ok: false, error: `${kind} cannot complete: ${path} is ${classification}` }
+        const classification = classifyChangedPath(path, inScope, outOfScope)
+        if (classification === 'in_scope') continue
+        // #177: the refusals below are distinct on purpose. Which list the
+        // author should touch — and whether they can touch it at all — differs
+        // for a default-excluded path, a contradictory contract and an ordinary
+        // scope violation. A single "is out_of_scope" line left implementers
+        // guessing, so each case now names its own fix.
+        if (classification === 'illegal') {
+          return {
+            ok: false,
+            error: `${kind} cannot complete: ${path} is illegal: changedPaths must be workspace-relative POSIX paths (no absolute paths, drive letters, "~" or "..")`,
+          }
+        }
+        const rule = defaultExclusionReason(path)
+        if (rule !== undefined) {
+          return {
+            ok: false,
+            error: `${kind} cannot complete: ${path} is default-excluded (${DEFAULT_RULE_LABEL[rule]}); no scope can claim it, so remove it from changedPaths instead of narrowing a scope list`,
+          }
+        }
+        const inPattern = inScope.find((candidate) => pathMatchesScope(path, candidate))
+        const outPattern = outOfScope.find((candidate) => pathMatchesScope(path, candidate))
+        if (inPattern !== undefined && outPattern !== undefined) {
+          return {
+            ok: false,
+            error: `${kind} cannot complete: ${path} is listed in both inScope ("${inPattern}") and outOfScope ("${outPattern}") — the two lists contradict each other; narrow one of them before resubmitting`,
+          }
+        }
+        if (outPattern !== undefined) {
+          return {
+            ok: false,
+            error: `${kind} cannot complete: ${path} is out_of_scope: it matches outOfScope pattern "${outPattern}"; remove the path or narrow that pattern`,
+          }
+        }
+        return {
+          ok: false,
+          error: `${kind} cannot complete: ${path} is undeclared: it matches no inScope pattern; add the file or its directory to inScope`,
         }
       }
     }

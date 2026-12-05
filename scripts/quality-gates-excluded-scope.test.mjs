@@ -17,7 +17,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { planQualityFollowUp, repairScopeFromRevision } from '../lib/quality-gates.js'
+import { evaluateQualityCompletion, planQualityFollowUp, repairScopeFromRevision } from '../lib/quality-gates.js'
 
 function finding(extra = {}) {
   return { id: 'F1', severity: 'medium', problem: 'problem', requiredFix: 'fix it', ...extra }
@@ -129,4 +129,72 @@ test('an unobserved finding without a file is not excluded, it inherits the sour
   assert.equal(repair.scopeBasis, 'sourceInScope')
   assert.deepEqual(repair.inScope, ['src/'])
   assert.equal(result.escalated, undefined)
+})
+
+// #177: the completion gate must explain *which* list to touch, and whether
+// the author can touch it at all. A default-excluded path can never be claimed
+// by narrowing a scope, so it gets its own refusal instead of the generic
+// `is out_of_scope` line that sent implementers hunting for the wrong fix.
+function completable(extra = {}) {
+  return {
+    id: 't1', subject: 'impl', status: 'in_progress', dependencies: [],
+    createdAt: 0, updatedAt: 0, attempt: 1, kind: 'implementation',
+    assignee: 'implementer',
+    acceptance: ['done'], verify: ['pnpm test'],
+    acceptanceResults: [{ criterion: 'done', status: 'passed', evidence: 'ok' }],
+    commandsRun: [{ command: 'pnpm test', status: 'passed', exitCode: 0, evidence: 'ok' }],
+    ...extra,
+  }
+}
+
+test('#177 a default-excluded path names its rule and never claims a scope contradiction', () => {
+  const result = evaluateQualityCompletion(
+    completable({ inScope: ['src/', '**/.env*'], outOfScope: ['**/.env*'] }),
+    { status: 'completed', changedPaths: ['.env.local'] },
+  )
+  assert.equal(result.ok, false)
+  assert.match(result.error, /default-excluded \(\.env\*\)/)
+  assert.match(result.error, /no scope can claim it/)
+  assert.doesNotMatch(result.error, /is out_of_scope: it matches outOfScope pattern/)
+  assert.doesNotMatch(result.error, /contradict each other/)
+})
+
+test('#177 an explicit inScope/outOfScope overlap names both patterns', () => {
+  const result = evaluateQualityCompletion(
+    completable({
+      inScope: ['deploy/compose/postfix/master.cf.inc'],
+      outOfScope: ['deploy/compose/postfix/'],
+    }),
+    { status: 'completed', changedPaths: ['deploy/compose/postfix/master.cf.inc'] },
+  )
+  assert.equal(result.ok, false)
+  assert.match(result.error, /inScope \("deploy\/compose\/postfix\/master\.cf\.inc"\)/)
+  assert.match(result.error, /outOfScope \("deploy\/compose\/postfix\/"\)/)
+  assert.match(result.error, /contradict each other/)
+})
+
+test('#177 an outOfScope match names the pattern that rejected the path', () => {
+  const result = evaluateQualityCompletion(
+    completable({ inScope: ['src/'], outOfScope: ['reports/'] }),
+    { status: 'completed', changedPaths: ['reports/weekly.md'] },
+  )
+  assert.equal(result.ok, false)
+  assert.match(result.error, /out_of_scope: it matches outOfScope pattern "reports\/"/)
+})
+
+test('#177 an undeclared path names what is missing from inScope', () => {
+  const result = evaluateQualityCompletion(
+    completable({ inScope: ['src/'] }),
+    { status: 'completed', changedPaths: ['docs/notes.md'] },
+  )
+  assert.equal(result.ok, false)
+  assert.match(result.error, /undeclared: it matches no inScope pattern/)
+})
+
+test('#177 an in-scope change still completes', () => {
+  const result = evaluateQualityCompletion(
+    completable({ inScope: ['src/'] }),
+    { status: 'completed', changedPaths: ['src/app.ts'] },
+  )
+  assert.deepEqual(result, { ok: true })
 })

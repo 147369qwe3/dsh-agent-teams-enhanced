@@ -492,6 +492,15 @@ outOfScope 优先于 inScope。
 其他 git 仓库根
 ```
 
+完成门禁按下面的顺序给出不同的拒绝文案，不再把所有越界路径都压成一句 `is out_of_scope`（#177）：
+
+- 默认硬排除（`.git/`、`.dsh/`、`.agent-teams/`、`.env*`、`secrets/`、`id_rsa*`）：报 `<kind> cannot complete: <path> is default-excluded (<规则>)`，并说明没有 scope 能认领它、改法是从 `changedPaths` 里删掉。这类路径不会因为收窄某个 scope 列表而变得可写，按 `out_of_scope` 报会把人引向错误修法。
+- 同一路径既命中 `inScope` 又命中 `outOfScope`：报点名两个 pattern 的 `listed in both inScope ("…") and outOfScope ("…")` 矛盾文案。注意新建或 amend 合同时 6.1 的校验会直接拒绝这种重叠，因此完成门禁遇到它只可能是历史或异常 state。
+- 仅命中 `outOfScope`：报 `is out_of_scope: it matches outOfScope pattern "…"`，点名拒绝它的 pattern。
+- 两者都不命中：报 `undeclared: it matches no inScope pattern`，指出去 `inScope` 补文件或目录。
+
+清单里的「其他 git 仓库根」当前未实现：`defaultExclusionReason` 只检查路径首段是不是 `.git`，工作区里嵌套的 git 仓库仍会被当成普通目录。要支持这一条，需要先定义「仓库根」的判定方式（例如遍历祖先目录找 `.git`），属于清单的扩展而不是现有规则的收窄。
+
 第一版完成审计以调用方提交的 `changedPaths` 为输入；生命周期测试可再加一个纯函数 `collectChangedPaths(gitStatusText)` 解析 `git status --short` / `git diff --name-only`。不要在单元测试里依赖真实 git 仓库，除非放在临时目录。
 
 ### 6.3 自动修复 / 复审

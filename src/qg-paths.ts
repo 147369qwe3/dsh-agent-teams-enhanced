@@ -40,22 +40,42 @@ export function pathMatchesScope(path: string, pattern: string): boolean {
 }
 
 /**
- * Paths no quality contract may claim: version control, harness/plugin state,
- * secrets and private keys. Exported because the completion gate and contract
- * generation (including the artifact reader that must not walk into
- * `.agent-teams/`, `secrets/` or `.env*`) have to share exactly one predicate.
+ * Why a path can never belong to a quality contract. The completion gate turns
+ * this into a dedicated message (#177): a default-excluded path is not a scope
+ * violation the author can fix by narrowing a scope list, so reporting it as
+ * `out_of_scope` sends implementers looking for the wrong fix.
  */
+export type DefaultExclusionRule =
+  | 'vcs-metadata'
+  | 'harness-state'
+  | 'plugin-state'
+  | 'env-file'
+  | 'secrets-directory'
+  | 'private-key'
 
-export function isDefaultExcludedPath(path: string): boolean {
+/**
+ * Paths no quality contract may claim: version control, harness/plugin state,
+ * secrets and private keys. The reason variant exists so the gate can name the
+ * rule; `isDefaultExcludedPath` remains the single predicate the artifact
+ * reader (which must not walk into `.agent-teams/`, `secrets/` or `.env*`)
+ * shares with the gate.
+ */
+export function defaultExclusionReason(path: string): DefaultExclusionRule | undefined {
   const normalized = normalizeWorkspacePath(path)
-  if (normalized === undefined) return false
+  if (normalized === undefined) return undefined
   const segments = normalized.split('/')
   const base = segments[segments.length - 1] ?? ''
-  if (segments[0] === '.git' || segments[0] === '.dsh' || segments[0] === '.agent-teams') return true
-  if (base === '.env' || base.startsWith('.env.')) return true
-  if (segments.includes('secrets')) return true
-  if (base.startsWith('id_rsa')) return true
-  return false
+  if (segments[0] === '.git') return 'vcs-metadata'
+  if (segments[0] === '.dsh') return 'harness-state'
+  if (segments[0] === '.agent-teams') return 'plugin-state'
+  if (base === '.env' || base.startsWith('.env.')) return 'env-file'
+  if (segments.includes('secrets')) return 'secrets-directory'
+  if (base.startsWith('id_rsa')) return 'private-key'
+  return undefined
+}
+
+export function isDefaultExcludedPath(path: string): boolean {
+  return defaultExclusionReason(path) !== undefined
 }
 
 function isDefaultExcluded(path: string): boolean {
