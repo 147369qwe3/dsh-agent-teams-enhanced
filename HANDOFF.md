@@ -35,6 +35,17 @@ ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例
   `worktree_include` 与 `docs/worktree-design.md` 4.2 写清“条目按字面复制、目录整棵
   递归、密钥随副本走、白名单只列最小前置”；`scripts/handoff-envelope.test.mjs` 补
   2048 边界用例。
+- 上游 0.1.32 门禁 5 项对照审计（2026-12-05，只读，对照 #371 批次）：
+  #213 移除成员保留终态任务——已具备（`src/tool-remove-member.ts:49` 用
+  `TERMINAL_TASK_STATUSES`）；#214 review 目标限 implementation/repair——已具备
+  （`src/qg-review-chain.ts:131,237`、`src/qg-create-completion.ts:117`）；#215 独立
+  评审所有权——已具备（`reviewLinkError` 校验作者链，create/claim/reassign/update/
+  scheduler/validateStagedGraph 均调用）；#177 矛盾契约说明——部分具备（显式
+  inScope∩outOfScope 在建团/建任务时已被 `validateContractCoherence` 硬拒，
+  `src/qg-contract.ts:287-291`；但完成时默认排除路径仍只报 `is out_of_scope`，
+  `src/qg-create-completion.ts:361`，未点名两列表）；#140 事件写保护回归——缺测试
+  （守卫在 `src/events.ts`，无 `verify-events`/mock loader 套件）。#371 附带两项
+  （round 透传、removed 成员 attempt 观察）经查为 fail-closed，未发现缺口。
 - 阶段一二：回归基准 + 两大文件拆分 + 存量测试修复（见 GOALS.md）。
 - 阶段三：③交接单（3f50162）、④拆任务纪律（8c05f90）、①worktree 设计稿
   （56369dd，docs/worktree-design.md，只设计未实施）。
