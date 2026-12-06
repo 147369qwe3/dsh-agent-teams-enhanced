@@ -31,6 +31,52 @@ export interface ReviewFinding {
     problem: string;
     requiredFix: string;
     resolved?: boolean;
+    /** Audit-only note; never changes the delivery gate. */
+    disposition?: 'defer' | 'risk-acceptance';
+    dispositionReason?: string;
+    /** Exact prior finding identity closed by a later review; validated by delivery. */
+    resolves?: {
+        taskId: string;
+        attempt: number;
+        findingId: string;
+        revision: string;
+    };
+}
+export interface FindingHistoryEvent {
+    eventId: string;
+    ledgerSeq?: number;
+    teamId?: string;
+    taskId?: string;
+    seq: number;
+    attempt?: number;
+    at: number;
+    actor: string;
+    action: 'observed' | 'defer-note' | 'risk-acceptance-note' | 'resolved';
+    finding: ReviewFinding;
+    revision: string;
+    resolvingReviewTaskId?: string;
+    resolvingReviewAttempt?: number;
+}
+export type CancelledWriteState = 'audited-no-execution' | 'audited-no-delta' | 'residual-detected' | 'residual-unknown';
+export interface WriteLifecycleEvent {
+    seq: number;
+    event: 'created' | 'baseline' | 'capability-granted' | 'capability-revoked' | 'writer-quiescent' | 'cancelled';
+    at: number;
+    attempt?: number;
+    attemptId?: string;
+    owner?: string;
+    workspace?: string;
+    writerIds?: string[];
+    scope?: string[];
+    snapshot?: ArtifactSnapshot;
+}
+export interface CancelledWriteAudit {
+    state: CancelledWriteState;
+    scope?: string[];
+    baseline?: ArtifactSnapshot;
+    final?: ArtifactSnapshot;
+    affectedPaths?: string[];
+    reason?: string;
 }
 /** One acceptance criterion result recorded at completion. */
 export interface AcceptanceResult {
@@ -198,6 +244,21 @@ export interface TeamTask {
     output?: string;
     /** Monotonic execution generation. Reassignment/retry invalidates every older attempt. */
     attempt?: number;
+    /** Append-only capability history; missing legacy history is never treated as no execution. */
+    writeLifecycle?: WriteLifecycleEvent[];
+    /** Last persisted pre-capability baseline bound to the frozen scope, writer workspace and attempt. */
+    writeBaseline?: {
+        attempt: number;
+        scope: string[];
+        snapshot: ArtifactSnapshot;
+        owner: string;
+        workspace?: string;
+        attemptId?: string;
+    };
+    /** Fail-closed cancellation audit, populated only after revocation and proven quiescence. */
+    cancelledWriteAudit?: CancelledWriteAudit;
+    /** Complete finding observations/notes/resolutions retained across retries. */
+    findingHistory?: FindingHistoryEvent[];
     /** Capability for the current claimed/in-progress attempt. Members must present it when updating. */
     attemptId?: string;
     /** Opaque generation for a revocation/handoff that has not started its next attempt yet. */
@@ -481,6 +542,10 @@ export interface TeamState {
     /** Teammates only; the captain is implicit (the owning session). */
     members: TeamMember[];
     tasks: TeamTask[];
+    /** Read-time audit integrity error; never persisted as an authorable field. */
+    findingLedgerError?: string;
+    /** Highest append-only finding-ledger sequence committed with team state. */
+    findingLedgerHead?: number;
     /** Monotonic task id counter. */
     taskSeq: number;
     /**

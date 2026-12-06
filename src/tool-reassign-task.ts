@@ -4,8 +4,10 @@
  */
 
 import { appendTeamEvent } from './events.ts'
+import { snapshotWorkspacePaths } from './artifacts.ts'
+import { WRITE_KINDS, taskKindOf } from './qg-kinds.ts'
 import { pendingWriteDependencies, reviewEligibilityError } from './quality-gates.ts'
-import { CAPTAIN_KEY, beginTaskAttempt, discardMailboxMessages, invalidateTaskAttempt, readTeam, readUnreadMailbox, withTeamLock, writeTeam } from './state.ts'
+import { CAPTAIN_KEY, beginTaskAttempt, discardMailboxMessages, invalidateTaskAttempt, readTeam, readUnreadMailbox, setWriteBaseline, withTeamLock, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent, memberOperationParent, stopTeamMemberActivations } from './tools-lifecycle.ts'
 import { captainOpenTask, memberOpenTask, validateTaskToolPolicyDurably } from './tools-plan.ts'
@@ -162,6 +164,16 @@ export function registerReassignTaskTool(env: ToolEnv): void {
           delete task.handoffFromMemberId
         }
         if (quiescenceError === undefined && target === CAPTAIN_KEY) {
+          if (WRITE_KINDS.includes(taskKindOf(task))) {
+            const scope = task.inScope ?? []
+            if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
+            const snapshot = snapshotWorkspacePaths(workspace, scope)
+            if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
+              throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
+            }
+            setWriteBaseline(task, snapshot, scope, CAPTAIN_KEY)
+            await writeTeam(stateRoot, fresh)
+          }
           beginTaskAttempt(task, CAPTAIN_KEY)
           // The captain is already in the turn that requested takeover; there
           // is no later member claim handshake to move claimed -> in_progress.

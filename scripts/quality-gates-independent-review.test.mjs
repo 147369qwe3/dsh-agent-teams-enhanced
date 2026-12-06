@@ -4,16 +4,31 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { reviewEligibilityError, reviewBlocker, validateCreateTask, evaluateQualityCompletion, canDeclareDelivery, planQualityFollowUp, verdictScopePatterns } from '../lib/quality-gates.js'
-import { beginTaskAttempt, invalidateTaskAttempt, createTeamDir, readTeam, writeTeam } from '../lib/state.js'
+import { beginTaskAttempt, invalidateTaskAttempt, createTeamDir, readTeam, writeTeam, setWriteBaseline } from '../lib/state.js'
 import { installTeamScheduler } from '../lib/scheduler.js'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 
 const member = name => ({ id: name, name, status: 'idle', joinedAt: 0 })
 const artifact = path => ({ path, present: true, sha256: 'a'.repeat(64) })
+const baseline = (task, owner) => setWriteBaseline(task, { at: 0, artifacts: [artifact('a.js')] }, ['a.js'], owner)
 const writer = (id = 'A', owner = 'writerA', paths = ['a.js']) => ({ id, subject: id, kind: 'implementation', status: 'completed', dependencies: [], assignee: owner, writeAuthors: [owner], writeAuthorsComplete: true, attempt: 1, createdAt: 0, updatedAt: 1, acceptance: ['done'], verify: ['test'], acceptanceResults: [{ criterion: 'done', status: 'passed' }], commandsRun: [{ command: 'test', status: 'passed', exitCode: 0 }], inScope: ['./'], changedPaths: paths })
 const review = (target = 'A', paths = ['a.js']) => ({ id: `R${target}`, subject: 'review', kind: 'review', status: 'pending', reviewedTaskId: target, dependencies: [target], assignee: 'checker', attempt: 0, createdAt: 2, updatedAt: 3, objective: 'review', acceptance: ['no blockers'], reviewedAttempt: 1, reviewedArtifacts: paths.map(artifact) })
 const teamOf = tasks => ({ id: 'fixture', name: 'fixture', captainSessionId: 'captain', createdAt: 0, taskSeq: tasks.length, members: ['writerA', 'writerB', 'checker'].map(member), tasks })
 const passed = review => ({ ...review, status: 'completed', verdict: 'pass', attempt: 1 })
+const lifecycle = events => events.map((event, index) => ({ seq: index + 1, at: index + 1, ...event }))
+const validNoExecution = () => ({ state: 'audited-no-execution', scope: ['a.js'], reason: 'No capability was issued.' })
+const validNoDelta = () => {
+  const snapshot = { at: 1, artifacts: [artifact('a.js')] }
+  const writeBaseline = { attempt: 1, attemptId: 'cap-1', owner: 'writerA', scope: ['a.js'], snapshot }
+  const writeLifecycle = lifecycle([
+    { event: 'created' }, { event: 'baseline', attempt: 1, attemptId: 'cap-1', owner: 'writerA', scope: ['a.js'], snapshot },
+    { event: 'capability-granted', attempt: 1, attemptId: 'cap-1', owner: 'writerA' },
+    { event: 'capability-revoked', attempt: 1, attemptId: 'cap-1', owner: 'writerA' },
+    { event: 'cancelled', attempt: 1, attemptId: 'cap-1', owner: 'writerA' },
+    { event: 'writer-quiescent', attempt: 1, attemptId: 'cap-1', owner: 'writerA' },
+  ])
+  return { writeBaseline, writeLifecycle, cancelledWriteAudit: { state: 'audited-no-delta', scope: ['a.js'], baseline: snapshot, final: { ...snapshot, at: 2 } } }
+}
 
 test('independent review: author chain, bad target/dependency/source and cycles fail closed', () => {
   const a = writer(); const r = review(); const team = teamOf([a, r])
@@ -33,13 +48,14 @@ test('independent review: author chain, bad target/dependency/source and cycles 
 
 test('independent review: reassignment retains prior authors; legacy unknown stays unknown', () => {
   const a = { ...writer(), status: 'pending', attempt: 0, writeAuthors: undefined, writeAuthorsComplete: undefined }
-  beginTaskAttempt(a, 'writerA'); invalidateTaskAttempt(a, 'writerB'); beginTaskAttempt(a, 'writerB')
+  baseline(a, 'writerA')
+  beginTaskAttempt(a, 'writerA'); invalidateTaskAttempt(a, 'writerB'); baseline(a, 'writerB'); beginTaskAttempt(a, 'writerB')
   a.status = 'completed'
   assert.deepEqual(a.writeAuthors, ['writerA', 'writerB'])
   assert.equal(a.writeAuthorsComplete, true)
   assert.match(reviewEligibilityError(teamOf([a]), review(), 'writerA'), /authored/)
   const legacy = { ...writer(), writeAuthors: undefined, writeAuthorsComplete: undefined }
-  invalidateTaskAttempt(legacy, 'writerB'); beginTaskAttempt(legacy, 'writerB'); legacy.status = 'completed'
+  invalidateTaskAttempt(legacy, 'writerB'); baseline(legacy, 'writerB'); beginTaskAttempt(legacy, 'writerB'); legacy.status = 'completed'
   assert.equal(legacy.writeAuthorsComplete, false)
   assert.match(reviewEligibilityError(teamOf([legacy]), review()), /unknown historical/)
 })
@@ -375,6 +391,27 @@ test('real tools: create/edit/claim/reassign/completion reject authors atomicall
     await assert.rejects(rt.call('update_task', { task_id: 'E', attempt_id: active.attemptId, status: 'completed', commandsRun: [{ command: 'test', status: 'passed', exitCode: 7 }], changedPaths: ['a.js'] }, rt.agents.get('writerA')), /nonzero/)
     assert.equal((await readTeam(root, team.id)).tasks[0].status, 'in_progress')
   } finally { await rm(workspace, { recursive: true, force: true }) }
+})
+
+test('cancelled writes fail closed on fabricated no-execution and incomplete no-delta evidence', () => {
+  const base = { ...writer(), status: 'cancelled', attempt: 0, findings: undefined, writeLifecycle: lifecycle([{ event: 'created' }, { event: 'cancelled' }]), cancelledWriteAudit: validNoExecution() }
+  const noExecution = canDeclareDelivery(teamOf([base]))
+  assert.equal(noExecution.blockers.some(item => item.includes('cancelled write evidence is not sufficient')), false)
+
+  const forged = { ...base, writeLifecycle: lifecycle([{ event: 'created' }, { event: 'capability-granted', attempt: 1, attemptId: 'cap-1' }, { event: 'cancelled' }]) }
+  assert.match(canDeclareDelivery(teamOf([forged])).blockers.join('\n'), /never-started lifecycle proof/u)
+
+  const delta = { ...writer(), status: 'cancelled', ...validNoDelta() }
+  delta.writeLifecycle = delta.writeLifecycle.filter(event => event.event !== 'writer-quiescent').map((event, index) => ({ ...event, seq: index + 1 }))
+  assert.match(canDeclareDelivery(teamOf([delta])).blockers.join('\n'), /writer quiescence/u)
+})
+
+test('unresolved low findings and ledger integrity failures block delivery', () => {
+  const task = { ...writer(), findings: [{ id: 'LOW-1', severity: 'low', problem: 'small defect', requiredFix: 'fix it', disposition: 'risk-acceptance', dispositionReason: 'accepted for now' }] }
+  const result = canDeclareDelivery(teamOf([task]))
+  assert.match(result.blockers.join('\n'), /finding LOW-1@.*unresolved \[risk-acceptance: accepted for now\]/u)
+  const corrupt = teamOf([task]); corrupt.findingLedgerError = 'sequence gap'
+  assert.match(canDeclareDelivery(corrupt).blockers.join('\n'), /finding ledger integrity error: sequence gap/u)
 })
 
 test('real scheduler: shared review skips author; no candidate never rotates attempts', async () => {

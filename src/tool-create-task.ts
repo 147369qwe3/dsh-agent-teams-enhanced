@@ -4,7 +4,7 @@
  */
 
 import { appendTeamEvent, captainSessionOf } from './events.ts'
-import { assertWritableTeam, normalizeBlankOptionalTaskFields, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
+import { appendWriteLifecycle, assertWritableTeam, normalizeBlankOptionalTaskFields, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
 import { requireToolPolicy } from './tool-policies.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
@@ -198,6 +198,7 @@ export function registerCreateTaskTool(env: ToolEnv): void {
           await validateTaskToolPolicyDurably(ctx, stateRoot, config, captain, fresh, task, 'create', task.assignee)
         }
         fresh.taskSeq += 1
+        if (kind === 'implementation' || kind === 'repair') appendWriteLifecycle(task, 'created', { attempt: 0, owner: task.assignee })
         fresh.tasks.push(task)
         // The durable reader is the primary guard, but persisting a record it
         // would reject takes down every tool for this team on the next read.

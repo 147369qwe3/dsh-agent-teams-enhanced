@@ -26,7 +26,8 @@ import {
 } from './qg-paths.ts'
 import { validateContractCoherence } from './qg-contract.ts'
 import { authorLineage, reviewEligibilityError, supersedes } from './qg-review-chain.ts'
-import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList, openHighFindings } from './qg-shared.ts'
+import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList } from './qg-shared.ts'
+import { findingRevision } from './qg-findings.ts'
 
 /** 完成门禁文案里对默认排除规则的称呼（#177）。 */
 const DEFAULT_RULE_LABEL: Record<DefaultExclusionRule, string> = {
@@ -345,8 +346,24 @@ export function evaluateQualityCompletion(
       }
       if (verdict === undefined) return { ok: false, error: `${kind} cannot complete without verdict=pass` }
       if (verdict !== 'pass') return { ok: false, error: `${kind} with verdict=${verdict} cannot complete` }
-      if (openHighFindings(findings).length > 0) {
-        return { ok: false, error: `${kind} pass cannot leave unresolved high/blocker findings` }
+      if ((findings ?? []).some((finding) => finding.resolved !== true)) {
+        return { ok: false, error: `${kind} pass cannot leave unresolved findings at any severity` }
+      }
+      if ((findings ?? []).some((finding) => finding.resolved === true && finding.resolves === undefined)) {
+        return { ok: false, error: `${kind} cannot mark a finding resolved without an exact resolution binding` }
+      }
+      if (findings?.some(finding => finding.resolved === true) && team !== undefined) {
+        for (const finding of findings.filter(item => item.resolved === true)) {
+          const binding = finding.resolves
+          if (binding === undefined) return { ok: false, error: `${kind} resolution must reference an exact unresolved finding revision and attempt` }
+          const target = team.tasks.find(item => item.id === binding.taskId)
+          const source = target?.findingHistory?.find(event => event.attempt === binding.attempt
+            && event.finding.id === binding.findingId && event.revision === binding.revision && event.action !== 'resolved')
+            ?? target?.findings?.filter(item => item.resolved !== true).find(item => item.id === binding.findingId && findingRevision(item) === binding.revision)
+          if (target === undefined || source === undefined || binding.attempt !== target.attempt) {
+            return { ok: false, error: `${kind} resolution must reference an exact unresolved finding revision and attempt` }
+          }
+        }
       }
     }
     if (nextStatus === 'failed' && (verdict === 'needs_revision' || verdict === 'reject')) {

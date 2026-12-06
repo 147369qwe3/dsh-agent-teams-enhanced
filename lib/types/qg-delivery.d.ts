@@ -62,6 +62,14 @@ export declare function workOrderWarnings(team: TeamState, current: readonly Art
 /** Failed gates with no follow-up at all: work that genuinely remains. */
 export declare function unresolvedGates(team: TeamState): TeamTask[];
 /**
+ * Why this review fails to cover the current revision, or `undefined` when it
+ * does. A review must bind every write it judges, not just the last repair's
+ * subset; the reason names the offending task/path so the captain knows what to
+ * re-review instead of reading one opaque "binding is missing" for every cause
+ * (C3-05: delivery blockers must name the uncovered task id).
+ */
+export declare function reviewCoverageIssue(team: TeamState, review: TeamTask, audit: DeliveryAudit): string | undefined;
+/**
  * Whether the quality gate is in play, as a fact about the team rather than a
  * reading of its subjects. Eleven real teams in two days ran 75 tasks, every
  * one kind=work, and each of them looked finished: the count has to be visible

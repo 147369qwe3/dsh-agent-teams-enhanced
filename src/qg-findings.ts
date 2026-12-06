@@ -5,15 +5,82 @@
 
 import {
   type RepairScopeBasis,
+  type FindingHistoryEvent,
   type ReviewFinding,
+  type TeamState,
   type TeamTask,
 } from './types.ts'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { isDefaultExcludedPath, isDirectoryPattern, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
 import { nonemptyString } from './qg-shared.ts'
 
+export function findingRevision(finding: ReviewFinding): string {
+  return createHash('sha256').update(JSON.stringify({
+    id: finding.id, severity: finding.severity, file: finding.file, line: finding.line,
+    problem: finding.problem, requiredFix: finding.requiredFix,
+  })).digest('hex')
+}
+
+export function recordFindingHistory(task: TeamTask, findings: readonly ReviewFinding[], actor: string): void {
+  const history = task.findingHistory ?? []
+  for (const finding of findings) {
+    const revision = findingRevision(finding)
+    const base = { seq: history.length + 1, attempt: task.attempt, at: Date.now(), actor, finding, revision, eventId: randomUUID() }
+    if (finding.resolved === true && finding.resolves !== undefined) {
+      history.push({ ...base, action: 'resolved', resolvingReviewTaskId: task.id, resolvingReviewAttempt: task.attempt })
+      continue
+    }
+    history.push({ ...base, action: 'observed' })
+    if (finding.disposition !== undefined) {
+      history.push({ ...base, seq: history.length + 1, eventId: randomUUID(), action: finding.disposition === 'defer' ? 'defer-note' : 'risk-acceptance-note' })
+    }
+  }
+  task.findingHistory = history
+}
+
 export function unresolvedFindings(task: TeamTask): ReviewFinding[] {
   return (task.findings ?? []).filter((finding) => finding.resolved !== true)
+}
+
+export interface FindingRecord {
+  taskId: string
+  attempt: number | undefined
+  finding: ReviewFinding
+  revision: string
+}
+
+/** Stable unresolved source records; a newer attempt never erases an older finding. */
+export function findingRecords(team: TeamState, validResolution: (source: FindingRecord, review: TeamTask) => boolean = () => false): FindingRecord[] {
+  const records: FindingRecord[] = []
+  const entries: FindingRecord[] = []
+  const seen = new Set<string>()
+  for (const task of team.tasks) {
+    const observations = task.findingHistory?.filter(event => event.action !== 'resolved')
+      .map(event => ({ attempt: event.attempt, finding: event.finding }))
+      ?? (task.findings ?? []).map(finding => ({ attempt: task.attempt, finding }))
+    for (const entry of observations) {
+      const revision = findingRevision(entry.finding)
+      const key = `${task.id}\0${entry.attempt ?? 'unknown'}\0${entry.finding.id}\0${revision}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      entries.push({ taskId: task.id, attempt: entry.attempt, finding: entry.finding, revision })
+    }
+  }
+  for (const source of entries) {
+    const resolved = team.tasks.some(task => task.status === 'completed' && task.kind === 'review' && task.verdict === 'pass'
+      && task.findings?.some(finding => finding.resolved === true
+        && finding.resolves?.taskId === source.taskId
+        && finding.resolves.attempt === source.attempt
+        && finding.resolves.findingId === source.finding.id
+        && finding.resolves.revision === source.revision
+        && (task.reviewedTaskId === source.taskId || task.sourceTaskId === source.taskId || task.dependencies.includes(source.taskId))
+        && task.reviewedAttempt === (team.tasks.find(item => item.id === source.taskId)?.attempt ?? 0)
+        && task.reviewedArtifacts !== undefined && task.reviewedArtifacts.length > 0
+        && (task.reviewedGaps?.length ?? 0) === 0 && validResolution(source, task)))
+    if (!resolved) records.push(source)
+  }
+  return records
 }
 
 const LINE_ANCHOR_PATTERN = /(?<!\/\/)(?<=[A-Za-z_./\\-][A-Za-z0-9_./\\-]*):\d+(?:-\d+)?\b/gu

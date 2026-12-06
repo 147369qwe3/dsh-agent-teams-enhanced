@@ -14,10 +14,30 @@
  * @module dsh-agent-teams/workspace-audit
  */
 
-import { readArtifactScopes } from './artifacts.ts'
+import { MAX_EXPANDED_ARTIFACTS, readArtifactScopes } from './artifacts.ts'
 import { deliveryArtifactPaths, deliveryScopePatterns } from './quality-gates.ts'
 import type { DeliveryAudit } from './quality-gates.ts'
 import type { ArtifactDigest, ArtifactScopeGap, TeamState } from './types.ts'
+
+/**
+ * Split one accumulated list into reads of at most one expansion cap each.
+ *
+ * {@link MAX_EXPANDED_ARTIFACTS} bounds one read so a single scope cannot walk
+ * an unbounded tree. A team's *accumulated* evidence is not one scope: it is
+ * the union of what every verdict and work order recorded, and a long-lived
+ * team legitimately ends up with more entries than the cap. Handing that union
+ * to a single read made it stop at the cap and report a gap no later review
+ * could clear, because recorded history never shrinks — delivery then stayed
+ * blocked forever over an audit that was merely larger than one read. Each
+ * chunk keeps the per-read bound while every recorded entry still gets read.
+ */
+function chunkPatterns(patterns: readonly string[]): string[][] {
+  const chunks: string[][] = []
+  for (let index = 0; index < patterns.length; index += MAX_EXPANDED_ARTIFACTS) {
+    chunks.push(patterns.slice(index, index + MAX_EXPANDED_ARTIFACTS))
+  }
+  return chunks
+}
 
 /**
  * Read the current workspace bytes a team's recorded verdicts and generated
@@ -29,12 +49,11 @@ import type { ArtifactDigest, ArtifactScopeGap, TeamState } from './types.ts'
  * gap that makes this audit incomplete.
  */
 export function auditTeamWorkspace(workspace: string, team: TeamState): DeliveryAudit {
-  const paths = deliveryArtifactPaths(team)
-  const scopePatterns = deliveryScopePatterns(team)
-  const [pathRead, scopeRead] = readArtifactScopes(workspace, [paths, scopePatterns]) as [
-    { artifacts: ArtifactDigest[]; gaps: ArtifactScopeGap[] },
-    { artifacts: ArtifactDigest[]; gaps: ArtifactScopeGap[] },
-  ]
+  const pathChunks = chunkPatterns(deliveryArtifactPaths(team))
+  const scopeChunks = chunkPatterns(deliveryScopePatterns(team))
+  const reads = readArtifactScopes(workspace, [...pathChunks, ...scopeChunks])
+  const pathReads = reads.slice(0, pathChunks.length)
+  const scopeReads = reads.slice(pathChunks.length)
   const gaps: ArtifactScopeGap[] = []
   const seen = new Set<string>()
   const recordGap = (pattern: string, reason: string): void => {
@@ -43,15 +62,18 @@ export function auditTeamWorkspace(workspace: string, team: TeamState): Delivery
     seen.add(key)
     gaps.push({ pattern, reason })
   }
-  for (const gap of [...pathRead.gaps, ...scopeRead.gaps]) recordGap(gap.pattern, gap.reason)
-  for (const artifact of [...pathRead.artifacts, ...scopeRead.artifacts]) {
+  for (const read of reads) {
+    for (const gap of read.gaps) recordGap(gap.pattern, gap.reason)
+  }
+  const artifacts: ArtifactDigest[] = pathReads.flatMap((read) => read.artifacts)
+  for (const artifact of reads.flatMap((read) => read.artifacts)) {
     // An unreadable path is not a gap in enumeration but a gap in evidence:
     // report it the same way so no surface treats it as a clean read.
     if (artifact.unreadable === true) recordGap(artifact.path, artifact.reason ?? 'path could not be read')
   }
   return {
-    artifacts: pathRead.artifacts,
-    expandedScope: scopeRead.artifacts.map((artifact) => ({ path: artifact.path, present: artifact.present })),
+    artifacts,
+    expandedScope: scopeReads.flatMap((read) => read.artifacts.map((artifact) => ({ path: artifact.path, present: artifact.present }))),
     ...gaps.length === 0 ? {} : { gaps },
   }
 }

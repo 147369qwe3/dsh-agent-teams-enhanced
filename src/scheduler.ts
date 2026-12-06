@@ -37,12 +37,14 @@ import {
   releaseMailboxDelivery,
   withTeamLock,
   writeTeam,
+  setWriteBaseline,
 } from './state.ts'
 import { consultAllowedTools, consultConsumptionOf, consultDispatchGate, consultEnvelopeForMember, consultPromptBlock, consultReferenceIds, filterConsultMessages } from './consult.ts'
 import { clearConsultToolLimit, setConsultToolLimit, consultUsageBaseline, setConsultUsageBaseline, clearConsultUsageBaseline } from './consult-runtime.ts'
 import { sumAssistantUsage, sessionOwnEvents } from './harness-compat.ts'
 import { MEMBER_TOOL_NAMES } from './tool-names.ts'
 import { contractStaleness, isVerdictKind, pendingWriteDependencies, reviewBlocker, taskKindOf, verdictScopePatterns, reviewEligibilityError } from './quality-gates.ts'
+import { WRITE_KINDS } from './qg-kinds.ts'
 import { digestWorkspacePaths, snapshotWorkspacePaths } from './artifacts.ts'
 import type { ConsultEnvelope, TeamMember, TeamState, TeamMessage, TeamTask } from './types.ts'
 
@@ -468,6 +470,16 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
             output: task.output, verdict: task.verdict, findings: task.findings,
             changedPaths: task.changedPaths, acceptanceResults: task.acceptanceResults, commandsRun: task.commandsRun,
           } : undefined
+          if (WRITE_KINDS.includes(taskKindOf(task))) {
+            const scope = task.inScope ?? []
+            if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
+            const snapshot = snapshotWorkspacePaths(workspace, scope)
+            if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
+              throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
+            }
+            setWriteBaseline(task, snapshot, scope, currentMember.name)
+            await writeTeam(stateRoot, fresh)
+          }
           const attemptId = beginTaskAttempt(task, currentMember.name)
           // A verdict must be able to say which revision was on disk when it
           // started, so a review that runs while someone else edits the tree

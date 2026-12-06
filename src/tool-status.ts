@@ -15,6 +15,8 @@ import { participantIdentityOf, requireCaptain, requireFreshParticipant, require
 import { memberOperationParent } from './tools-lifecycle.ts'
 import { renderStatus } from './tools-profile.ts'
 import { type TeamMessage } from './types.ts'
+import { findingRecords } from './qg-findings.ts'
+import { reviewCoverageIssue } from './qg-delivery.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { type JsonValue } from '@deepseek-ai/dsh-util-values'
 import { join } from 'node:path'
@@ -152,7 +154,24 @@ export function registerStatusTool(env: ToolEnv): void {
           : { advisory_drift: advisoryDrift.filter((message) => message.includes(`${task.id} (`)) },
         ...task.landedAt === undefined ? {} : { landed_at: task.landedAt },
         ...task.landedCommit === undefined ? {} : { landed_commit: task.landedCommit },
-        findings_open: (task.findings ?? []).filter((finding) => finding.resolved !== true).length,
+        findings_open: findingRecords(team, (_source, review) => reviewCoverageIssue(team, review, audit) === undefined).filter(record => record.taskId === task.id).length,
+        findings: findingRecords(team, (_source, review) => reviewCoverageIssue(team, review, audit) === undefined).filter(record => record.taskId === task.id).map(record => ({
+          attempt: record.attempt ?? null, revision: record.revision,
+          id: record.finding.id, severity: record.finding.severity, file: record.finding.file ?? null,
+          line: record.finding.line ?? null, problem: record.finding.problem, requiredFix: record.finding.requiredFix,
+          disposition_state: record.finding.disposition ?? 'unnoted', disposition_reason: record.finding.dispositionReason ?? null,
+          resolution_state: 'unresolved-blocking',
+        })),
+        ...(task.cancelledWriteAudit === undefined ? {} : { cancelled_write_audit: {
+          state: task.cancelledWriteAudit.state, scope: task.cancelledWriteAudit.scope ?? [],
+          affected_paths: task.cancelledWriteAudit.affectedPaths ?? [], reason: task.cancelledWriteAudit.reason ?? null,
+          baseline: task.cancelledWriteAudit.baseline === undefined ? null : JSON.parse(JSON.stringify(task.cancelledWriteAudit.baseline)) as JsonValue,
+          final: task.cancelledWriteAudit.final === undefined ? null : JSON.parse(JSON.stringify(task.cancelledWriteAudit.final)) as JsonValue,
+        } }),
+        ...(task.writeLifecycle === undefined ? {} : { write_lifecycle: task.writeLifecycle.map(event => ({
+          seq: event.seq, event: event.event, at: event.at, attempt: event.attempt ?? null,
+          attempt_id: event.attemptId ?? null, owner: event.owner ?? null, scope: event.scope ?? [], snapshot: event.snapshot === undefined ? null : JSON.parse(JSON.stringify(event.snapshot)) as JsonValue,
+        })) }),
         ...task.profileSeedId === undefined ? {} : { seed_id: task.profileSeedId },
         ...task.output !== undefined ? { output: task.output } : {},
           // A bounded task whose budget is invisible will be re-dispatched until

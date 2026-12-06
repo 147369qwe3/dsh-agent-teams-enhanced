@@ -431,6 +431,45 @@ test('#174/#161: the production audit carries current gaps, and an over-cap scop
   }
 })
 
+test('#174: a recorded artifact history longer than the expansion cap is still read completely', {
+  skip: artifacts === undefined ? 'artifacts module missing in this build' : false,
+}, async () => {
+  const root = workspace()
+  try {
+    mkdirSync(join(root, 'many'), { recursive: true })
+    const total = artifacts.MAX_EXPANDED_ARTIFACTS + 25
+    const names = []
+    for (let index = 0; index < total; index += 1) {
+      const name = `many/f${String(index).padStart(4, '0')}.js`
+      names.push(name)
+      writeFileSync(join(root, ...name.split('/')), `export const n = ${index}\n`)
+    }
+    // Each review records far fewer paths than the cap; the accumulated
+    // history is what outgrows it.
+    const recorded = names.map((name) => artifacts.readArtifactScope(root, [name]).artifacts[0])
+    const state = teamWithReview([])
+    const review = {
+      ...state.tasks[1],
+      status: 'completed', verdict: 'pass', findings: [],
+      reviewedTaskId: 't1', reviewedAttempt: 1,
+      reviewedArtifacts: recorded,
+      reviewedScope: names,
+    }
+    const reviewed = { ...state, taskSeq: 2, tasks: [state.tasks[0], review] }
+    const { auditTeamWorkspace } = await import('../lib/workspace-audit.js')
+    const audit = auditTeamWorkspace(root, reviewed)
+    assert.ok(
+      audit.gaps === undefined || audit.gaps.length === 0,
+      `the accumulated history was reported incomplete: ${JSON.stringify(audit.gaps)}`,
+    )
+    assert.equal(audit.artifacts.length, total, 'the audit dropped recorded artifacts beyond the expansion cap')
+    assert.deepEqual(audit.artifacts.map((item) => item.path).sort(), [...names].sort())
+    assert.equal(audit.expandedScope.length, total, 'the audit dropped recorded scope entries beyond the expansion cap')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('#161: an unreadable current artifact makes the production audit incomplete and blocks delivery', {
   skip: artifacts === undefined
     ? 'artifacts module missing in this build'

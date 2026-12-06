@@ -6,6 +6,7 @@
 import {
   type ArtifactDigest,
   type ArtifactScopeGap,
+  type ArtifactSnapshot,
   type TeamState,
   type TeamTask,
 } from './types.ts'
@@ -17,6 +18,7 @@ import { classifyChangedPath, isDirectoryPattern, normalizeWorkspacePath, pathMa
 import { reviewBlocker, reviewEligibilityError, reviewedLineage, reviewedTargetOf } from './qg-review-chain.ts'
 import { dependencyClosureContains } from './qg-shared.ts'
 import { bindsRecordedRevision, boundPaths, verdictBindingIssues, verdictDrift } from './qg-verdict.ts'
+import { findingRecords } from './qg-findings.ts'
 
 export interface DeliveryResult {
   ok: boolean
@@ -164,7 +166,7 @@ export function unresolvedGates(team: TeamState): TeamTask[] {
  * (C3-05: delivery blockers must name the uncovered task id).
  */
 
-function reviewCoverageIssue(team: TeamState, review: TeamTask, audit: DeliveryAudit): string | undefined {
+export function reviewCoverageIssue(team: TeamState, review: TeamTask, audit: DeliveryAudit): string | undefined {
   const eligibility = reviewEligibilityError(team, review, review.assignee, true)
   if (eligibility !== undefined) return eligibility
   const target = reviewedTargetOf(team, review)
@@ -241,9 +243,66 @@ export function qualityGateSummary(team: Pick<TeamState, 'tasks'>): QualityGateS
   }
 }
 
+function completeWriteSnapshot(snapshot: ArtifactSnapshot | undefined, scope: readonly string[] | undefined): boolean {
+  if (snapshot === undefined || scope === undefined || scope.length === 0 || (snapshot.gaps?.length ?? 0) > 0) return false
+  return snapshot.artifacts.every(item => item.unreadable !== true && (!item.present || /^[a-f0-9]{64}$/u.test(item.sha256 ?? '')))
+    && snapshot.artifacts.every((item, index, artifacts) => index === 0 || artifacts[index - 1]!.path < item.path)
+}
+
+function validatedCancelledWriteError(task: TeamTask): string | undefined {
+  const record = task.cancelledWriteAudit
+  const lifecycle = task.writeLifecycle ?? []
+  const attempts = new Set<number>()
+  let previous = 0
+  for (const event of lifecycle) {
+    if (event.seq !== ++previous || !Number.isFinite(event.at) || event.at <= 0 || !['created', 'baseline', 'capability-granted', 'capability-revoked', 'writer-quiescent', 'cancelled'].includes(event.event)) return 'write lifecycle is malformed or incomplete'
+    if (event.attempt !== undefined) attempts.add(event.attempt)
+  }
+  if (record === undefined) return 'cancelled write audit is missing'
+  if (record.state === 'residual-unknown') return record.reason ?? 'cancelled write evidence is unknown'
+  if (record.state === 'audited-no-execution') {
+    const grants = lifecycle.filter(event => event.event === 'capability-granted')
+    const baselines = lifecycle.filter(event => event.event === 'baseline')
+    const created = lifecycle.filter(event => event.event === 'created')
+    const cancelled = lifecycle.filter(event => event.event === 'cancelled')
+    if (grants.length > 0 || baselines.length > 0 || created.length !== 1 || cancelled.length !== 1 || lifecycle.some(event => event.event === 'writer-quiescent' || event.event === 'capability-revoked')) return 'audited-no-execution lacks a consistent never-started lifecycle proof'
+    if (lifecycle.some(event => event.event === 'baseline' || event.event === 'capability-granted')) return 'audited-no-execution conflicts with write lifecycle'
+    return undefined
+  }
+  if (record.state === 'audited-no-delta' || record.state === 'residual-detected') {
+    const baseline = task.writeBaseline
+    if (baseline === undefined || baseline.attempt !== task.attempt || baseline.attemptId === undefined
+      || !completeWriteSnapshot(baseline.snapshot, baseline.scope)
+      || !completeWriteSnapshot(record.baseline, record.scope)
+      || !completeWriteSnapshot(record.final, record.scope)
+      || JSON.stringify(record.scope) !== JSON.stringify(baseline.scope)
+      || lifecycle.filter(event => event.event === 'capability-granted' && event.attemptId === baseline.attemptId).length !== 1
+      || lifecycle.filter(event => event.event === 'capability-revoked' && event.attemptId === baseline.attemptId).length !== 1
+      || lifecycle.filter(event => event.event === 'writer-quiescent' && event.attemptId === baseline.attemptId).length !== 1) return 'cancelled write audit lacks a complete bound baseline, revocation, writer quiescence or stable final snapshot'
+    const baselineSnapshot = record.baseline
+    const finalSnapshot = record.final
+    if (baselineSnapshot === undefined || finalSnapshot === undefined) return 'cancelled write audit is missing a baseline or final snapshot'
+    const before = baselineSnapshot.artifacts
+    const after = finalSnapshot.artifacts
+    const same = before.length === after.length && before.every((item, index) => {
+      const other = after[index]
+      return other !== undefined && item.path === other.path && item.present === other.present && (!item.present || item.sha256 === other.sha256)
+    })
+    const changed = before.filter((item, index) => {
+      const other = after[index]
+      return other === undefined || item.path !== other.path || item.present !== other.present || item.present && item.sha256 !== other.sha256
+    }).map(item => item.path)
+    if (record.state === 'audited-no-delta' && !same) return 'audited-no-delta does not match its snapshots'
+    if (record.state === 'residual-detected' && (same || JSON.stringify([...changed].sort()) !== JSON.stringify([...(record.affectedPaths ?? [])].sort()))) return 'residual-detected paths do not match its snapshots'
+  }
+  return undefined
+}
+
 export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): DeliveryResult {
   const blockers: string[] = []
   const warnings: string[] = []
+  if (team.findingLedgerError !== undefined) blockers.push(`finding ledger integrity error: ${team.findingLedgerError}`)
+  if (team.findingLedgerHead !== undefined && team.tasks.some(task => (task.findingHistory?.length ?? 0) === 0 && (task.findings?.length ?? 0) > 0)) blockers.push('finding ledger cannot reconcile current findings with immutable history')
   if (team.phase === 'staged') blockers.push('team plan is awaiting approval')
   if (team.halted === true) blockers.push('team is halted')
   if (team.escalated === true) blockers.push('team requires escalation resolution')
@@ -252,6 +311,11 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
     if (item.status !== 'completed' && item.status !== 'cancelled') blockers.push(`${item.id} (${taskKindOf(item)}) is not completed`)
   }
   if (team.tasks.length > 0 && team.tasks.every(item => item.status === 'cancelled')) blockers.push('all work was cancelled')
+  for (const record of findingRecords(team, (_source, review) => reviewCoverageIssue(team, review, audit) === undefined)) {
+    const finding = record.finding
+    const note = finding.disposition === undefined ? 'unnoted' : `${finding.disposition}${finding.dispositionReason ? `: ${finding.dispositionReason}` : ''}`
+    blockers.push(`${record.taskId} attempt ${record.attempt ?? 'unknown'} finding ${finding.id}@${record.revision} (${finding.severity}) unresolved [${note}]: ${finding.problem}; requiredFix: ${finding.requiredFix}`)
+  }
   const quality = team.tasks.filter((item) => isQualityKind(taskKindOf(item)))
   const implementations = quality.filter((item) => taskKindOf(item) === 'implementation' || taskKindOf(item) === 'repair')
   const reviews = quality.filter((item) => taskKindOf(item) === 'review')
@@ -268,7 +332,16 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
       if (!hasFollowUpRepair(team, item)) blockers.push(`${item.id} failed without a follow-up repair`)
       continue
     }
-    if (item.status === 'cancelled') continue
+    if (item.status === 'cancelled') {
+      if (kind === 'implementation' || kind === 'repair') {
+        const error = validatedCancelledWriteError(item)
+        if (error !== undefined) blockers.push(`${item.id}: cancelled write evidence is not sufficient (${error})`)
+        else if (item.cancelledWriteAudit?.state === 'residual-detected') blockers.push(`${item.id}: cancelled write left residual paths ${(item.cancelledWriteAudit.affectedPaths ?? []).join(', ') || '(unknown paths)'}; complete and independently review a source-linked repair`)
+      } else if (item.attempt !== undefined && item.attempt > 0) {
+        blockers.push(`${item.id}: cancelled quality task has execution history and no write audit`)
+      }
+      continue
+    }
     blockers.push(`${item.id} (${kind}) is not completed`)
   }
 

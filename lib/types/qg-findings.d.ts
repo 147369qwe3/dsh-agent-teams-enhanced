@@ -2,8 +2,18 @@
  * qg-findings: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
-import { type RepairScopeBasis, type ReviewFinding, type TeamTask } from './types.ts';
+import { type RepairScopeBasis, type ReviewFinding, type TeamState, type TeamTask } from './types.ts';
+export declare function findingRevision(finding: ReviewFinding): string;
+export declare function recordFindingHistory(task: TeamTask, findings: readonly ReviewFinding[], actor: string): void;
 export declare function unresolvedFindings(task: TeamTask): ReviewFinding[];
+export interface FindingRecord {
+    taskId: string;
+    attempt: number | undefined;
+    finding: ReviewFinding;
+    revision: string;
+}
+/** Stable unresolved source records; a newer attempt never erases an older finding. */
+export declare function findingRecords(team: TeamState, validResolution?: (source: FindingRecord, review: TeamTask) => boolean): FindingRecord[];
 /** Repair source: the implementation / previous successful artifact. */
 export interface RepairScope {
     scope?: string[];

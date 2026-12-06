@@ -16,6 +16,7 @@ import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { memberUsesWorktree, worktreePath } from './worktree.ts'
 import { applyQualityFollowUp, parseAcceptanceResults, parseCommandResults, parseFindings } from './tools-quality.ts'
 import { TERMINAL_TASK_STATUSES, type ReviewVerdict, type TeamMessage } from './types.ts'
+import { recordFindingHistory } from './qg-findings.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
@@ -53,6 +54,12 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
             file: { type: 'string' },
             line: { type: 'number' },
             resolved: { type: 'boolean' },
+            disposition: { type: 'string', enum: ['defer', 'risk-acceptance'] },
+            dispositionReason: { type: 'string' },
+            resolves: { type: 'object', additionalProperties: false, properties: {
+              taskId: { type: 'string', required: true }, attempt: { type: 'number', required: true },
+              findingId: { type: 'string', required: true }, revision: { type: 'string', required: true },
+            } },
           },
         },
         description: 'Structured review findings. Required when verdict is needs_revision or reject; each item needs id, severity, problem, and requiredFix.',
@@ -206,7 +213,10 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
         }
         if (args.output !== undefined) task.output = args.output
         if (args.verdict !== undefined) task.verdict = args.verdict as ReviewVerdict
-        if (findings !== undefined) task.findings = findings
+        if (findings !== undefined) {
+          recordFindingHistory(task, findings, identity.name)
+          task.findings = findings
+        }
         if (input.changedPaths !== undefined) task.changedPaths = input.changedPaths
         if (acceptanceResults !== undefined) task.acceptanceResults = acceptanceResults
         if (commandsRun !== undefined) task.commandsRun = commandsRun

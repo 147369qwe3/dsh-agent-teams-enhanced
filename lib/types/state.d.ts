@@ -12,7 +12,7 @@
  * `fs` service offers no directory deletion.
  * @module dsh-agent-teams/state
  */
-import { type TaskStatus, type TeamMessage, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope } from './types.ts';
+import { type TaskStatus, type TeamMessage, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts';
 import { type LeadIdentity } from './lineage.ts';
 export { amendTaskContract, buildCoverageMatrix, canDeclareDelivery, classifyChangedPath, collectChangedPaths, defaultQualityDeliveryGraph, describeQualityLoop, evaluateQualityCompletion, hasValidQualityTaskFields, isQualityKind, isTaskRevision, isValidFindingLine, normalizeBlankOptionalTaskFields, normalizeSentinelNumericTaskFields, pathMatchesScope, planQualityFollowUp, qualityPlanningPrompt, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, } from './quality-gates.ts';
 export type { ContractAmendmentInput } from './quality-gates.ts';
@@ -96,6 +96,8 @@ export declare const TASK_TRANSITIONS: Readonly<Record<TaskStatus, readonly Task
  */
 export declare function transitionError(current: TaskStatus, next: TaskStatus): string | undefined;
 /** Activate the task's current generation for one owner and return its capability id. */
+export declare function appendWriteLifecycle(task: TeamTask, event: WriteLifecycleEvent['event'], details?: Partial<WriteLifecycleEvent>): void;
+export declare function setWriteBaseline(task: TeamTask, snapshot: ArtifactSnapshot, scope: string[], owner: string, workspace?: string): void;
 export declare function activateTaskAttempt(task: TeamTask, assignee: string): string;
 /** Start a fresh task generation for one owner. */
 export declare function beginTaskAttempt(task: TeamTask, assignee: string): string;
@@ -128,6 +130,10 @@ export declare function createTeamDir(stateRoot: string, state: TeamState): Prom
  * @param stateRoot - resolved absolute state root directory.
  * @param teamId - the team's sanitized id.
  */
+export declare function findingLedgerPath(stateRoot: string, teamId: string): string;
+export declare function findingEventKey(event: FindingHistoryEvent): string;
+export declare function reconcileFindingLedger(stateRoot: string, team: TeamState, append: boolean): Promise<string | undefined>;
+export declare function isFindingHistoryEvent(value: unknown): value is FindingHistoryEvent;
 export declare function readTeam(stateRoot: string, teamId: string): Promise<TeamState | undefined>;
 /**
  * Synchronously read one team record while a continuable child is being

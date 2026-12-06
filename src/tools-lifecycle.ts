@@ -4,7 +4,7 @@
 
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { drainMemberChildren } from './harness-compat.ts'
-import { cancelUnfinishedTask, withTeamLock, writeTeam } from './state.ts'
+import { appendWriteLifecycle, cancelUnfinishedTask, withTeamLock, writeTeam } from './state.ts'
 import { requireFreshCaptainTeam, teamLockKey } from './tools-guards.ts'
 import { TERMINAL_TASK_STATUSES, type TeamMember, type TeamState } from './types.ts'
 import { type Context } from '@deepseek-ai/cordis'
@@ -96,6 +96,9 @@ export async function stopTeamMemberActivations(
   signal?: AbortSignal,
 ): Promise<void> {
   const memberIds = members.filter(member => member.id !== '').map(member => member.id as SessionId)
+  // Drain known activations only. An empty or partially identified roster is
+  // normal for deletion and legacy teams; it is not proof of writer quiescence,
+  // and fail-closed audit state is recorded by haltTeamWork instead of thrown.
   if (memberIds.length === 0) return
   // Every supported exact host has targeted recursive drain. Unlike interrupt,
   // it closes admission and clears queued work before awaiting descendants.
@@ -156,11 +159,39 @@ export async function haltTeamWork(input: {
   const haltAnchor = input.captain.id === halted.captainSessionId
     ? input.captain
     : input.ctx.agents.get(halted.captainSessionId as SessionId)
+  // The drain API only covers known child activations. It cannot certify that
+  // every shared-workspace or private-worktree writer in the cohort has stopped,
+  // so a successful drain is not enough evidence for audited-no-delta.
+  let drainSucceeded = false
   if (haltAnchor === undefined) {
     input.ctx.logger.warn(`agent-teams: captain session ${halted.captainSessionId} is not live; member activations of "${halted.teamName}" were not drained from this session`)
   } else {
-    await stopTeamMemberActivations(input.ctx, haltAnchor, halted.members, input.signal)
+    try {
+      await stopTeamMemberActivations(input.ctx, haltAnchor, halted.members, input.signal)
+      drainSucceeded = true
+    } catch (error) {
+      input.ctx.logger.warn(`agent-teams: halt drain incomplete for "${halted.teamName}": ${String(error)}`)
+    }
   }
+  await withTeamLock(teamLockKey(input.stateRoot, input.teamId), async () => {
+    const fresh = await requireFreshCaptainTeam(input.ctx, input.stateRoot, input.teamId, input.captain.id)
+    for (const task of fresh.tasks) {
+      if (task.status !== 'cancelled' || (task.kind !== 'implementation' && task.kind !== 'repair')) continue
+      const scope = task.cancelledWriteAudit?.scope ?? task.writeBaseline?.scope
+      task.cancelledWriteAudit = {
+        state: 'residual-unknown',
+        scope,
+        baseline: task.writeBaseline?.snapshot,
+        reason: drainSucceeded
+          ? 'Known child activations drained, but the runtime cannot prove every shared-workspace and private-worktree writer was quiescent; no final snapshot was used to infer no-delta.'
+          : 'Writer cohort drain was incomplete or could not be proven; no final snapshot was taken.',
+      }
+      if (task.attemptId !== undefined && !task.writeLifecycle?.some(event => event.event === 'capability-revoked' && event.attemptId === task.attemptId)) {
+        appendWriteLifecycle(task, 'capability-revoked', { attempt: task.attempt, attemptId: task.attemptId, owner: task.assignee })
+      }
+    }
+    await writeTeam(input.stateRoot, fresh)
+  })
   // Interrupting a child emits a trailing subagent-settled notification. That
   // notification can start a fresh Captain turn after the first cancellation,
   // so close the stop boundary again once every child activation has drained.
