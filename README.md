@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/distribution-private%20local%20build-B02A2A?style=flat-square" alt="Private local build, never published">
-  <img src="https://img.shields.io/badge/version-0.1.30--enhanced.19-5B4CF0?style=flat-square" alt="Version 0.1.30-enhanced.20">
+  <img src="https://img.shields.io/badge/version-0.1.30--enhanced.20-5B4CF0?style=flat-square" alt="Version 0.1.30-enhanced.20">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0B7285?style=flat-square" alt="MIT license"></a>
 </p>
 
