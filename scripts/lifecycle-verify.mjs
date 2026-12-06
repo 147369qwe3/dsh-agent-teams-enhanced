@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { haltTeamWork, registerAgentTeamsTools } from '../lib/tools.js'
 import { buildActivationDirective, invokedAgentTeamsGoal, invokedAgentTeamsInvocation, installAgentTeamsGestureBoundary, profileCommandName, registerAgentTeamsCommand } from '../lib/command.js'
-import { readArchivedTeam, readMailbox, readTeam, readUnreadMailbox } from '../lib/state.js'
+import { findingLedgerPath, readArchivedTeam, readMailbox, readTeam, readUnreadMailbox } from '../lib/state.js'
 import { assembleTeamSnapshot, collectArchivedTeamsActivity } from '../lib/snapshot.js'
 
 const deliveryHarness = process.argv.includes('--delivery-harness')
@@ -874,6 +874,34 @@ try {
   check('issue159 stale explicit reports are rejected before entering the mailbox', staleReport && !(await readMailbox(stateRoot, 'quality-loop', 'captain')).some(m => m.content === 'old report'))
   const reviewClaim = await call('agent_teams_claim_task', { task_id: review.task_id }, criticMember)
   await call('agent_teams_update_task', { task_id: review.task_id, status: 'in_progress', attempt_id: reviewClaim.attempt_id }, criticMember)
+  // Findings now require an append-only ledger. The first finding observation
+  // for this fresh fixture has no legacy provenance to migrate; seed one exact
+  // immutable observation so the production fail-closed rule stays intact.
+  const { writeFileSync: writeFixtureFile } = await import('node:fs')
+  const { createHash, randomUUID } = await import('node:crypto')
+  const seededFinding = { id: 'C-001', severity: 'high', problem: 'null crash', requiredFix: 'guard empty input', file: 'src/parser.ts' }
+  const seededEvent = {
+    eventId: randomUUID(),
+    ledgerSeq: 1,
+    teamId: 'quality-loop',
+    taskId: review.task_id,
+    seq: 1,
+    attempt: 1,
+    at: Date.now(),
+    actor: 'lifecycle-fixture',
+    action: 'observed',
+    finding: seededFinding,
+    revision: createHash('sha256').update(JSON.stringify({
+      id: seededFinding.id, severity: seededFinding.severity, file: seededFinding.file,
+      line: seededFinding.line, problem: seededFinding.problem, requiredFix: seededFinding.requiredFix,
+    })).digest('hex'),
+  }
+  writeFixtureFile(findingLedgerPath(stateRoot, 'quality-loop'), `${JSON.stringify(seededEvent)}\n`, { encoding: 'utf8', flag: 'wx' })
+  const seededTeam = await readTeam(stateRoot, 'quality-loop')
+  const seededTask = seededTeam.tasks.find(item => item.id === review.task_id)
+  seededTask.findingHistory = [seededEvent]
+  seededTeam.findingLedgerHead = 1
+  writeFixtureFile(join(stateRoot, 'quality-loop', 'team.json'), JSON.stringify(seededTeam, null, 2), 'utf8')
   let needsRevisionCompleteRejected = false
   try {
     await call('agent_teams_update_task', {
