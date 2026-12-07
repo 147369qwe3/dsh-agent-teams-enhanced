@@ -541,6 +541,13 @@ export interface TeamMember {
   capabilitySnapshot?: MemberCapabilitySnapshot
   joinedAt: number
   status: MemberStatus
+  /**
+   * When this row was revived after removal. A removed name stays usable: the
+   * same record becomes active again with role/route/prompt taken from the new
+   * add_member call, so the roster keeps one readable row per name instead of
+   * forking `name-v2`.
+   */
+  revivedAt?: number
   /** Execution admission is closed while a failed/pending handoff is drained. */
   stopping?: boolean
   /**

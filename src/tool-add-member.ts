@@ -19,9 +19,9 @@ export function registerAddMemberTool(env: ToolEnv): void {
   const { config, ctx, scheduler } = env
   ctx.tools.register(defineTool({
     name: 'agent_teams_add_member',
-    description: 'Add a member to the team roster. Planning and idle roster rows do not call a model. After approval, the member session starts with its first ready task or explicit message and remains durable for later work.',
+    description: 'Add a member to the team roster. Adding a name a removed member used revives that record (same row and history, fields taken from this call) instead of creating a duplicate. Planning and idle roster rows do not call a model. After approval, the member session starts with its first ready task or explicit message and remains durable for later work.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Unique member name inside the team.' },
+      name: { type: 'string', required: true, description: 'Unique member name inside the team. A name that only a removed member used revives that member instead of being refused.' },
       role: { type: 'string', description: 'Role of the member (e.g. researcher, engineer, reviewer).' },
       provider: { type: 'string', description: 'Optional LLM provider route. Use only when the user explicitly requests a different provider; requires model. Omit to use the configured member route (memberLlmProvider/memberModel) or the captain\'s current route.' },
       model: { type: 'string', description: 'Optional model override (used verbatim, including any "/" in the id). Omit for the configured memberModel default (paired with memberLlmProvider when set) or the captain\'s current model.' },
@@ -70,7 +70,12 @@ export function registerAddMemberTool(env: ToolEnv): void {
         if (memberKey === CAPTAIN_KEY) {
           throw new Error(`member name "${args.name}" is reserved for the captain`)
         }
-        if (fresh.members.some((candidate) => sanitizeKey(candidate.name) === memberKey)) {
+        // A retired row keeps its name. Adding that same name again revives the
+        // record instead of minting an unreadable `<name>-v2` for the same role:
+        // the team ledger then still reads as the story of one member. An active
+        // duplicate is still refused — two live members must never share a name.
+        const previous = fresh.members.find((candidate) => sanitizeKey(candidate.name) === memberKey)
+        if (previous !== undefined && previous.status !== 'removed') {
           throw new Error(`member name "${args.name}" has already been used in team "${fresh.name}"`)
         }
         if (fresh.members.filter((candidate) => candidate.status !== 'removed').length >= config.maxMembers) {
@@ -114,26 +119,35 @@ export function registerAddMemberTool(env: ToolEnv): void {
         // Creation-time evidence only: later spawn/fallback activity never rewrites it.
         member.capabilitySnapshot = createMemberCapabilitySnapshot(member)
         await validateMemberLlmSelections(ctx, [selection], exec.signal)
-        fresh.members.push(member)
+        // Reviving replaces the retired row in place: same name, same join
+        // history, every editable field taken from this call, so the stored row
+        // is exactly what a fresh add would have produced. The durable child id
+        // stays empty — the retired session must never be resumed (it is on the
+        // deny list) and the next dispatch starts a new one.
+        const stored: TeamMember = previous === undefined
+          ? member
+          : { ...member, name: previous.name, joinedAt: previous.joinedAt, revivedAt: Date.now() }
+        if (previous === undefined) fresh.members.push(stored)
+        else fresh.members[fresh.members.indexOf(previous)] = stored
         await writeTeam(stateRoot, fresh)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/member-added', {
           teamId: fresh.id,
-          memberId: member.id,
-          name: member.name,
-          ...member.role !== undefined ? { role: member.role } : {},
+          memberId: stored.id,
+          name: stored.name,
+          ...stored.role !== undefined ? { role: stored.role } : {},
         })
         return {
-          member_name: member.name,
-          member_id: member.id,
+          member_name: stored.name,
+          member_id: stored.id,
           provider: selection.provider,
           model: selection.model,
           ...selection.reasoningEffort === undefined
             ? {}
             : { reasoning_effort: selection.reasoningEffort },
-          ...member.toolPolicy === undefined ? {} : { tool_policy: member.toolPolicy },
-          ...member.expert === undefined ? {} : { expert: member.expert },
-          ...member.worktree === undefined ? {} : { worktree: member.worktree },
-          status: member.status,
+          ...stored.toolPolicy === undefined ? {} : { tool_policy: stored.toolPolicy },
+          ...stored.expert === undefined ? {} : { expert: stored.expert },
+          ...stored.worktree === undefined ? {} : { worktree: stored.worktree },
+          status: stored.status,
           phase: fresh.phase ?? 'running',
         }
       })

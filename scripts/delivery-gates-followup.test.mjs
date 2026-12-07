@@ -4,6 +4,10 @@
 //  2. 成员被移除后，历史终态 review/任务不再挡住 edit_plan；
 //  3. verify 为空 + rerun_checks 的双向死结（带命令 unknown / 不带命令 missing）；
 //  4. rerun 每命令超时预算（rerun_timeout_ms）的持久化、范围校验与状态回显。
+// 第二轮（同一份文档的后续）另加两类死结：
+//  5. cancelled 记录的「被后续任务完整覆盖」出口：只认 supersedes + completed +
+//     合法 kind + attempt>0 + inScope 超集，其余一切维持原 blocker；
+//  6. 已移除成员的名字可以复活，不再逼出 domain-v2 这类读不懂的名字。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -35,12 +39,21 @@ async function tools(t, { team } = {}) {
     status: 'idle',
     session: { header: { cwd: root }, events: [], append: noop },
   }
+  // add_member resolves the member route from the live captain session; pin one
+  // mock route so the roster tests stay offline.
+  captain.options = { provider: 'mock-provider', model: 'mock-model' }
+  captain.session.requestHeader = () => ({ config: { provider: 'mock-provider', model: 'mock-model' } })
   const ctx = {
     on: () => noop,
     effect: (setup) => setup(),
     logger: { warn: noop, debug: noop },
     tools: { register: (definition) => definitions.set(definition.name, definition) },
     agents: { get: (id) => (id === captain.id ? captain : undefined), list: () => [captain] },
+    llm: {
+      resolveCallConfig: async (request) => request,
+      listModels: async () => [{ id: 'mock-model' }],
+      listProviders: () => [{ id: 'mock-provider' }],
+    },
     subagents: { followup: async () => {}, registerContinuableSetup: () => noop },
   }
   registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} })
@@ -276,6 +289,333 @@ test('cancelled-task blockers are labelled as historical evidence gaps', async (
   const text = JSON.stringify(status)
   assert.equal(text.includes('historical evidence gap'), true)
   assert.equal(text.includes('cancelled write evidence is not sufficient'), true)
+})
+
+// ---------------------------------------------------------------------------
+// 11–19. 「被后续任务覆盖」出口：cancelled 的写证据永远证明不了 no-delta，但
+// 「同一批路径后来被人重做并且完整验证通过」是账本里能查到的事实。只有这个事实
+// 能解除阻断，任何一条条件不满足都维持原来的 fail-closed 文案。
+// ---------------------------------------------------------------------------
+const cancelledTask = (inScope = ['src/a.ts']) => ({
+  id: 't2',
+  subject: 'cancelled write',
+  kind: 'implementation',
+  status: 'cancelled',
+  assignee: 'worker-a',
+  objective: 'ship it',
+  acceptance: ['works'],
+  verify: [OK_CMD],
+  inScope,
+  attempt: 1,
+  dependencies: [],
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+})
+
+const coverTask = (overrides = {}) => ({
+  id: 't19',
+  subject: 'redo the same paths',
+  kind: 'implementation',
+  status: 'completed',
+  assignee: 'worker-a',
+  objective: 'redo it',
+  acceptance: ['works'],
+  verify: [OK_CMD],
+  inScope: ['src/a.ts'],
+  changedPaths: ['src/a.ts'],
+  writeAuthors: ['worker-a'],
+  writeAuthorsComplete: true,
+  attempt: 1,
+  supersedes: ['t2'],
+  dependencies: [],
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  ...overrides,
+})
+
+const coverBoard = (options = {}) => ({
+  id: options.id ?? 'gates-covered',
+  name: 'Covered',
+  captainSessionId: 'captain-gates',
+  createdAt: Date.now(),
+  phase: 'running',
+  taskSeq: 20,
+  members: [{ id: 'member-a', name: 'worker-a', role: 'implementer', status: 'idle', joinedAt: Date.now() }],
+  tasks: [
+    cancelledTask(options.cancelledScope ?? ['src/a.ts']),
+    ...options.cover === null ? [] : [coverTask(options.cover ?? {})],
+  ],
+})
+
+async function deliveryText(t, options) {
+  const { call } = await tools(t, { team: coverBoard(options) })
+  return JSON.stringify(await call('agent_teams_status', {}))
+}
+
+// 11. 等价 inScope：同一条路径，覆盖任务完成并通过 → 不再报 blocker，留痕可读。
+test('a cancelled record covered by a completed task on the same paths stops blocking delivery', async (t) => {
+  const text = await deliveryText(t, {})
+  assert.equal(text.includes('historical evidence gap'), false, text)
+  assert.equal(text.includes('t2 cancelled -> covered by t19'), true, text)
+  // 留痕必须说清「覆盖的是路径，不是那次被取消的写」。
+  assert.match(text, /the cancelled attempt's own write audit stays unproven/u)
+})
+
+// 12. 逐条路径比较，且规范化后等价也算等价（src/./a.ts ≡ src/a.ts）。
+test('scope comparison is per normalized path, not string prefixes', async (t) => {
+  assert.equal((await deliveryText(t, { cover: { inScope: ['./src/a.ts'] } })).includes('historical evidence gap'), false)
+  // 前缀相似但不是同一路径：src/a.tsx 不能覆盖 src/a.ts。
+  assert.equal((await deliveryText(t, { cover: { inScope: ['src/a.tsx', 'src/a.ts'] } })).includes('historical evidence gap'), false)
+  const prefixOnly = await deliveryText(t, { cover: { inScope: ['src/a.tsx'] } })
+  assert.equal(prefixOnly.includes('historical evidence gap'), true, prefixOnly)
+})
+
+// 13. 超集：覆盖任务多声明了路径，仍然覆盖得住（超集即可，不要求相等）。
+test('a superset scope still covers the cancelled record', async (t) => {
+  const text = await deliveryText(t, { cover: { inScope: ['src/a.ts', 'src/b.ts'] } })
+  assert.equal(text.includes('historical evidence gap'), false, text)
+  assert.equal(text.includes('t2 cancelled -> covered by t19'), true, text)
+})
+
+// 14. 子集不算覆盖：覆盖任务只重做了其中一部分路径。
+test('a subset scope leaves the cancelled record blocking delivery', async (t) => {
+  const text = await deliveryText(t, {
+    cancelledScope: ['src/a.ts', 'src/b.ts'],
+    cover: { inScope: ['src/a.ts'], changedPaths: ['src/a.ts'] },
+    id: 'gates-covered-subset',
+  })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('cancelled write evidence is not sufficient'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+// 15. 没有 supersedes 边就不认：时间更晚、路径相同、状态 completed 都不算。
+test('a later task without a supersedes edge never covers a cancelled record', async (t) => {
+  const now = Date.now()
+  const text = await deliveryText(t, {
+    id: 'gates-covered-unlinked',
+    cover: { supersedes: [], createdAt: now + 60_000, updatedAt: now + 60_000 },
+  })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+// 16. 覆盖任务自己没完成（进行中/失败）不算覆盖。
+test('a covering task that is not completed never covers a cancelled record', async (t) => {
+  for (const status of ['pending', 'in_progress', 'failed']) {
+    const text = await deliveryText(t, { id: `gates-covered-${status}`, cover: { status } })
+    assert.equal(text.includes('historical evidence gap'), true, `${status}: ${text}`)
+    assert.equal(text.includes('covered by'), false, status)
+  }
+})
+
+// 17. 覆盖任务的 kind 必须是能重做写入的那几类：verdict 类任务证明不了写。
+test('a covering task with a verdict kind never covers a cancelled write', async (t) => {
+  const text = await deliveryText(t, {
+    id: 'gates-covered-verdict',
+    cover: { kind: 'verification', verdict: 'pass' },
+  })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+// 17b. 两边都没声明路径不算覆盖：空 scope 证明不了任何一条路径被重做过。
+test('an empty declared scope never covers a cancelled record', async (t) => {
+  const text = await deliveryText(t, {
+    id: 'gates-covered-empty',
+    cancelledScope: [],
+    cover: { inScope: [], changedPaths: [] },
+  })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+// 18. attempt 必须存在且 > 0：没有执行记录的任务不能替别人作证。
+test('a covering task without a recorded attempt never covers a cancelled record', async (t) => {
+  for (const attempt of [0, undefined]) {
+    const text = await deliveryText(t, { id: `gates-covered-attempt-${String(attempt)}`, cover: { attempt } })
+    assert.equal(text.includes('historical evidence gap'), true, `${String(attempt)}: ${text}`)
+    assert.equal(text.includes('covered by'), false, String(attempt))
+  }
+})
+
+// 19. 完全没有覆盖任务：维持原 blocker（分类前缀 + 原因都在）。
+test('a cancelled record with no covering task keeps the original blocker', async (t) => {
+  const text = await deliveryText(t, { id: 'gates-covered-none', cover: null })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('cancelled write evidence is not sufficient'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+// ---------------------------------------------------------------------------
+// 19b–19f. 覆盖必须已证「写过」，不能只证「声明过」：delivery 的审计面读的是
+// changedPaths，声明相同但一个字节没写的覆盖任务会把 cancelled 侧声明的路径
+// 从审计里悄悄漏掉。
+// ---------------------------------------------------------------------------
+test('a covering task with no recorded writes never releases a cancelled record', async (t) => {
+  for (const changedPaths of [[], undefined]) {
+    const text = await deliveryText(t, {
+      id: `gates-covered-nowrites-${String(changedPaths?.length)}`,
+      cover: { changedPaths },
+    })
+    assert.equal(text.includes('historical evidence gap'), true, `${String(changedPaths)}: ${text}`)
+    assert.equal(text.includes('cancelled write evidence is not sufficient'), true, text)
+    assert.equal(text.includes('covered by'), false, text)
+  }
+})
+
+test('a covering task whose writes miss the cancelled paths never releases the record', async (t) => {
+  const disjoint = await deliveryText(t, {
+    id: 'gates-covered-disjoint',
+    cancelledScope: ['src/a.ts', 'src/b.ts'],
+    cover: { inScope: ['src/a.ts', 'src/b.ts'], changedPaths: ['src/z.ts'] },
+  })
+  assert.equal(disjoint.includes('historical evidence gap'), true, disjoint)
+  assert.equal(disjoint.includes('covered by'), false, disjoint)
+
+  // 只写了其中一条：另一条路径从头到尾没进过审计，因此仍阻断。
+  const partial = await deliveryText(t, {
+    id: 'gates-covered-partial-writes',
+    cancelledScope: ['src/a.ts', 'src/b.ts'],
+    cover: { inScope: ['src/a.ts', 'src/b.ts'], changedPaths: ['src/b.ts'] },
+  })
+  assert.equal(partial.includes('historical evidence gap'), true, partial)
+  assert.equal(partial.includes('covered by'), false, partial)
+})
+
+test('a covering task that wrote every declared path releases the record and names changedPaths', async (t) => {
+  const text = await deliveryText(t, {
+    id: 'gates-covered-written',
+    cancelledScope: ['src/a.ts', 'src/b.ts'],
+    cover: { inScope: ['src/a.ts', 'src/b.ts'], changedPaths: ['src/b.ts', 'src/a.ts', 'src/extra.ts'] },
+  })
+  assert.equal(text.includes('historical evidence gap'), false, text)
+  assert.equal(text.includes('t2 cancelled -> covered by t19'), true, text)
+  // 留痕要说清依据是实际写入，不是 inScope 声明。
+  assert.match(text, /changedPaths prove it wrote every path t2 declared/u)
+  assert.equal(text.includes('src/a.ts, src/b.ts'), true, text)
+})
+
+test('a cancelled scope holding a directory pattern is never released by inference', async (t) => {
+  const text = await deliveryText(t, {
+    id: 'gates-covered-directory',
+    cancelledScope: ['src/'],
+    cover: { inScope: ['src/'], changedPaths: ['src/a.ts', 'src/b.ts'] },
+  })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('cancelled write evidence is not sufficient'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+test('a cancelled scope holding a glob is never released by inference', async (t) => {
+  const text = await deliveryText(t, {
+    id: 'gates-covered-glob',
+    cancelledScope: ['src/*.ts'],
+    cover: { inScope: ['src/*.ts'], changedPaths: ['src/a.ts', 'src/b.ts'] },
+  })
+  assert.equal(text.includes('historical evidence gap'), true, text)
+  assert.equal(text.includes('covered by'), false, text)
+})
+
+// ---------------------------------------------------------------------------
+// 19g–19h. 保留 scope 形状：目录 scope `src/` 与文件 scope `src` 是两种声明，
+// 不能互认（与 qg-verdict.ts 的末尾斜杠不变量一致）。
+// ---------------------------------------------------------------------------
+test('a directory scope and a file scope never cover each other', async (t) => {
+  // 覆盖侧声明目录、被覆盖侧声明文件：形状不同，不认。
+  const coverDirectory = await deliveryText(t, {
+    id: 'gates-covered-shape-cover-dir',
+    cancelledScope: ['src'],
+    cover: { inScope: ['src/'], changedPaths: ['src'] },
+  })
+  assert.equal(coverDirectory.includes('historical evidence gap'), true, coverDirectory)
+  assert.equal(coverDirectory.includes('covered by'), false, coverDirectory)
+
+  // 被覆盖侧声明目录、覆盖侧声明文件：同样不认。
+  const coverFile = await deliveryText(t, {
+    id: 'gates-covered-shape-cover-file',
+    cancelledScope: ['src/'],
+    cover: { inScope: ['src'], changedPaths: ['src'] },
+  })
+  assert.equal(coverFile.includes('historical evidence gap'), true, coverFile)
+  assert.equal(coverFile.includes('covered by'), false, coverFile)
+
+  // 同一形状（都是文件）仍然认，形状比较没有误伤等价路径。
+  const sameShape = await deliveryText(t, {
+    id: 'gates-covered-shape-same',
+    cancelledScope: ['src/a.ts'],
+    cover: { inScope: ['src/a.ts'], changedPaths: ['src/a.ts'] },
+  })
+  assert.equal(sameShape.includes('historical evidence gap'), false, sameShape)
+})
+
+// ---------------------------------------------------------------------------
+// 20–21. 成员名复活：移除过的名字可以被重新加回来，团队历史仍然读得懂。
+// ---------------------------------------------------------------------------
+const REMOVED_JOINED_AT = 1_712_000_000_000
+
+const reviveBoard = () => ({
+  id: 'gates-revive',
+  name: 'Revive',
+  captainSessionId: 'captain-gates',
+  createdAt: Date.now(),
+  phase: 'running',
+  taskSeq: 0,
+  members: [
+    { id: 'member-a', name: 'worker-a', role: 'implementer', status: 'idle', joinedAt: Date.now() },
+    {
+      id: 'member-old',
+      name: 'domain',
+      role: 'engineer',
+      executionPrompt: 'old prompt',
+      status: 'removed',
+      joinedAt: REMOVED_JOINED_AT,
+    },
+  ],
+  tasks: [],
+})
+
+test('re-adding a removed member name revives that record instead of minting domain-v2', async (t) => {
+  const { call, stateRoot } = await tools(t, { team: reviveBoard() })
+  // 复活之前，移除过的名字不可指派——这正是之前只能起 domain-v2 的死结。
+  await assert.rejects(
+    call('agent_teams_create_task', { subject: 'later work', assignee: 'domain' }),
+    /no active member named/u,
+  )
+
+  const added = await call('agent_teams_add_member', {
+    name: 'domain',
+    role: 'reviewer',
+    executionPrompt: 'new prompt',
+  })
+  assert.equal(added.member_name, 'domain')
+
+  const team = await readTeam(stateRoot, 'gates-revive')
+  const rows = team.members.filter((member) => member.name === 'domain')
+  assert.equal(rows.length, 1, 'the revived member must not appear twice')
+  assert.equal(team.members.length, 2, 'reviving must not add a roster row')
+  const revived = rows[0]
+  assert.equal(revived.status, 'idle')
+  assert.equal(revived.role, 'reviewer')
+  assert.equal(revived.executionPrompt, 'new prompt')
+  assert.equal(revived.joinedAt, REMOVED_JOINED_AT, 'join history is preserved')
+  assert.equal(revived.id, '', 'the retired session id must never be resumed')
+  assert.equal(typeof revived.revivedAt, 'number')
+
+  // 复活后可以正常被指派任务。
+  const assigned = await call('agent_teams_create_task', { subject: 'assigned work', assignee: 'domain' })
+  assert.equal(assigned.assignee, 'domain')
+})
+
+test('an active member name is still refused instead of being revived', async (t) => {
+  const { call, stateRoot } = await tools(t, { team: reviveBoard() })
+  await assert.rejects(
+    call('agent_teams_add_member', { name: 'worker-a', role: 'other' }),
+    /has already been used/u,
+  )
+  const team = await readTeam(stateRoot, 'gates-revive')
+  assert.equal(team.members.filter((member) => member.name === 'worker-a').length, 1)
+  assert.equal(team.members.length, 2)
 })
 
 test('rerun_timeout_ms is persisted, validated and reported', async (t) => {
