@@ -193,6 +193,14 @@ export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new D
 
   lines.push(SUMMARY_HEADER, '')
   lines.push(`**${cell(team.name)}** (\`${cell(team.id)}\`), archived ${archivedAt.toISOString()}.`, '')
+  // This file is bounded and derived; the two records next to it are the
+  // evidence. Name them explicitly so an archive reader never mistakes the
+  // digest for the authoritative history.
+  lines.push(`- archive id: \`${cell(team.id)}\``)
+  lines.push(`- canonical team record: \`archive/${cell(team.id)}/team.json\` (next to this summary; authoritative)`)
+  lines.push(`- canonical finding ledger: \`archive/${cell(team.id)}/finding-dispositions.jsonl\` (next to this summary; authoritative)`)
+  lines.push('- this summary is bounded and derived — the canonical records above decide what happened')
+  lines.push('')
   lines.push('## Overview', '')
   lines.push(`- created: ${iso(team.createdAt)}`)
   lines.push(`- captain session: \`${cell(team.captainSessionId) || 'unknown'}\``)
@@ -243,6 +251,28 @@ export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new D
       }
       lines.push('')
     }
+  }
+
+  // Resolved, withdrawn and superseded revisions are the only durable record of
+  // how a finding was closed. They are not in `task.findings` (which holds the
+  // current set), so a digest that lists only current findings loses the very
+  // audit trail an archive exists to preserve.
+  const dispositionEvents = team.tasks.flatMap((task) => (task.findingHistory ?? [])
+    .filter((event) => event.action === 'resolved' || event.action === 'withdrawn' || event.action === 'superseded')
+    .map((event) => ({ owner: task, event })))
+  if (dispositionEvents.length > 0 || team.findingLedgerHead !== undefined) {
+    lines.push('', '## Finding disposition history', '')
+    lines.push(`- ledger head: ${team.findingLedgerHead === undefined ? 'unknown' : `${team.findingLedgerHead} committed event(s)`}`)
+    const counts = countBy(dispositionEvents, (item) => item.event.action)
+    lines.push(`- recorded dispositions: ${formatCounts(counts, ['resolved', 'withdrawn', 'superseded'])}`)
+    for (const { owner, event } of dispositionEvents.slice(0, 50)) {
+      const revision = event.revision.length > 12 ? `${event.revision.slice(0, 12)}…` : event.revision
+      const review = event.resolvingReviewTaskId === undefined
+        ? ''
+        : ` — resolved by ${cell(event.resolvingReviewTaskId)} attempt ${cell(event.resolvingReviewAttempt ?? 'unknown')}`
+      lines.push(`- ${cell(event.action)} \`${cell(owner.id)}\` attempt ${cell(event.attempt ?? owner.attempt)} ${cell(event.finding.id)}@${cell(revision)} (${cell(event.finding.severity)}): ${truncate(cell(event.finding.problem), 120)}${review}`)
+    }
+    if (dispositionEvents.length > 50) lines.push(`- … +${dispositionEvents.length - 50} more`)
   }
 
   const evidence = team.tasks.flatMap(taskEvidenceLines)

@@ -60,6 +60,14 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
               taskId: { type: 'string', required: true }, attempt: { type: 'number', required: true },
               findingId: { type: 'string', required: true }, revision: { type: 'string', required: true },
             } },
+            withdraws: { type: 'object', additionalProperties: false, properties: {
+              taskId: { type: 'string', required: true }, attempt: { type: 'number', required: true },
+              findingId: { type: 'string', required: true }, revision: { type: 'string', required: true },
+            } },
+            supersedes: { type: 'object', additionalProperties: false, properties: {
+              taskId: { type: 'string', required: true }, attempt: { type: 'number', required: true },
+              findingId: { type: 'string', required: true }, revision: { type: 'string', required: true },
+            } },
           },
         },
         description: 'Structured review findings. Required when verdict is needs_revision or reject; each item needs id, severity, problem, and requiredFix.',

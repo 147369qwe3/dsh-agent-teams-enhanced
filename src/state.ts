@@ -378,7 +378,7 @@ export async function reconcileFindingLedger(stateRoot: string, team: TeamState,
   const newEvents: FindingHistoryEvent[] = []
   for (const task of team.tasks) {
     const history = task.findingHistory ?? (task.findingHistory = [])
-    if (task.findings?.length && !history.some(event => event.action === 'observed' && event.attempt === task.attempt)) {
+    if (task.findings?.length && !history.some(event => (event.action === 'observed' || event.action === 'withdrawn' || event.action === 'superseded') && event.attempt === task.attempt)) {
       return `finding task ${task.id} has current findings without a recorded immutable observation; refusing to synthesize legacy provenance`
     }
     for (const finding of task.findings ?? []) {
@@ -415,7 +415,8 @@ export function isFindingHistoryEvent(value: unknown): value is FindingHistoryEv
     && typeof value['teamId'] === 'string' && typeof value['taskId'] === 'string'
     && (value['attempt'] === undefined || Number.isSafeInteger(value['attempt']))
     && isFiniteNumber(value['at']) && typeof value['actor'] === 'string'
-    && ['observed', 'defer-note', 'risk-acceptance-note', 'resolved'].includes(value['action'] as string)
+    && ['observed', 'defer-note', 'risk-acceptance-note', 'resolved', 'withdrawn', 'superseded'].includes(value['action'] as string)
+    && (value['supersedesEventId'] === undefined || typeof value['supersedesEventId'] === 'string')
     && describeFindingDefect(finding) === undefined && typeof value['revision'] === 'string'
 }
 

@@ -201,6 +201,7 @@ export function renderStatus(value: JsonValue): string {
     deliverable?: boolean
     coverage?: { goal_item: string; status: string; task_ids: string[] }[]
     delivery?: { ok: boolean; blockers: string[]; warnings?: string[] }
+    finding_history?: { total: number; resolved: number; withdrawn: number; superseded: number; next_cursor: number | null }
     closing?: string
     quality?: { gates?: string; gated_tasks?: number; work_tasks?: number; verdicts_on_ungated_tasks?: number }
     warnings?: string[]
@@ -305,6 +306,11 @@ export function renderStatus(value: JsonValue): string {
     ],
     ...team.delivery === undefined ? [] : [
       `Delivery: ${team.delivery.ok ? 'ok' : `blocked (${team.delivery.blockers.join('; ')})`}`,
+    ],
+    // The JSON carries a cursor; the rendered text has to say so, or a captain
+    // reading only this line will believe the visible history is exhaustive.
+    ...team.finding_history === undefined ? [] : [
+      `Finding history: ${team.finding_history.total} event(s) — resolved ${team.finding_history.resolved}, withdrawn ${team.finding_history.withdrawn}, superseded ${team.finding_history.superseded}${team.finding_history.next_cursor === null ? '' : `; next page cursor ${team.finding_history.next_cursor} (call status with findings_cursor)`}`,
     ],
     ...team.closing === undefined ? [] : [`Closing: ${team.closing}`],
     ...(team.delivery?.warnings ?? []).length === 0 ? [] : [

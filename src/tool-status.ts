@@ -27,12 +27,15 @@ export function registerStatusTool(env: ToolEnv): void {
   ctx.tools.register(defineTool({
     name: 'agent_teams_status',
     description: 'Team snapshot: members with live activity and tasks with status/assignee/dependencies/output. Captains also see every team mailbox; members see only their own inbox. Use after mailbox progress deliveries or for an explicit status request. After dispatch, end your turn while members work; do not repeatedly poll.',
-    parameters: {},
+    parameters: {
+      findings_cursor: { type: 'number', description: 'Start index of the immutable finding-history page (0-based; returned as next_cursor). Omit for the first page.' },
+      findings_limit: { type: 'number', description: 'Page size for finding history (1-100, default 20).' },
+    },
     output: {
       schema: { type: 'object', additionalProperties: true, properties: {} },
       render: (_args, value) => [{ type: 'text', text: renderStatus(value) }],
     },
-    async execute(_args, exec) {
+    async execute(args, exec) {
       const caller = requireCaptain(exec)
       const workspace = workspaceOf(caller)
       const stateRoot = stateRootOf(workspace, config)
@@ -218,6 +221,54 @@ export function registerStatusTool(env: ToolEnv): void {
         blockers: [...deliveryCheck.blockers],
         warnings: [...deliveryCheck.warnings],
       }
+      // Immutable finding history is the one place a resolved, withdrawn or
+      // superseded revision survives. Order it by the committed ledger sequence
+      // (falling back to task/seq for a not-yet-reconciled fixture) so the
+      // cursor is stable while events are only ever appended.
+      const historyRows = team.tasks.flatMap((task) => (task.findingHistory ?? []).map((event, index) => ({ task, event, index })))
+        .sort((left, right) => (left.event.ledgerSeq ?? Number.MAX_SAFE_INTEGER) - (right.event.ledgerSeq ?? Number.MAX_SAFE_INTEGER)
+          || left.task.id.localeCompare(right.task.id)
+          || left.event.seq - right.event.seq
+          || left.index - right.index)
+      const historyTotal = historyRows.length
+      const requestedCursor = typeof args.findings_cursor === 'number' && Number.isSafeInteger(args.findings_cursor) && args.findings_cursor > 0 ? args.findings_cursor : 0
+      const cursor = Math.min(requestedCursor, historyTotal)
+      const limit = typeof args.findings_limit === 'number' && Number.isSafeInteger(args.findings_limit) ? Math.min(Math.max(args.findings_limit, 1), 100) : 20
+      const historyPage = historyRows.slice(cursor, cursor + limit)
+      const nextCursor = cursor + historyPage.length < historyTotal ? cursor + historyPage.length : null
+      const findingHistory = {
+        cursor, limit, total: historyTotal, shown: historyPage.length,
+        resolved: historyRows.filter(row => row.event.action === 'resolved').length,
+        withdrawn: historyRows.filter(row => row.event.action === 'withdrawn').length,
+        superseded: historyRows.filter(row => row.event.action === 'superseded').length,
+        next_cursor: nextCursor, has_more: nextCursor !== null,
+        events: historyPage.map(({ task, event }) => ({
+          task_id: task.id,
+          attempt: event.attempt ?? null,
+          event_id: event.eventId,
+          ledger_seq: event.ledgerSeq ?? null,
+          seq: event.seq,
+          action: event.action,
+          at: event.at,
+          actor: event.actor,
+          revision: event.revision,
+          finding: {
+            id: event.finding.id,
+            severity: event.finding.severity,
+            file: event.finding.file ?? null,
+            line: event.finding.line ?? null,
+            problem: event.finding.problem,
+            requiredFix: event.finding.requiredFix,
+            disposition_state: event.finding.disposition ?? 'unnoted',
+            disposition_reason: event.finding.dispositionReason ?? null,
+            resolved: event.finding.resolved === true,
+          },
+          resolving_review: event.resolvingReviewTaskId === undefined
+            ? null
+            : { task_id: event.resolvingReviewTaskId, attempt: event.resolvingReviewAttempt ?? null },
+          supersedes_event_id: event.supersedesEventId ?? null,
+        })),
+      }
       // Whether the quality gate is in play at all is a fact about the team the
       // captain cannot read off a list of subjects: eleven teams in two days ran
       // 75 tasks, all kind=work, and every one of them looked finished. Report
@@ -258,6 +309,7 @@ export function registerStatusTool(env: ToolEnv): void {
         quality,
         coverage,
         delivery,
+        finding_history: findingHistory,
         ...closing === undefined ? {} : { closing },
         ...team.profile === undefined ? {} : {
           profile: {

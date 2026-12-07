@@ -24,8 +24,40 @@ export function findingRevision(finding: ReviewFinding): string {
 
 export function recordFindingHistory(task: TeamTask, findings: readonly ReviewFinding[], actor: string): void {
   const history = task.findingHistory ?? []
+  const priorEvent = (reference: { attempt: number; findingId: string; revision: string }) => history.find((event) => (
+    event.attempt === reference.attempt
+    && event.finding.id === reference.findingId
+    && event.revision === reference.revision
+    && event.action !== 'resolved'
+    && event.action !== 'withdrawn'
+  ))
   for (const finding of findings) {
     const revision = findingRevision(finding)
+    if (finding.withdraws !== undefined) {
+      const prior = priorEvent(finding.withdraws)
+      if (prior === undefined) throw new Error(`finding ${finding.id} cannot withdraw ${finding.withdraws.findingId}@${finding.withdraws.revision}: no matching observation in this task's history`)
+      history.push({
+        seq: history.length + 1, attempt: task.attempt, at: Date.now(), actor, finding, revision,
+        eventId: randomUUID(), action: 'withdrawn', supersedesEventId: prior.eventId,
+      })
+      continue
+    }
+    if (finding.supersedes !== undefined) {
+      const prior = priorEvent(finding.supersedes)
+      if (prior === undefined) throw new Error(`finding ${finding.id} cannot supersede ${finding.supersedes.findingId}@${finding.supersedes.revision}: no matching observation in this task's history`)
+      // One immutable audit marker for the replaced revision, then the new
+      // revision as a fresh observation; neither is ever reported as resolved.
+      history.push({
+        seq: history.length + 1, attempt: prior.attempt, at: Date.now(), actor,
+        finding: prior.finding, revision: prior.revision, eventId: randomUUID(),
+        action: 'superseded', supersedesEventId: prior.eventId,
+      })
+      history.push({
+        seq: history.length + 1, attempt: task.attempt, at: Date.now(), actor, finding, revision,
+        eventId: randomUUID(), action: 'observed',
+      })
+      continue
+    }
     const base = { seq: history.length + 1, attempt: task.attempt, at: Date.now(), actor, finding, revision, eventId: randomUUID() }
     if (finding.resolved === true && finding.resolves !== undefined) {
       history.push({ ...base, action: 'resolved', resolvingReviewTaskId: task.id, resolvingReviewAttempt: task.attempt })
@@ -55,9 +87,28 @@ export function findingRecords(team: TeamState, validResolution: (source: Findin
   const records: FindingRecord[] = []
   const entries: FindingRecord[] = []
   const seen = new Set<string>()
+  const excludedEventIds = new Set<string>()
+  const excludedKeys = new Set<string>()
+  const eventKey = (task: TeamTask, event: FindingHistoryEvent): string => `${task.id}\0${event.attempt ?? 'unknown'}\0${event.finding.id}\0${event.revision}`
+  // Resolve supersede/withdraw links first: each audit marker points at the
+  // exact earlier event, so no observation carrying that identity stays open.
   for (const task of team.tasks) {
-    const observations = task.findingHistory?.filter(event => event.action !== 'resolved')
-      .map(event => ({ attempt: event.attempt, finding: event.finding }))
+    const events = task.findingHistory ?? []
+    const byId = new Map(events.map(event => [event.eventId, event]))
+    for (const event of events) {
+      if (event.supersedesEventId === undefined) continue
+      const prior = byId.get(event.supersedesEventId)
+      if (prior === undefined) continue
+      excludedEventIds.add(prior.eventId)
+      excludedKeys.add(eventKey(task, prior))
+    }
+  }
+  for (const task of team.tasks) {
+    const observations = (task.findingHistory
+      ?.filter(event => (event.action === 'observed' || event.action === 'defer-note' || event.action === 'risk-acceptance-note')
+        && !excludedEventIds.has(event.eventId)
+        && !excludedKeys.has(eventKey(task, event)))
+      .map(event => ({ attempt: event.attempt, finding: event.finding })))
       ?? (task.findings ?? []).map(finding => ({ attempt: task.attempt, finding }))
     for (const entry of observations) {
       const revision = findingRevision(entry.finding)
@@ -74,7 +125,9 @@ export function findingRecords(team: TeamState, validResolution: (source: Findin
         && finding.resolves.attempt === source.attempt
         && finding.resolves.findingId === source.finding.id
         && finding.resolves.revision === source.revision
-        && (task.reviewedTaskId === source.taskId || task.sourceTaskId === source.taskId || task.dependencies.includes(source.taskId))
+        // Only a review of the finding's exact target revision can close it; a
+        // repair's review or a mere dependency edge is not that review.
+        && task.reviewedTaskId === source.taskId
         && task.reviewedAttempt === (team.tasks.find(item => item.id === source.taskId)?.attempt ?? 0)
         && task.reviewedArtifacts !== undefined && task.reviewedArtifacts.length > 0
         && (task.reviewedGaps?.length ?? 0) === 0 && validResolution(source, task)))

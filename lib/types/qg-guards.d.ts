@@ -5,6 +5,8 @@
 import { type AcceptanceResult, type ArtifactDigest, type ArtifactScopeGap, type ArtifactSnapshot, type CommandResult, type ReviewFinding, type TaskEvidence, type TaskRevision, type TeamTask } from './types.ts';
 import { type QualityCompletionUpdate } from './qg-create-completion.ts';
 export declare function isValidFindingLine(value: unknown): value is number;
+/** Exact earlier-finding identity used by `resolves`, `withdraws` and `supersedes`. */
+export declare function isFindingReference(value: unknown): boolean;
 export declare function isReviewFinding(value: unknown): value is ReviewFinding;
 export declare function isAcceptanceResult(value: unknown): value is AcceptanceResult;
 export declare function isCommandResult(value: unknown): value is CommandResult;

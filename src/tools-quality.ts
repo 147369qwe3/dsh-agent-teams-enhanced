@@ -4,6 +4,7 @@
 
 import { isValidFindingLine, planQualityFollowUp } from './state.ts'
 import { memberRuntime } from './tools-profile.ts'
+import { isFindingReference } from './qg-guards.ts'
 import { type AcceptanceResult, type ArtifactSnapshot, type CommandResult, type ReviewFinding, type TaskKind, type TeamMember, type TeamState, type TeamTask } from './types.ts'
 import { join } from 'node:path'
 
@@ -77,6 +78,8 @@ export function parseFindings(value: unknown): ReviewFinding[] | undefined {
       ...raw['disposition'] === 'defer' || raw['disposition'] === 'risk-acceptance' ? { disposition: raw['disposition'] } : {},
       ...typeof raw['dispositionReason'] === 'string' ? { dispositionReason: raw['dispositionReason'] } : {},
       ...typeof raw['resolves'] === 'object' && raw['resolves'] !== null ? { resolves: raw['resolves'] as ReviewFinding['resolves'] } : {},
+      ...isFindingReference(raw['withdraws']) ? { withdraws: raw['withdraws'] as ReviewFinding['withdraws'] } : {},
+      ...isFindingReference(raw['supersedes']) ? { supersedes: raw['supersedes'] as ReviewFinding['supersedes'] } : {},
     }
   })
 }

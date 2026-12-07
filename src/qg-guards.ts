@@ -28,6 +28,15 @@ export function isValidFindingLine(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
+/** Exact earlier-finding identity used by `resolves`, `withdraws` and `supersedes`. */
+export function isFindingReference(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  return nonemptyString(value['taskId'])
+    && Number.isSafeInteger(value['attempt']) && (value['attempt'] as number) >= 0
+    && nonemptyString(value['findingId'])
+    && nonemptyString(value['revision'])
+}
+
 export function isReviewFinding(value: unknown): value is ReviewFinding {
   if (!isRecord(value)) return false
   return nonemptyString(value['id'])
@@ -37,6 +46,10 @@ export function isReviewFinding(value: unknown): value is ReviewFinding {
     && (value['file'] === undefined || nonemptyString(value['file']))
     && (value['line'] === undefined || isValidFindingLine(value['line']))
     && (value['resolved'] === undefined || typeof value['resolved'] === 'boolean')
+    && (value['resolves'] === undefined || isFindingReference(value['resolves']))
+    && (value['withdraws'] === undefined || isFindingReference(value['withdraws']))
+    && (value['supersedes'] === undefined || isFindingReference(value['supersedes']))
+    && !(value['withdraws'] !== undefined && value['supersedes'] !== undefined)
 }
 
 export function isAcceptanceResult(value: unknown): value is AcceptanceResult {

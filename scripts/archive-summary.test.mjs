@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { archiveSummaryMarkdown } from '../lib/archive-summary.js'
-import { createTeamDir, readArchivedTeam, writeArchivedSummary } from '../lib/state.js'
+import { createTeamDir, readArchivedTeam, readTeam, writeArchivedSummary } from '../lib/state.js'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 
 function task(id, status, kind = 'work', extra = {}) {
@@ -133,6 +133,56 @@ test('writeArchivedSummary writes the given text verbatim and reports its path',
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
+})
+
+test('AC-3: the status tool paginates the finding ledger with a stable cursor', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'archive-status-'))
+  const root = join(workspace, '.agent-teams')
+  try {
+    const finding = id => ({ id, severity: 'low', problem: `problem ${id}`, requiredFix: `fix ${id}` })
+    const event = (seq, action, id) => ({
+      eventId: `t1-${seq}`, ledgerSeq: seq, teamId: 'd', taskId: 't1', seq, attempt: 1, at: seq, actor: 'checker',
+      action, finding: finding(id), revision: `rev-${seq}`,
+      ...(action === 'resolved' ? { resolvingReviewTaskId: 'r1', resolvingReviewAttempt: 1 } : {}),
+    })
+    const events = [event(1, 'observed', 'F1'), event(2, 'resolved', 'F2'), event(3, 'withdrawn', 'F3'), event(4, 'observed', 'F4')]
+    const rt = runtime(workspace)
+    await createTeamDir(root, teamState([task('t1', 'completed', 'implementation', { findingHistory: events })]))
+    const stored = await readTeam(root, 'd')
+    await writeFile(join(root, 'd', 'finding-dispositions.jsonl'), `${events.map(item => JSON.stringify(item)).join('\n')}\n`)
+    stored.findingLedgerHead = events.length
+    await writeFile(join(root, 'd', 'team.json'), JSON.stringify(stored, null, 2))
+
+    const first = await rt.call('status', { findings_limit: 2 })
+    assert.equal(first.finding_history.total, 4)
+    assert.equal(first.finding_history.shown, 2)
+    assert.equal(first.finding_history.resolved, 1)
+    assert.equal(first.finding_history.withdrawn, 1)
+    assert.equal(first.finding_history.next_cursor, 2)
+    assert.deepEqual(first.finding_history.events.map(item => item.event_id), ['t1-1', 't1-2'])
+    const second = await rt.call('status', { findings_cursor: first.finding_history.next_cursor, findings_limit: 2 })
+    assert.deepEqual(second.finding_history.events.map(item => item.event_id), ['t1-3', 't1-4'])
+    assert.equal(second.finding_history.next_cursor, null)
+    assert.equal(second.finding_history.has_more, false)
+    assert.match(rt.render('status', first), /Finding history: 4 event\(s\)/u)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('AC-3: the archive summary names the archive id and canonical ledger instead of claiming completeness', () => {
+  const events = [
+    { eventId: 'e1', ledgerSeq: 1, teamId: 'd', taskId: 't1', seq: 1, attempt: 1, at: 1, actor: 'checker', action: 'observed', finding: { id: 'F1', severity: 'high', problem: 'open', requiredFix: 'fix' }, revision: 'rev-1' },
+    { eventId: 'e2', ledgerSeq: 2, teamId: 'd', taskId: 't1', seq: 2, attempt: 2, at: 2, actor: 'checker', action: 'withdrawn', finding: { id: 'F1', severity: 'high', problem: 'open', requiredFix: 'fix' }, revision: 'rev-1' },
+  ]
+  const text = archiveSummaryMarkdown({ ...teamState([task('t1', 'completed', 'implementation', { attempt: 2, findingHistory: events })]), findingLedgerHead: 2 })
+  assert.match(text, /archive id: `d`/u)
+  assert.match(text, /canonical team record: `archive\/d\/team\.json`/u)
+  assert.match(text, /canonical finding ledger: `archive\/d\/finding-dispositions\.jsonl`/u)
+  assert.match(text, /^## Finding disposition history/mu)
+  assert.match(text, /ledger head: 2 committed event\(s\)/u)
+  assert.match(text, /recorded dispositions: withdrawn 1/u)
+  assert.ok(text.length <= 24_000)
 })
 
 /** Minimal real tool host, the same shape the quality-gate suites use. */

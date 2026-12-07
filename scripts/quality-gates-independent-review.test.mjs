@@ -4,6 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { reviewEligibilityError, reviewBlocker, validateCreateTask, evaluateQualityCompletion, canDeclareDelivery, planQualityFollowUp, verdictScopePatterns } from '../lib/quality-gates.js'
+import { reviewCoverageIssue } from '../lib/qg-delivery.js'
+import { findingRecords, findingRevision, recordFindingHistory } from '../lib/qg-findings.js'
 import { beginTaskAttempt, invalidateTaskAttempt, createTeamDir, readTeam, writeTeam, setWriteBaseline } from '../lib/state.js'
 import { installTeamScheduler } from '../lib/scheduler.js'
 import { registerAgentTeamsTools } from '../lib/tools.js'
@@ -403,7 +405,7 @@ test('cancelled writes fail closed on fabricated no-execution and incomplete no-
 
   const delta = { ...writer(), status: 'cancelled', ...validNoDelta() }
   delta.writeLifecycle = delta.writeLifecycle.filter(event => event.event !== 'writer-quiescent').map((event, index) => ({ ...event, seq: index + 1 }))
-  assert.match(canDeclareDelivery(teamOf([delta])).blockers.join('\n'), /writer quiescence/u)
+  assert.match(canDeclareDelivery(teamOf([delta])).blockers.join('\n'), /cannot be proven from the host APIs/u)
 })
 
 test('unresolved low findings and ledger integrity failures block delivery', () => {
@@ -429,4 +431,87 @@ test('real scheduler: shared review skips author; no candidate never rotates att
     assert.equal((await readTeam(root, team.id)).tasks[1].attempt, 0)
     assert.match(reviewBlocker(current, current.tasks[1]), /no independent/)
   } finally { await rm(workspace, { recursive: true, force: true }) }
+})
+
+/** AC-4: no bypass may bind a review to a target it did not actually cover. */
+function coverageTeam(reviewExtra, audit, targetExtra = {}) {
+  const target = {
+    id: 'i1', subject: 'i1', kind: 'implementation', status: 'completed', dependencies: [], attempt: 1,
+    createdAt: 0, updatedAt: 1, assignee: 'writerA', writeAuthors: ['writerA'], writeAuthorsComplete: true,
+    inScope: ['src/a.ts'], changedPaths: ['src/a.ts'], ...targetExtra,
+  }
+  const review = {
+    id: 'r1', subject: 'r1', kind: 'review', status: 'completed', dependencies: ['i1'], attempt: 1,
+    createdAt: 0, updatedAt: 1, assignee: 'checker', verdict: 'pass', reviewedTaskId: 'i1', reviewedAttempt: 1,
+    reviewedArtifacts: [artifact('src/a.ts')], ...reviewExtra,
+  }
+  return { team: { id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, members: [{ ...member('checker'), status: 'active' }], tasks: [target, review] }, review }
+}
+
+test('AC-4: a wildcard scope is rejected instead of binding a phantom path', () => {
+  const { team, review } = coverageTeam({ reviewedScope: ['lib/**'], reviewedArtifacts: [artifact('lib/**')] }, { artifacts: [artifact('lib/**')] }, { inScope: ['lib/**'], changedPaths: [] })
+  const issue = reviewCoverageIssue(team, review, { artifacts: [artifact('lib/**')] })
+  assert.ok(issue, 'a literal `lib/**` scope must not bind anything')
+  assert.match(issue, /wildcard|glob|concrete/iu)
+})
+
+test('AC-4: a directory scope must have been enumerated into concrete files', () => {
+  const { team, review } = coverageTeam({ reviewedScope: ['src/'], reviewedArtifacts: [artifact('src/a.ts')] }, { artifacts: [artifact('src/a.ts')] }, { inScope: ['src/'], changedPaths: [] })
+  assert.match(reviewCoverageIssue(team, review, { artifacts: [artifact('src/a.ts')] }), /never enumerated/iu)
+  assert.match(reviewCoverageIssue(team, review, { artifacts: [artifact('src/a.ts')], expandedScope: [artifact('src/b.ts')] }), /src\/b\.ts.*never (bound|reviewed)/u)
+})
+
+test('AC-4: only reviewedTaskId===source.task.id may close a finding', () => {
+  const finding = { id: 'F1', severity: 'high', problem: 'still open', requiredFix: 'fix it' }
+  const sourceEvent = { eventId: 'r1-e1', seq: 1, attempt: 1, at: 1, actor: 'checker', action: 'observed', finding, revision: findingRevision(finding) }
+  const impl = { id: 'i1', subject: 'i1', kind: 'implementation', status: 'completed', dependencies: [], attempt: 1, createdAt: 0, updatedAt: 1, assignee: 'writerA', writeAuthors: ['writerA'], writeAuthorsComplete: true, inScope: ['src/a.ts'], changedPaths: ['src/a.ts'] }
+  const sourceReview = { id: 'r1', subject: 'r1', kind: 'review', status: 'completed', dependencies: ['i1'], attempt: 1, createdAt: 0, updatedAt: 1, assignee: 'checker', verdict: 'needs_revision', reviewedTaskId: 'i1', reviewedAttempt: 1, findings: [finding], findingHistory: [sourceEvent] }
+  const resolved = { ...finding, resolved: true, resolves: { taskId: 'r1', attempt: 1, findingId: 'F1', revision: findingRevision(finding) } }
+  const closing = extra => ({ ...sourceReview, id: 'r2', verdict: 'pass', reviewedTaskId: 'r1', reviewedArtifacts: [artifact('src/a.ts')], findings: [resolved], findingHistory: [{ eventId: 'r2-e1', seq: 1, attempt: 1, at: 2, actor: 'checker', action: 'resolved', finding: resolved, revision: findingRevision(finding), resolvingReviewTaskId: 'r2', resolvingReviewAttempt: 1 }], ...extra })
+  const team = tasks => ({ id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, members: [{ ...member('checker'), status: 'active' }], tasks })
+  // sourceTaskId and dependency links are not bindings: the review must target the finding's task.
+  assert.equal(findingRecords(team([impl, sourceReview, closing({ sourceTaskId: 'r1', reviewedTaskId: 'i1', dependencies: ['r1'] })]), () => true).length, 1)
+  assert.equal(findingRecords(team([impl, sourceReview, closing({ reviewedTaskId: 'r1', dependencies: ['r1'] })]), () => true).length, 0)
+})
+
+test('AC-1: only audited-no-execution and residual-unknown are accepted for cancelled writes', () => {
+  const started = [
+    { seq: 1, event: 'created', at: 1 },
+    { seq: 2, event: 'baseline', at: 2 },
+    { seq: 3, event: 'capability-granted', at: 3, attemptId: 'a' },
+    { seq: 4, event: 'capability-revoked', at: 4 },
+    { seq: 5, event: 'cancelled', at: 5 },
+  ]
+  const neverStarted = [{ seq: 1, event: 'created', at: 1 }, { seq: 2, event: 'cancelled', at: 2 }]
+  const task = (writeLifecycle, cancelledWriteAudit) => ({ id: 'i1', subject: 'i1', kind: 'implementation', status: 'cancelled', dependencies: [], attempt: 1, createdAt: 0, updatedAt: 1, writeLifecycle, cancelledWriteAudit })
+  const team = cancelledWriteAudit => ({ id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, members: [], tasks: [task(started, cancelledWriteAudit)] })
+  const quiescent = { state: 'audited-no-delta', scope: ['src/a.ts'], baseline: { at: 2, artifacts: [artifact('src/a.ts')] }, final: { at: 4, artifacts: [artifact('src/a.ts')] } }
+  const blocked = canDeclareDelivery(team(quiescent))
+  assert.ok(blocked.blockers.some(item => /only audited-no-execution and residual-unknown are accepted/u.test(item)), blocked.blockers.join('; '))
+  const unknown = canDeclareDelivery(team({ state: 'residual-unknown', reason: 'writer cohort not proven' }))
+  assert.ok(unknown.blockers.some(item => /cancelled write evidence is not sufficient \(writer cohort not proven\)/u.test(item)), unknown.blockers.join('; '))
+  const never = canDeclareDelivery({ id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, members: [], tasks: [task(neverStarted, { state: 'audited-no-execution' })] })
+  assert.ok(!never.blockers.some(item => /cancelled write evidence/u.test(item)), never.blockers.join('; '))
+})
+
+test('AC-4: withdraw and supersede leave audit markers and never fabricate a resolution', () => {
+  const f1 = { id: 'F1', severity: 'high', problem: 'first wording', requiredFix: 'fix it' }
+  const task = { id: 'r1', subject: 'r1', kind: 'review', status: 'in_progress', dependencies: [], attempt: 1, createdAt: 0, updatedAt: 1, findingHistory: [], findings: [f1] }
+  recordFindingHistory(task, [f1], 'checker')
+  const withdrawal = { ...f1, withdraws: { taskId: 'r1', attempt: 1, findingId: 'F1', revision: findingRevision(f1) } }
+  recordFindingHistory(task, [withdrawal], 'checker')
+  assert.deepEqual(task.findingHistory.map(event => event.action), ['observed', 'withdrawn'])
+  assert.equal(task.findingHistory[1].supersedesEventId, task.findingHistory[0].eventId)
+  const f2 = { ...f1, problem: 'second wording' }
+  const replacement = { ...f2, supersedes: { taskId: 'r1', attempt: 1, findingId: 'F1', revision: findingRevision(f1) } }
+  recordFindingHistory(task, [replacement], 'checker')
+  assert.deepEqual(task.findingHistory.map(event => event.action), ['observed', 'withdrawn', 'superseded', 'observed'])
+  assert.equal(task.findingHistory.some(event => event.action === 'resolved'), false)
+  // The replaced/withdrawn revisions never stay open; only the newest revision does.
+  const team = { id: 'r1', name: 'r1', captainSessionId: 'captain', createdAt: 0, members: [], tasks: [task] }
+  const open = findingRecords(team)
+  assert.equal(open.length, 1)
+  assert.equal(open[0].revision, findingRevision(f2))
+  // An unknown withdraw/supersede reference is refused instead of silently ignored.
+  assert.throws(() => recordFindingHistory({ ...task, findingHistory: [] }, [withdrawal], 'checker'), /no matching observation/u)
 })

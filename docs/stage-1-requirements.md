@@ -189,3 +189,38 @@ T14 的结构化结果记录了一个 blocker finding `R1`，没有 2 High + 5 M
 | legacy state / no TTY | 旧 findings 无处置，旧 attempt missing，TTY/input disabled | 兼容读取；旧 unresolved finding 按未处置处理并阻断；无临时 prompt/交互也不会被误判接受 |
 
 除上述情境外，实施前的独立评审至少检查：quiescence 是否覆盖所有 cancellation entry points；snapshot 绑定 task attempt/冻结路径；取消修复 review 是否严格用现有 source/dependency lineage；同一 finding resolver 是否用于状态/显示/gate/archive；账本故障是否 fail closed；实现是否遵守所有 unresolved finding 均阻断及处置注记不得豁免的既定规则。
+
+## 9. 方案 A 的实施边界（2026-12-07）
+
+用户选定方案 A：旧团队只归档留档，不宣称关闭；本阶段在一个新的实现任务里收紧既有 resolver，并把可证明的边界写死。以下记录本轮实际实现与**未**实现的内容，避免下游把部分实现误读为全量承诺。
+
+### 9.1 200 路径上限与工作区
+
+- 团队工作区固定为 `D:\dsh开发`；实现范围是 57 条显式路径，全部以 `agent-teams-plugin/` 前缀、相对团队工作区。
+- `MAX_EXPANDED_ARTIFACTS = 200` 是硬预算：显式路径与目录展开共享同一预算，超出即产生 gap，写能力发放（claim）会因 gaps 拒绝。实现轮禁止通配符与目录 scope；若必须覆盖目录，只能使用展开后小于 200 的目录尾斜杠，并在 claim 前用同一快照函数自检 `gaps` 为空。
+- 证据链新增 `lib/workspace-audit.js`（`auditTeamWorkspace`）与 `lib/artifacts.js` 的 `snapshotWorkspacePaths` 同一套 200-cap 语义；`agent-teams-plugin/lib/git-artifact-stamp.json` 随 build 更新，用于复核生成物与源码一致。
+- 历史教训：`lib/**` 是字面量而非 glob，曾被当成“已绑定”的幻影路径；现在 `qg-findings`/`qg-delivery` 显式拒绝通配 scope，目录 scope 必须先枚举为具体文件再绑定。
+
+### 9.2 AC-1 / AC-2 的降级
+
+- **AC-1（残留完整性）**：本轮只保留两种可判定状态——`audited-no-execution`（created/cancelled 连续、无 grant/baseline/revoke）与 `residual-unknown`（fail closed，附原因）。`audited-no-delta` 与 `residual-detected` 不再由当前宿主 API 证明：没有 workspace 租约、没有 writer 枚举/写入事件 API，drain 只覆盖已知 child activation（`src/harness-compat.ts:730-754`），因此不存在能证明“writer cohort 已 quiescent”的生产者。任何声称完成 quiescence 或 final comparison 的 audit 记录都会被 `validatedCancelledWriteError` 以“cannot be proven from the host APIs”拒绝；`writer-quiescent` 事件仍保留在类型中供未来宿主 API 使用，但当前实现不写入。
+- **AC-2（从未启动）**：`attempt === 0` 不是单字段证明；分类只依赖从任务创建到取消的完整、连续、持久的 lifecycle/capability 记录，且取消任务不得保留 baseline/capability。缺记录、断序、legacy 来源不明一律 `residual-unknown`。
+- 宿主 API 缺口（需要平台侧新增，插件无法自查）：workspace 级租约/代际、writer 生命周期事件、可枚举 agent→workspace 的注册表、可等待的 quiescence API。缺这些时，AC-1 的 no-delta/detected 与 AC-2 的“关联 writer 未启动”都只能 fail closed。
+
+### 9.3 ledger 崩溃与截断
+
+- 读路径 fail closed：截断行、坏 JSON、`ledgerSeq` 缺口、重复 `eventId`、`teamId` 不匹配、head 不匹配都让 `readTeam` 返回 `findingLedgerError`，`writeTeam` 与交付判定拒绝继续。
+- 修复只做 `truncate-to-head`：`scripts/legacy-finding-ledger-repair.mjs --truncate-to-head [--apply]` 先校验前 `head` 行（JSON、序号、teamId），再删除 head 之后未提交的尾部；dry-run 只报告，`--apply` 备份为 `<ledger>.pre-truncate.bak` 后原子替换。它不新增事件、不合成 resolution、不修改 team.json。
+- 明确的非承诺：不承诺断电级持久（无 fsync/fdatasync），不承诺在 ledger 与 team.json 之间做两阶段提交；崩溃窗口由“head 不匹配即 fail closed + truncate-to-head”覆盖，而不是由数据库语义覆盖。
+- 进程级故障注入（AC-5）：测试在真实进程边界 `SIGKILL` 一个刚 append 完 ledger、尚未写 team.json 的子进程，断言 `readTeam` 报 head mismatch、`truncate-to-head` 可恢复；不使用 sleep 猜测时序。
+
+### 9.4 AC-3 / AC-4 的实现
+
+- **AC-3（状态/归档）**：`status` 输出顶层 `finding_history`，按 `(ledgerSeq ?? MAX_SAFE_INTEGER, taskId, seq)` 稳定排序，支持 `findings_cursor` + `findings_limit` 分页，返回 total/shown/resolved/withdrawn/superseded/next_cursor/has_more。归档摘要新增 `archive id`、canonical team.json 与 canonical `finding-dispositions.jsonl` 路径，以及 `## Finding disposition history` 段（ledger head、resolved/withdrawn/superseded 计数、最多 50 条事件、明确标注派生与非完整）。
+- **AC-4（finding 关闭）**：只有 `review.reviewedTaskId === source.task.id` 的 completed review 能关闭该 finding；`sourceTaskId` 与 `dependencies` 不再构成绑定旁路；review 必须绑定 source 的当前 attempt 与 artifacts、无 gaps。新增可审计的 `withdraws`（撤回自己历史中的未解决项）与 `supersedes`（精确取代旧 revision，旧事件标 `superseded`、新 revision 记 `observed`），两者都要求精确引用、只能作用于本 task 历史，并在完成 verdict 时再次校验。被 supersede/withdraw 的旧事件仍保留在 ledger，不在 status/resolution 中重复出现。
+- 旧团队 `stage1-delivery-confidence` 只归档、不宣称任何 finding 已关闭；本阶段产出不得被解读为旧团队的合法放行。
+
+### 9.5 验证
+
+- `pnpm build`；`pnpm verify:quality-gates`；`node --test scripts/archive-summary.test.mjs scripts/attempt-retention.test.mjs scripts/quality-gates-work-order.test.mjs scripts/quality-gates-independent-review.test.mjs scripts/legacy-finding-ledger-repair.test.mjs`；`node scripts/readme-version.mjs`。
+- 版本号、README 与 `docs/research-*.md` 不在本轮范围内。

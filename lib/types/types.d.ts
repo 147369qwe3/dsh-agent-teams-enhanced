@@ -21,6 +21,13 @@ export declare const REVIEW_VERDICTS: readonly ReviewVerdict[];
 /** Finding severity used by review / requirements output. */
 export type FindingSeverity = 'low' | 'medium' | 'high' | 'blocker';
 export declare const FINDING_SEVERITIES: readonly FindingSeverity[];
+/** Exact identity of one earlier finding event. */
+export interface FindingReference {
+    taskId: string;
+    attempt: number;
+    findingId: string;
+    revision: string;
+}
 /** One structured review finding. */
 export interface ReviewFinding {
     /** Stable id, for example `SEC-001`. */
@@ -35,12 +42,17 @@ export interface ReviewFinding {
     disposition?: 'defer' | 'risk-acceptance';
     dispositionReason?: string;
     /** Exact prior finding identity closed by a later review; validated by delivery. */
-    resolves?: {
-        taskId: string;
-        attempt: number;
-        findingId: string;
-        revision: string;
-    };
+    resolves?: FindingReference;
+    /**
+     * Withdraw this exact earlier revision of the same task. Recorded as an
+     * auditable `withdrawn` event; it is never reported as resolved.
+     */
+    withdraws?: FindingReference;
+    /**
+     * Replace this exact earlier revision of the same task with this finding.
+     * Recorded as an auditable `superseded` event plus a fresh observation.
+     */
+    supersedes?: FindingReference;
 }
 export interface FindingHistoryEvent {
     eventId: string;
@@ -51,11 +63,13 @@ export interface FindingHistoryEvent {
     attempt?: number;
     at: number;
     actor: string;
-    action: 'observed' | 'defer-note' | 'risk-acceptance-note' | 'resolved';
+    action: 'observed' | 'defer-note' | 'risk-acceptance-note' | 'resolved' | 'withdrawn' | 'superseded';
     finding: ReviewFinding;
     revision: string;
     resolvingReviewTaskId?: string;
     resolvingReviewAttempt?: number;
+    /** The earlier event this withdrawal/supersede replaces; immutable audit link. */
+    supersedesEventId?: string;
 }
 export type CancelledWriteState = 'audited-no-execution' | 'audited-no-delta' | 'residual-detected' | 'residual-unknown';
 export interface WriteLifecycleEvent {

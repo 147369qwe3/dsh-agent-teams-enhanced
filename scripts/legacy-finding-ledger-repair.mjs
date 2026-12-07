@@ -10,6 +10,14 @@
  * Usage:
  *   node scripts/legacy-finding-ledger-repair.mjs --team-dir <dir>
  *   node scripts/legacy-finding-ledger-repair.mjs --team-dir <dir> --apply
+ *   node scripts/legacy-finding-ledger-repair.mjs --team-dir <dir> --truncate-to-head [--apply]
+ *
+ * `--truncate-to-head` is the recovery path for a ledger whose tail was
+ * appended but whose team record never committed the new head (for example a
+ * process killed between the ledger append and the team.json rename). It only
+ * removes lines beyond the committed `findingLedgerHead`; it never invents an
+ * event, a resolution, or a head, and it refuses when the committed prefix is
+ * itself malformed.
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -23,9 +31,11 @@ function fail(message) {
 const args = process.argv.slice(2)
 let teamDir
 let apply = false
+let truncateToHead = false
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--team-dir') teamDir = args[++i]
   else if (args[i] === '--apply') apply = true
+  else if (args[i] === '--truncate-to-head') truncateToHead = true
   else { fail(`unknown argument ${args[i]}`); process.exit(1) }
 }
 if (!teamDir) { fail('--team-dir is required'); process.exit(1) }
@@ -42,6 +52,42 @@ function revision(finding) {
     id: finding.id, severity: finding.severity, file: finding.file, line: finding.line,
     problem: finding.problem, requiredFix: finding.requiredFix,
   })).digest('hex')
+}
+
+// Recovery mode runs before the legacy-bootstrap guards: it exists precisely
+// for a team that already has a ledger and a committed head.
+if (truncateToHead) {
+  if (team.findingLedgerHead === undefined) { fail('team has no committed finding ledger head to truncate to'); process.exit(1) }
+  if (!existsSync(ledgerPath)) { fail(`missing ${ledgerPath}`); process.exit(1) }
+  const head = team.findingLedgerHead
+  const raw = readFileSync(ledgerPath, 'utf8')
+  const lines = raw.split(/\r?\n/u).filter(Boolean)
+  if (lines.length <= head) { fail(`ledger has ${lines.length} line(s); nothing beyond committed head ${head} to truncate`); process.exit(1) }
+  for (let index = 0; index < head; index += 1) {
+    try {
+      const event = JSON.parse(lines[index])
+      if (event.ledgerSeq !== index + 1 || event.teamId !== (team.id ?? teamId)) {
+        fail(`ledger line ${index + 1} does not match the committed head; refusing to truncate`)
+        process.exit(1)
+      }
+    } catch {
+      fail(`ledger line ${index + 1} is malformed; refusing to truncate a ledger whose committed prefix is invalid`)
+      process.exit(1)
+    }
+  }
+  const removed = lines.length - head
+  console.log(JSON.stringify({
+    teamId: team.id ?? teamId, mode: 'truncate-to-head', head,
+    before: lines.length, after: head, removed, ledgerPath, apply,
+  }, null, 2))
+  if (!apply) process.exit(0)
+  const backupPath = `${ledgerPath}.pre-truncate.bak`
+  if (!existsSync(backupPath)) writeFileSync(backupPath, raw, 'utf8')
+  const tempLedger = `${ledgerPath}.tmp`
+  writeFileSync(tempLedger, lines.slice(0, head).join('\n') + '\n', { encoding: 'utf8' })
+  renameSync(tempLedger, ledgerPath)
+  console.log(`truncated: removed ${removed} line(s) beyond head ${head}; backup at ${backupPath}`)
+  process.exit(0)
 }
 
 if (team.findingLedgerHead !== undefined) { fail('team already has a finding ledger head'); process.exit(1) }
