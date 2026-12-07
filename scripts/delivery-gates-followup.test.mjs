@@ -60,7 +60,7 @@ async function tools(t, { team } = {}) {
   const stateRoot = join(root, '.agent-teams')
   if (team !== undefined) await createTeamDir(stateRoot, team)
   const call = (name, args) => definitions.get(name).execute(args, { agent: captain, signal: new AbortController().signal })
-  return { root, stateRoot, call }
+  return { root, stateRoot, call, definitions }
 }
 
 const observation = (eventId) => ({
@@ -635,4 +635,26 @@ test('rerun_timeout_ms is persisted, validated and reported', async (t) => {
     bad.call('agent_teams_create', { name: 'timeout-bad', rerun_timeout_ms: 1_000 }),
     /rerun_timeout_ms is out of range/u,
   )
+})
+
+// 宿主会按声明的 output schema 校验工具返回值（additionalProperties: false）。
+// 曾经漏声明 rerun_timeout_ms：写进返回值后，整个 create 调用报
+// "value.rerun_timeout_ms is not a declared property"，团队其实已经建好，调用方却拿到错误。
+// 这条测试守的是「返回值不得出现未声明字段」，而不是某个具体字段名。
+test('create returns only keys its declared output schema allows', async (t) => {
+  const { call, definitions } = await tools(t)
+  const schema = definitions.get('agent_teams_create').output.schema
+  assert.equal(schema.additionalProperties, false)
+  const declared = new Set(Object.keys(schema.properties ?? {}))
+
+  const created = await call('agent_teams_create', {
+    name: 'output-schema',
+    description: 'schema conformance',
+    rerun_checks: true,
+    rerun_cwd: '.',
+    rerun_timeout_ms: 300_000,
+  })
+  const extra = Object.keys(created).filter((key) => !declared.has(key))
+  assert.deepEqual(extra, [], `undeclared output keys: ${extra.join(', ')}`)
+  assert.equal(created.rerun_timeout_ms, 300_000)
 })

@@ -74,6 +74,26 @@ attempt's own write audit stays unproven and is not credited
   `scripts/lifecycle-verify.mjs:501-502` 现在断言 failed 任务**被拒**重新指派，与
   `src/tool-reassign-task.ts:89-91` 的实现一致；替代路径是 `create_task({supersedes})` 开新一轮。
 
+## C 段：重启后在宿主里冒烟（2026-12-07 21:22 之后）
+
+重启后的进程用的是新构建（`d4d0e28` + 输出 schema 补丁），实测：
+
+| 探针 | 结果 |
+|---|---|
+| 建团传 `rerun_timeout_ms: 600000` | **通过**：`team.json` 里 `rerunTimeoutMs: 600000` 落盘（旧进程会直接忽略该参数） |
+| `add_member` → `remove_member` → 同名 `add_member` | **通过**：`members` 仍只有一行，`status: idle`、`id: ""`、`revivedAt` 有值、`role` 按第二次入参更新，没有出现 `probe-a-v2` |
+| 建团返回值 | **发现一处回归并已修**：见下 |
+| finding ledger 首写 | 待验：只有真的出现 `verdict=needs_revision` 才有数据可写，不能为验证而制造失败 |
+| cancelled 覆盖出口端到端 | 待验：需要在真宿主里产生一条 cancelled 记录并用覆盖任务解除，等真实团队遇到时确认 |
+
+**回归（已修，待再次重启生效）**：`agent_teams_create` 的 `output` 声明是
+`additionalProperties: false`，而我加 `rerun_timeout_ms` 时只改了参数、没改返回值声明。
+于是在传该参数时，工具**已经建好团队**，却在返回值校验时报
+`value.rerun_timeout_ms is not a declared property`，调用方拿到错误、状态却已落盘——
+比单纯报错更糟，因为它会诱导重试并叠第二个团队。已补上声明，并加了一条
+「返回值不得出现未声明字段」的结构测试（扫 `output.schema.properties`，不硬编码字段名），
+`scripts/delivery-gates-followup.test.mjs` 增至 29 条。
+
 ## 验证
 
 `pnpm typecheck`、`pnpm build` 通过。以下全部绿（本地实测，第二轮集成时复跑）：

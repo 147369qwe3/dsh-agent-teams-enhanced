@@ -86,6 +86,7 @@ export function registerCreateTool(env: ToolEnv): void {
           phase: { type: 'string', required: true },
           rerun_checks: { type: 'boolean' },
           rerun_cwd: { type: 'string' },
+          rerun_timeout_ms: { type: 'number' },
           isolation: { type: 'string' },
           worktree_include: { type: 'array', items: { type: 'string' } },
           profile: { type: 'string' },
