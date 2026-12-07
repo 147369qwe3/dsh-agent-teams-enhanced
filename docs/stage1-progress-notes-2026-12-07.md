@@ -72,3 +72,27 @@
 
 Stage 2：四段式交付（结论 / 依据 / 未决点 / 待用户决定）+ 未决项覆盖。按计划它必须在本阶段集成与
 主工作区复验被接受之后才开始，并且要从本阶段的 main 提交起一个新 worktree。
+
+## 团队 Delivery 仍然 blocked，原因不是代码
+
+四个任务全部终态，代码已 land 并提交，但 `agent_teams_status` 报 `Delivery: blocked`：
+
+```
+t1: no passing independent review covers its current attempt and all paths
+    (the recorded bytes no longer match ... src/types.ts changed (sha256 d9649f74 -> 6d874161) ...)
+t2 (review) verdict covers a revision that no longer exists
+t3 (verification) verdict covers a revision that no longer exists
+```
+
+**根因**：字节绑定是按**团队工作区路径**取哈希的。t2/t3 的评审者与验证者按设计留在主工作区
+（`worktree:false`），评审发生在 land **之前**——那一刻主工作区的 17 个文件还是 `d08bcce` 的老版本，
+`scripts/member-progress-notes.test.mjs` 甚至还不存在（门禁原文就写了 `was absent when recorded and now exists`）。
+land 之后主工作区换成了 `32a98df` 的内容，哈希自然全变，于是两条终态判决被判成「覆盖的是旧字节」。
+
+这是隔离模式下的一条结构性矛盾：**在 land 之前给主工作区的评审者做判决，判决必然绑不住被审的字节**。
+评审本身没有偷工：reviewer 用 `git diff main..teams/stage1-progress-notes-c/impl` 审了全部 17 个文件并复跑了 build，
+verifier 用 `--detach` 临时副本跑了 7/7、29/29、162/162。但它们记录哈希的位置是主工作区。
+
+按门禁给的补救路径只有一条：**对当前字节重做一轮 review 与 verification**（此时主工作区已是落盘后的内容）。
+是否值得为此再跑两名成员，取决于要不要让这个团队的 `Delivery` 变为 ok——代码与提交不受影响。
+
