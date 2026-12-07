@@ -110,14 +110,27 @@ export declare function cancelUnfinishedTask(task: TeamTask, output?: string): v
 export declare function invalidateTaskAttempt(task: TeamTask, nextAssignee?: string, reassigning?: boolean): void;
 /** Upper bound for one member progress note (matches the handoff brief budget). */
 export declare const PROGRESS_NOTE_MAX_CHARS = 2048;
+/**
+ * Upper bound for one task's progress-note trail.
+ *
+ * Notes are append-only and never cleared by reassignment, so without a cap a
+ * long-running task grows `team.json` forever: twenty notes is already ~45 KB of
+ * worst-case durable state per task, enough for a successor to read the trail
+ * while keeping the file bounded. The cap is enforced on both sides: the writer
+ * refuses the append (the caller sees why instead of losing the oldest note),
+ * and the reader treats an over-long trail as corrupt state.
+ */
+export declare const PROGRESS_NOTE_MAX_COUNT = 20;
 /** Whether one persisted value is a well-formed progress note. */
 export declare function isTaskProgressNote(value: unknown): value is TaskProgressNote;
 /**
  * Validate one optional progress note supplied to a tool call.
  *
  * Omitting the parameter is how a caller says "this update carries no note";
- * a blank or over-long string is a mistake worth surfacing instead of silently
- * dropping, so it is rejected rather than trimmed away.
+ * `null` is not a second spelling of omission: the tool schema already refuses
+ * it, and this function refuses it too, so no caller can quietly drop a note it
+ * meant to send. A blank or over-long string is a mistake worth surfacing
+ * instead of silently dropping, so it is rejected rather than trimmed away.
  * @param value - raw `progress_note` argument.
  * @returns the trimmed note, or undefined when the argument was omitted.
  */
@@ -128,6 +141,11 @@ export declare function parseProgressNote(value: unknown): string | undefined;
  * Notes are append-only: a later attempt adds to the trail instead of replacing
  * it, and reassignment never clears them, so a successor can read both the
  * current picture and how the work got there.
+ *
+ * The trail is capped at {@link PROGRESS_NOTE_MAX_COUNT}. At the cap this
+ * refuses the append instead of dropping or overwriting the oldest note: a
+ * silent eviction would lose the earliest handover picture while telling the
+ * caller everything was recorded.
  * @param task - task the note belongs to (mutated in place).
  * @param note - trimmed note body.
  * @param author - member name or {@link CAPTAIN_KEY}, decided by the caller's identity.
