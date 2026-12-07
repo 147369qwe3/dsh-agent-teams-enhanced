@@ -1,208 +1,81 @@
-# 交接文档（活文档，随进度更新）
+## 目标
+把 Stage 1「交付可信度」的遗留阻断查清并交给下个会话继续；代码和测试已往前推了，但 AgentTeams 面板仍是 NO-GO，不能冒充完成。
 
-用途：积分/会话中断时，下一个 agent 从本文档接手。最后更新：组队前讨论超时修复（`docs/preflight-timeout-fix.md`）；版本 0.1.30-enhanced.20。
+## 现在到哪了
+- 仓库：`D:\dsh开发\agent-teams-plugin`，main，当前代码提交到 `aaf4a35`；`package.json` 版本仍是 `0.1.30-enhanced.20`。
+- 当前工作区只剩两份未跟踪的研究笔记：`docs/research-2026-12-05-agent-orchestration.md`、`docs/research-2026-12-05.md`。这份 `HANDOFF.md` 是按要求整份覆盖，还没提交，别把它算成功能改动。
+- 最近动过并已提交的东西：`src/workspace-audit.ts` 和 `scripts/quality-gates-work-order.test.mjs` 的 200 路径上限补丁（`d0f6ea6`）；`scripts/lifecycle-verify.mjs` 的 finding ledger 夹具（`6f52821`）；`README.md`、`README_ZH.md` 的版本徽标（`aaf4a35`）。Stage 1 基线/需求和交接文档在 `1162cfd`、`e2b9765`。
+- 卡在：AgentTeams 团队 `stage1-delivery-confidence` 仍是 escalated / Delivery blocked。历史 unresolved findings 没有通过合法、精确绑定的 review resolution 关闭。没有伪造解决记录，也没有把 goal 标 complete、没有归档团队。
+- minimal-implementer 已 idle/ready；它最后说 T38 已按合同 failed、不再重试、等待新正式任务。
 
-## 产品与仓库事实
+## 试过什么
+- 修过一次旧团队账本：`scripts/legacy-finding-ledger-repair.mjs` 让 `stage1-delivery-confidence` 重新可读，备份是 `team.json.pre-ledger.bak`。保留它只当一次性恢复工具；T38 指出它会合成 provenance，和已冻结的「不伪造来源」政策冲突，别把它当正式产品能力再跑。
+- 重启过几轮任务链：`t31`、`t34`、`t38`。`t31` 因为 `src/+scripts/+lib/` 超过 `MAX_EXPANDED_ARTIFACTS=200` 无法领取；`t34` 只有 `src/` 也遇到写前基线不完整；`t38` 用精确 33 文件范围能领取，但最后 fail-closed，留下 T38-AC1..AC5 五条 findings。结论：别照旧重开同一条链，先把 finding、范围、独立 review 绑定想清楚。
+- 直接跑过 T42 集成复核。它一开始因为合同没有 `verify` 数组，无法记录真实命令；补上四条命令后完成，但结论仍是 Stage 1 NO-GO。保留它当证据，不当成功。
+- 修过 lifecycle 回归：T38 后 `src/tools-lifecycle.ts` 把空的 member 名单当成不完整 writer cohort，导致归档测试失败。改成空名单直接返回，生产上的 fail-closed 审计不放宽。这个修改保留。
+- 应用过另一个会话的 200 路径上限交接包：`src/workspace-audit.ts` 分块读累计路径，避免历史一长审计永久卡住。验证通过，保留。
+- 最终审计时发现 `pnpm verify:harness-contract` 挂在新 ledger 的 fail-closed 上。没有改生产逻辑，改的是 `scripts/lifecycle-verify.mjs` 夹具：先给 fixture 写入精确的 finding ledger，再让失败 review 继续。`node scripts/lifecycle-verify.mjs` 和 harness contract 都过了。
+- 发现 README 徽标还写 `.19`，manifest 和测试写 `.20`；只改徽标文本为 `.20`，不 bump 版本、不发布。
 
-- 产品：`@local/dsh-agent-teams-enhanced`，用户私有 fork，**不合并上游**。
-  源码 `D:\dsh开发\agent-teams-plugin`（main，无远端）。该目录以 junction 挂进
-  运行中的 DSH：改 src 必须 `pnpm build` 才进 lib/，checkout 即时影响运行中插件。
-- 当前工作区版本：`0.1.30-enhanced.20`（第二轮对齐收口已提交 `5261cfa`；第七轮 hardening 已提交 1108fb1）。
-- 回退保险（tag）：`v0.1.30-enhanced.16-baseline`（拆分前原版）、
-  `v0.1.30-enhanced.16-clean`（存量测试修复后全绿）、`stage-3-done`（阶段三收尾）、
-  `stage-4-done`（阶段四收尾）。
-- 环境：Windows 本机，只能用 PowerShell（Bash 禁用）；node v22；pnpm 可用
-  （若 PATH 没有则 `corepack enable pnpm`）。完全访问模式，不请求确认。
-- 用户偏好：汇报用大白话；一个阶段一次 commit；不动 UI/效率；goal-loop 插件本体
-  不做（只融了它的重跑机制，见②）；不用 omni_device_use 控制电脑浏览。
+## 关键决策
+- 不伪造 finding resolution，不把命令全绿说成 Stage 1 交付通过。面板仍 blocked，这是当前最硬的边界。
+- ledger fail-closed 保持不动；lifecycle fixture 出错就修 fixture，不放宽生产写入。
+- `d0f6ea6` 提交信息写了 `release 0.1.30-enhanced.21`，但 manifest、README 和发布元数据实际都是 `.20`。没有擅自 bump `.21`，也没有发布。
+- 后续小阶段只做了对照审计：worktree include、归档前脏检查、上游 0.1.32 五项门禁、handoff 2048 上限都能在现有代码里找到对应。成员自留进度笔记没做，因为这是新行为，之前没获明确开工指示。
+- 会话模型 `hy4flash0.00` 需要用户在界面切；agent 没从工具里改当前会话模型。
 
-## 每步验证链（改任何 src 后必跑）
+## 证据与数字
+- `pnpm build`：exit 0。
+- `pnpm verify:quality-gates`：142 tests，139 pass，0 fail，3 skipped。
+- `node --test scripts/attempt-retention.test.mjs scripts/archive-summary.test.mjs scripts/legacy-finding-ledger-repair.test.mjs`：20 tests，20 pass。
+- `node scripts/lifecycle-verify.mjs`：all lifecycle checks passed。
+- `pnpm verify:harness-contract`：exit 0。
+- `node scripts/readme-version.mjs`：README version references match 0.1.30-enhanced.20。
+- `tsc -p tsconfig.json --noEmit`：exit 0。
+- 提交号：`d0f6ea6`、`e2b9765`、`1162cfd`、`6f52821`、`aaf4a35`。
+- AgentTeams 面板：escalated；Delivery blocked；没有合法 review resolution 能关掉历史 unresolved findings。
 
-1. `corepack pnpm build`（只改文档可跳过；改 src 必跑）
-2. `node --test scripts/worktree-isolation.test.mjs`（真实 git 仓库隔离用例）
-3. `corepack pnpm verify`（全链；新测试挂进 package.json 的 verify:issue-regressions）
-4. `node scripts/real-data-baseline.mjs`（exit 0=与 52 团队 335 任务真实数据行为一致；
-   2=有差异；依赖 lib/，不 build 测的是旧码）
+## 你的偏好
+- 汇报用大白话，重点说今天做了什么、卡在哪、下一步干什么。
+- 一个阶段一次 commit。
+- 正在跑的任务先让它跑完，不要中途抢活。
+- 另一个对话发来的 teams 问题包要接住、验证、按阶段提交。
+- 如果 Stage 1 真做完了，阶段 2–4 可以接着考虑；但「做完」不能只靠测试全绿。
+- 这份交接要求新会话先沟通、确认计划再动手。
 
-PowerShell 坑：node -e 内嵌反引号会被转义破坏→写 .mjs 到 `D:\dsh开发\_realtest\` 再跑；
-ESM 中文路径用 fileURLToPath。`pnpm verify` 的 readme/distribution 用例需要
-`PATH=D:\dsh开发\_realtest\_shim` 前缀（否则 exit 1 是环境缺失，不是回归）。
+## 下一步
+- 先确认用户要继续哪条线：Stage 1 正式闭合，还是阶段 2–4 新功能。这个选择还没定，别自己开工。
+- 如果选 Stage 1 正式闭合：先读 `agent_teams_status`，把 T8/T24/T38 等 unresolved findings 的 id 和 requiredFix 列出来；逐条判断是否能用真实实现和独立 review 关闭。算成的标准是每条 finding 都有合法、精确绑定的 review resolution，面板不再 blocked。
+- 不要重开 t8/t24/t27/t38 旧链。要开新任务时，先按 `src/artifacts.ts:48` 的 200 文件上限切范围；`verifyWrites` 和 `outOfScope` 不能互相打架。
+- 如果选阶段 2–4：先从 `docs/research-2026-12-04.md` 的候选清单确认具体项。已审计过的项目不要重复做；成员自留进度笔记要新增的话，先让用户点头。
+- 两份未跟踪研究笔记不要顺手提交，除非用户明确要求。
 
-## 已完成（全部已提交）
+## 2026-12-07 收口（方案 A 已落地）
+本节在原交接之后追加，前面的内容保留当历史。当前状态以本节为准。
 
-- 组队前讨论超时修复（2026-12-06，`.20`）：`agent_teams_preflight_discuss` 的规划调用
-  原先只有 60 s 总墙钟、失败不重试、一路失败即丢另一路、失败账本按 goal 原文锁死。
-  现改为空闲 150 s + 总 300 s 双计时、单路由重试 2 次（0.5→8 s 退避）、一路成功即整合并
-  把缺失视角写进 `unresolved`、账本键改归一化指纹、规划调用传 `low` 推理档和 6000 token
-  预算。证据与开源对照见 `docs/preflight-timeout-fix.md`；四个新用例在
-  `scripts/preflight-discuss.test.mjs`。
+### 已交付
+- 新团队 `stage1-closeout-1206` 完成只读取证 + 实现 + 验证 + 独立 review，已归档：`.agent-teams/archive/stage1-closeout-1206/summary.md`。
+- 实现提交 `8229a6c`（feat(teams): bound stage-1 evidence and close review gaps），29 文件、816+/134-，在 `aaf4a35` 之上。
+- AC-1 降级：cancel 审计只接受 `audited-no-execution` / `residual-unknown`；`audited-no-delta` / `residual-detected` 改为 host-API fail-closed（`src/qg-delivery.ts`），不再让不可证明的状态冒充通过。
+- AC-2：finding ledger 读路径 fail-closed（截断/坏 JSON/断序/head 不符都拒绝）；新增 `scripts/legacy-finding-ledger-repair.mjs --truncate-to-head [--apply]` 崩溃恢复，只删已提交 head 之后的行、先备份、不合成事件。明写非承诺：无 fsync、不做两阶段提交（`docs/stage-1-requirements.md` §9）。
+- AC-3：`agent_teams_status` 新增 finding history 稳定游标分页（`src/tool-status.ts`）；归档摘要写 archive id 与 canonical `team.json` / `finding-dispositions.jsonl` 路径（`src/archive-summary.ts`）。
+- AC-4：finding 关闭只认 `review.reviewedTaskId === source.task.id`，删掉 `sourceTaskId` / `dependencies` 旁路（`src/qg-findings.ts`）；新增可审计的 `withdraws` / `supersedes`，只记审计事件、不产生假 resolved。review 绑定拒绝通配符（`lib/**` 那种字面量），目录 scope 必须枚举成具体文件（`src/qg-delivery.ts`）。
+- 宿主 API 缺口已按 A 方案正式记录在 `docs/stage-1-requirements.md` §9.2（workspace 租约、writer 生命周期事件、quiescence API 等，平台侧才有）。
 
-- 上游对齐（第七轮后）：`agent_teams_reassign_task` 的 handoff brief 加 2048 字符
-  总长硬上限（`src/tool-reassign-task.ts`，超限拒绝而非截断，避免静默丢 pitfalls）；
-  `worktree_include` 与 `docs/worktree-design.md` 4.2 写清“条目按字面复制、目录整棵
-  递归、密钥随副本走、白名单只列最小前置”；`scripts/handoff-envelope.test.mjs` 补
-  2048 边界用例。
-- 上游 0.1.32 门禁 5 项对照审计（2026-12-05，只读，对照 #371 批次）：
-  #213 移除成员保留终态任务——已具备（`src/tool-remove-member.ts:49` 用
-  `TERMINAL_TASK_STATUSES`）；#214 review 目标限 implementation/repair——已具备
-  （`src/qg-review-chain.ts:131,237`、`src/qg-create-completion.ts:117`）；#215 独立
-  评审所有权——已具备（`reviewLinkError` 校验作者链，create/claim/reassign/update/
-  scheduler/validateStagedGraph 均调用）。第二轮对齐补齐了 #177 与 #140：完成门禁按
-  「默认排除 / 显式 inScope∩outOfScope / 仅 outOfScope / undeclared」给四类可操作
-  文案（`src/qg-create-completion.ts`、`src/qg-paths.ts` 的 `defaultExclusionReason`），
-  回归在 `scripts/quality-gates-excluded-scope.test.mjs`；事件写保护回归
-  `scripts/verify-events.mjs` + `scripts/mock-dsh-session-loader.mjs` 已接入 `verify`
-  链（9 项：12 类越界不写、已识别事件照写、append 抛错不外泄、captain session
-  回退、event-types 漂移守卫）；A2（0.1.31 #345/#301）在 `src/scheduler.ts` 保留
-  running 边 parked marker 并新增 `notifyParkedAttempt`（确定性邮件 id 去重、
-  steer 在 team lock 外），回归 `scripts/attempt-retention.test.mjs`（10 项）与
-  `docs/attempt-retention.md`，`verify:attempt-retention` 已串入 `verify` 链。
-  #371 附带两项（round 透传、removed 成员 attempt
-  观察）经查为 fail-closed，未发现缺口。
-- 阶段一二：回归基准 + 两大文件拆分 + 存量测试修复（见 GOALS.md）。
-- 阶段三：③交接单（3f50162）、④拆任务纪律（8c05f90）、①worktree 设计稿
-  （56369dd，docs/worktree-design.md，只设计未实施）。
-- 阶段四②：零信任验收重跑。`create` 加 `rerun_checks`（默认关）；开启后
-  verification 交活时插件重跑 commandsRun（src/rerun.ts，120s/条超时），
-  对不上打回；记录存 task.rerun，status 可见。改动文件：types.ts、rerun.ts（新）、
-  tool-update-task.ts、tool-create.ts、state.ts（isTeamState）、qg-guards.ts
-  （isTaskRerun）、tool-status.ts、scripts/rerun-checks.test.mjs（新，6 项）、
-  package.json、ENHANCED.md 第 11 条、GOALS.md。基准一致。
-- 阶段四①：worktree 隔离实施。create 加 isolation:"worktree"（默认关，前置 git
-  干净树检查）；成员 spawn 进副本（src/worktree.ts + tools.ts dispatchMember +
-  members.ts spawnMember cwd 透传 + harness-compat.ts MemberStartSpec.request.cwd）；
-  新工具 agent_teams_land（tool-land.ts，第 17 个工具，tool-names.ts 已登记，
-  activation-guard 测试刻度 16→17）；归档清理（tool-delete.ts）；事件
-  agent-teams/member-landed（event-types.ts）；协议第 5 条加隔离句。
-  测试 scripts/worktree-isolation.test.mjs（8 项，真实 git 仓库，core.autocrlf=false）。
-  设计差异记录在 docs/worktree-design.md 头部。基准一致。
-- 落地安全缺口修复（2026-12-04 晚，见本次提交）：实测发现成员未提交的改动会被 land
-  静默跳过，随后 cleanup 把副本和分支一起删掉。修三处：land 前查副本 `git status`，
-  脏则拒绝并列出文件（worktree.ts uncommittedWork/landMemberBranch）；隔离派工提示词
-  要求收工前 commit（tools.ts）；cleanup 对仍有未提交改动的副本保留，不删分支
-  （worktree.ts cleanupTeamWorktrees）。worktree-isolation 测试 8→11 项（含合并失败
-  无冲突时返回 git 原始报错，不再误报冲突）；`_realtest/probe-worktree-loss.mjs`
-  用真实 git 复现修复前后行为。真实小团（IsoTrial，2 成员，隔离开）跑通：
-  未提交时 land 拒绝 → 提交后 land 成功 → 主树文件与合并提交都在；无 git 身份时
-  land 曾误报"冲突"，已修。
-- worktree 副本补种（2026-12-04 晚，见本次提交）：新副本只含 git 跟踪的文件，被 ignore
-  的本地前置（.env、本地配置、生成物）默认缺失。create 新增 `worktree_include` 参数，
-  并读取 workspace 根下已提交的 `.worktreeinclude`（每行一个相对路径，`#` 注释），两者
-  合并去重后快照进 `state.isolationInclude`，派工时传给 `ensureWorktree`，只在新建副本
-  时复制一次。路径校验拒绝绝对路径、`..` 逃逸、`.git` 与状态目录；缺失条目跳过；目录
-  递归合并、已有条目（含被跟踪文件）不覆盖；符号链接按链接复制。status/create 返回都
-  带 `worktree_include`；state 守卫校验其形状。测试 `worktree-isolation.test.mjs` 11→14 项。
-- 隔离团队允许成员留共享主工作区（2026-12-04 晚，见本次提交）：成员定义新增可选
-  `worktree:boolean`，默认继承团队（有副本）；显式 `false` 的成员在 create 的 inline
-  plan 或 `agent_teams_add_member` 时声明，派工跳过 `ensureWorktree`、直接跑在团队主
-  workspace，派工提示词用「Shared main workspace」段区分独立副本，`agent_teams_status`
-  对隔离团队每个成员标 `worktree:"copy"|"main"`，`agent_teams_land` 对该成员报
-  "runs in the shared main workspace; land is not applicable" 且不动主树。非隔离团队
-  传该标志在 create/add_member 阶段被拒绝（true/false 都拒绝：create 的 roster 校验按
-  `member.worktree !== undefined` 判定）；state 守卫校验布尔形状。
-  `worktree-isolation.test.mjs` 14→21 项（默认 true、显式 false、非隔离拒绝 true/false、
-  状态往返、land 拒绝）。
+### 验证
+- `pnpm build` exit 0；`pnpm verify:quality-gates` exit 0（149 tests / 146 pass / 0 fail / 3 skipped，3 skip 是 Windows POSIX/symlink 探针）。
+- 5 个目标测试文件 + `node scripts/readme-version.mjs` exit 0；`git diff --check` clean。
+- t7（reality-checker）独立复跑全部 PASS；t10（队长复核）verdict=pass，29 条 changedPaths 全在 57 条 inScope 内。
+- 运行层：宿主 PID 6444 于 2026-12-07 16:17:46 启动，晚于 `lib/workspace-audit.js` 构建（02:38:54），200 路径上限补丁已随本机宿主加载。lib 级复跑已确认（405 artifacts / gaps 0），宿主内真实团队复跑还没做，需要时拿归档的 phase-ab 团队重跑一次 audit 即可。
 
-- 第五轮「四处门禁强化」（2026-12-05，已提交 `1108fb1`）：按 `docs/quality-gate-hardening.md`
-  实现并补测（规格 512 行，含 33 条测试场景）。①rerun cwd：`create` 新增团队级
-  `rerun_cwd`、`create_task` 新增任务级 `rerunCwd`；`resolveRerunCwd` 按成员副本/
-  团队主树两种基址解析，校验存在、是目录、`realpath` 不越界，失败关闭；记录
-  `task.rerun={at,results,cwd,base}`；land 在主工作区按 workspace 基址重跑再回滚判定。
-  ②自动 repair 的 inScope 改按 `scopeBasis` 反推：source.changedPaths（目录 pattern
-  仅在覆盖时继承；空则回退 source.inScope，findings 的 `file` 不参与范围）→
-  被引用的 finding 越界即排除并记入 `excludedFindingIds`/`nonGoals`，全部越界则升级；
-  `requiredFix` 散文同样不参与；③work 契约一致性：新增
-  `validateContractCoherence`（inScope/outOfScope 重叠、verifyWrites、deliverables、
-  acceptance 指 outOfScope 为硬拒；verify 命令/objective 提到 outOfScope 只告警）、
-  `verify_writes`、`contract_warnings`；work 有契约字段后允许 amend。④review 语义绑定：
-  `reviewedArtifacts` 保持全量，新增 `reviewedSemanticArtifacts` 语义子集；纯文档/
-  版本元数据/生成物改动不再推翻行为审查，文件缺失永远阻断；`strict_binding` 逃生口。
-  测试新增/改写 89 项（8 个 scripts 文件），四条 verify 全绿，baseline 一致。
-  改动：src 18 个文件、scripts 8 个、docs/quality-gates.md、ENHANCED.md、HANDOFF.md。
+### 版本口径（用户已拍板）
+- 保持 `0.1.30-enhanced.20`，不 bump、不发布。`d0f6ea6` 提交信息里写的 "release 0.1.30-enhanced.21" 是**未兑现的发布声明**：没有 tag、没有 tarball、没有 release notes，manifest/README/测试全是 `.20`。对外不得把该提交说成 `.21` 已发布；将来真要发 `.21`，需先修 `scripts/_bump_version.mjs`（还停在 .15→.16）并同步 package.json/README/ENHANCED/distribution-identity/release-metadata 等载体。
 
-- 第六轮「f1–f10 收尾」（2026-12-05，已提交 `1108fb1`）：按第二轮复审的 10 条 findings 收口。f1 空白新字段
-  不落盘（`BLANK_SENSITIVE_STRING_FIELDS`/`_LIST_FIELDS` 加 `rerunCwd`/`verifyWrites`，`create_task`
-  写前 `assertWritableTeam`）；f2 漂移判定拆成 `splitArtifactDrift`：存在性/可读性/增删永远用全量
-  `reviewedArtifacts` 判阻断，只有内容 sha256 变化才按 `boundPaths` 语义子集降级；f3 非语义内容变化
-  进 advisory（`verdictAdvisories` / `verdictAuditNotes` warning），交付只作为 warning、不进 blockers，
-  `status` 用 `advisory drift:` 行显示；f4 repair 范围只从 `changedPaths` 反推（空时回退
-  `source.inScope`，不再用 `finding.file` 扩范围），被引用的 finding 越界即排除并写
-  `excludedFindingIds`/`nonGoals`，全部越界则拒绝生成并升级（`escalated`），生成前过
-  `validateContractCoherence`；f5 `status` 渲染 `binding`/`contract warnings`/`advisory drift`/
-  `rerun.cwd` 与团队级 `rerun_cwd`；f6 `amend_task` 暴露 `verifyWrites`/`rerunCwd` 并接校验；
-  f7 `create` 的 `rerun_cwd` 校验前移到写盘前（非法值不留目录）；f8 deliverables 只校验带斜杠或
-  扩展名的路径（`looksLikePath`），纯名称跳过；f9 `normalizeRerunDir` 加 200 字符上限与控制字符
-  拒绝，`create`/`amend` 的空串明确报错；f10 文档计数与 §6.8 全局过滤语义对齐。
-  测试：8 个 scripts 文件共 113 项全过；四条 verify 全绿，baseline 仍 52 团队/335 任务。
+### 仍然阻塞、未清的
+- 本团队 t8/t9 两条 review 在模型切换时被取消；`cancelled` + `attempt>0` 是永久 blocker，插件没有合法清除路径，不伪造清除。新团队已归档留档，面板留 `Delivery: blocked` 当事实记录。
+- 旧团队 `stage1-delivery-confidence` 仍 escalated / Delivery blocked：19 条 unresolved findings 在当前代码下没有合法关闭路径（t8 的 `lib/**` 字面量 scope 是根因之一）。只归档、不修；归档要在原 captain 会话做。
+- `HANDOFF.md` 的更新（本节）和两份研究笔记单独提交，不算功能改动。
 
-- 第七轮「第三轮复审收尾」（2026-12-05，已提交 `1108fb1`）：`rerunCwd` 的 `'.'` 成为显式根标记——`amend_task`
-  传 `.` 时落盘为 `.`（覆盖继承的团队 `rerun_cwd`，而不是清空后继承），`create_task` 把 `./`
-  归一为 `.`；`verifyWrites` 的空数组/全空白数组在落盘前无条件删除（与空白字符串同一处理）；
-  `RepairScopeBasis` 移除了已不存在的 `findings` 取值，docs §6.3.1 与 §7.1 同步（repair 只从
-  `changedPaths` 反推，空则回退 `source.inScope`）。新增 3 条用例（`rerun-checks.test.mjs`：
-  `amend '.'` 钉根、`create_task './'` 归一、空/全空白 `verifyWrites` 不落盘）。
-
-- 第八轮「第二轮上游对齐」（2026-12-05，已提交 `5261cfa`）：#140 事件写保护回归
-  （`scripts/mock-dsh-session-loader.mjs` + `scripts/verify-events.mjs`，9 项，上游 11 类
-  + fork 独有 `member-landed`，`package.json` 接 `verify:events`）；#177 完成门禁区分
-  「默认排除」与「显式 inScope∩outOfScope」四类点名文案；A2 唤醒后保留 attempt
-  （`src/scheduler.ts` running 边不清 parked marker + `notifyParkedAttempt` 邮件 id 去重、
-  steer 锁外；`scripts/attempt-retention.test.mjs` 10 项，接 `verify:attempt-retention`）。
-  队长独立复跑 build / verify / baseline 全 0，版本 .19。
-  门禁把本交付标 blocked 的记账原因（不是代码失败）：t3 首次 attempt 被上游流中断
-  （`PI_AI_ERROR`）失败、由 t8 续作；集成时修了 R9 的既有竞态（补一行 waitFor
-  `deliveredAt`，发生在 t9 复审之后，`attempt-retention.test.mjs` sha
-  `78df7b4d → c00f6eb2`），故 t9 的字节绑定对当前版本已失效；若要门禁正式闭合，
-  需用户明确要求 resume 后给该行补一次只读复审。
-
-## 未完成 / 下一步
-
-- 阶段四①②均已完成提交，tag `stage-4-done`。第五轮至第七轮门禁强化均已提交
-  `1108fb1`（`docs/quality-gate-hardening.md` 随该提交入库）；第二轮上游对齐已提交
-  `5261cfa`，版本 `.19`，工作树干净。
-- 本轮已知缺口（2026-12-05，下一轮优先）：
-  1. ~~`agent_teams_amend_task` 不暴露 `verifyWrites`/`rerunCwd`~~（第六轮 f6 已补：两个可选参数已放出，
-     与 create_task 同校验）。
-  2. ~~`agent_teams_status` 不渲染 `rerunCwd`、`contractWarnings`、`scopeBasis`、`verifyWrites`、
-     `reviewedSemanticArtifacts`~~（第六轮 f5 已补摘要行：`binding`、`contract warnings`、
-     `advisory drift`、`rerun cwd`；细节仍以 `team.json` 为准）。
-  3. 命名不统一：`create` 的团队级参数是 `rerun_cwd`（snake），`create_task` 的
-     任务级是 `rerunCwd`（camel）。按兼容性保留，未做统一。
-- 可选后续（均未获用户指示，勿擅自开工）：
-  - 真实团队试用 rerun_checks / isolation 各一次，收集手感；
-  - ~~版本号 bump~~ 已完成：`0.1.30-enhanced.20`（已提交 `5261cfa`；已同步 README/README_ZH 与 readme-version、distribution/release 元数据测试）；
-  - 两仓库加远端云备份；dashboard 插件纳入 git（用户未答复）。
-- 已知边界：isolation 要求状态目录被 gitignore；land 后下游副本要手动 merge 主分支
-  （协议第 5 条已写明队长职责）；重跑命令每条 120 秒超时，在团队锁内执行；
-  副本有未提交改动时 land 会拒绝，成员必须先 commit；include 只在新建副本时补种，
-  之后主工作区的改动不会自动同步进副本，符号链接按链接复制（pnpm 的相对链接布局可用，
-  绝对链接或原生依赖可能需要在副本里重装）。隔离团队的成员可用 `worktree:false`
-  留在共享主工作区（只读/共享状态用），land 对其不适用；非隔离团队不接受该标志。
-  第五轮新增：`rerunCwd` 是**相对所在基址**的目录（成员用副本时相对副本，不用副本
-  时相对团队主工作区），所以同一个值在交活与 land 两阶段落到不同物理目录，这是设计
-  而非缺陷；语义绑定只影响「字节是否还匹配」，覆盖检查仍用全量 `reviewedArtifacts`；
-  改文档/版本号仍会改变 `changedPaths` 覆盖判断（若这些路径在写任务的 changedPaths
-  里），只是不再触发「审查漂移」。
-- **已识别的短板（下一轮优先）**：
-  1. ~~副本不带 gitignored 文件（.env/依赖），成员在副本跑环境相关 verify 会失败~~
-     已修（include 机制，见上）；node_modules 这类大目录会被整份复制，耗时需实测。
-  2. ~~cleanup 对"分支已合并但副本有未提交改动"会 force 删除~~ 已修（见上）。
-  详见 docs/research-2026-12-04.md 第四节。
-## 关键文件地图
-
-- 协议文本：src/index.ts（约 219–226 行，capabilities 测试钉住部分正则，改前先看
-  scripts/capabilities.test.mjs）。
-- 规划提示词：src/qg-loop.ts qualityPlanningPrompt（planning-discipline 测试钉住关键句）。
-- 工具层：src/tools.ts 接线 + tool-*.ts 单工具 + tools-*.ts 辅助；闭包经 ToolEnv。
-- 门禁：src/quality-gates.ts barrel + qg-*.ts；完成判定在 qg-create-completion.ts
-  evaluateQualityCompletion；durable 守卫在 qg-guards.ts hasValidQualityTaskFields
-  与 state.ts isTeamState（新字段两处都要加校验，否则旧档重载会砖）。
-- 第五轮新增落点：`qg-paths.ts`（路径归一/分类/`normalizeRerunDir`）、`rerun.ts`
-  `resolveRerunCwd`、`qg-contract.ts` `validateContractCoherence`、`qg-findings.ts`
-  `repairScopeFromRevision`、`qg-verdict.ts` `boundDigests`、`qg-drift.ts`
-  `artifactDriftDetails`、`tools-guards.ts` `bindClosingVerdict` 降级判定。
-  规格与测试场景：`docs/quality-gate-hardening.md`。
-- 测试夹具范本：scripts/handoff-envelope.test.mjs / rerun-checks.test.mjs
-  （mkdtemp 工作区 + 假 ctx + registerAgentTeamsTools + createTeamDir）；
-  语义绑定/漂移用 scripts/quality-gates-content-bound.test.mjs（真实临时文件 + sha256
-  快照），rerun 目录解析用 scripts/rerun-checks.test.mjs。
+## 起手命令
+首选直接说：`/a-resume`。它会读 `HANDOFF.md`、核对漂移、输出速览后停下等待确认，不会自己开工。
+自然语言版本：`读 HANDOFF.md，先跟你核对现状和计划，我确认后再开工。`
