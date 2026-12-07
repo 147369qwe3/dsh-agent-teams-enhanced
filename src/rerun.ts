@@ -32,6 +32,14 @@ export interface RerunOutcome {
 /** Per-command ceiling; a hung verify must not hold the team lock forever. */
 export const RERUN_TIMEOUT_MS = 120_000
 
+/**
+ * Accepted range for a team's `rerun_timeout_ms` override. The floor keeps a
+ * budget from silently disabling the rerun, and the ceiling keeps one slow check
+ * from holding the team lock for an unbounded time.
+ */
+export const RERUN_TIMEOUT_MIN_MS = 5_000
+export const RERUN_TIMEOUT_MAX_MS = 900_000
+
 export type RerunBase = 'workspace' | 'worktree'
 
 export interface ResolvedRerunCwd {
@@ -87,7 +95,7 @@ export function resolveRerunCwd(
   return { ok: true, value: { dir, base, relative: relativeDir } }
 }
 
-function runOnce(cwd: string, command: string): Promise<number | null> {
+function runOnce(cwd: string, command: string, timeoutMs: number): Promise<number | null> {
   return new Promise((resolve) => {
     let settled = false
     const finish = (code: number | null) => {
@@ -106,17 +114,30 @@ function runOnce(cwd: string, command: string): Promise<number | null> {
     const timer = setTimeout(() => {
       try { child.kill() } catch { /* already gone */ }
       finish(null)
-    }, RERUN_TIMEOUT_MS)
+    }, timeoutMs)
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(typeof code === 'number' ? code : null))
   })
 }
 
+/**
+ * Clamp a caller-supplied per-command budget. Slow but honest checks (a full
+ * `node --test` spawns a verifier per negative case and can legitimately take
+ * minutes) used to fail as `exit=timeout/spawn-failure` with no way to raise the
+ * limit, which made a correct result reportable only by shrinking the contract.
+ */
+
+export function resolveRerunTimeout(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined || !Number.isSafeInteger(timeoutMs)) return RERUN_TIMEOUT_MS
+  return Math.min(RERUN_TIMEOUT_MAX_MS, Math.max(RERUN_TIMEOUT_MIN_MS, timeoutMs))
+}
+
 /** Re-run every claimed command sequentially in `cwd` (resolved by {@link resolveRerunCwd}). */
-export async function rerunCommands(cwd: string, claims: readonly RerunClaim[]): Promise<RerunOutcome[]> {
+export async function rerunCommands(cwd: string, claims: readonly RerunClaim[], timeoutMs?: number): Promise<RerunOutcome[]> {
+  const budget = resolveRerunTimeout(timeoutMs)
   const outcomes: RerunOutcome[] = []
   for (const claim of claims) {
-    const actual = await runOnce(cwd, claim.command)
+    const actual = await runOnce(cwd, claim.command, budget)
     const ok = actual !== null && (
       Number.isSafeInteger(claim.exitCode)
         ? actual === claim.exitCode

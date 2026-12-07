@@ -7,6 +7,7 @@ import { appendTeamEvent } from './events.ts'
 import { leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
 import { createTeamDir, findTeamByParticipant, readTeam, sanitizeKey, withPreflightLedger, withTeamLock, writeTeam } from './state.ts'
 import { normalizeRerunDir } from './quality-gates.ts'
+import { RERUN_TIMEOUT_MAX_MS, RERUN_TIMEOUT_MIN_MS, resolveRerunTimeout } from './rerun.ts'
 import { captainLockKey, requireCaptain, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { isEmptyInlinePlan } from './tools-plan.ts'
@@ -57,6 +58,10 @@ export function registerCreateTool(env: ToolEnv): void {
       rerun_cwd: {
         type: 'string',
         description: 'Workspace-relative directory that reruns execute in (for example a monorepo package such as "agent-teams-plugin"). Defaults to the team workspace root. Absolute paths and `..` are rejected; a missing directory fails the completion closed. Per-task overrides use create_task/amend_task rerunCwd.',
+      },
+      rerun_timeout_ms: {
+        type: 'number',
+        description: 'Per-command budget in milliseconds for rerun_checks (5000–900000). Defaults to 120000. Raise it for slow but honest checks such as a full `node --test` instead of deleting them from verify, which would shrink what the gate actually re-checks.',
       },
       isolation: {
         type: 'string',
@@ -227,6 +232,16 @@ export function registerCreateTool(env: ToolEnv): void {
           created.state.isolation = 'worktree'
           flagsChanged = true
         }
+        if (args.rerun_timeout_ms !== undefined) {
+          const budget = resolveRerunTimeout(args.rerun_timeout_ms)
+          if (budget !== args.rerun_timeout_ms) {
+            throw new Error(`rerun_timeout_ms is out of range: ${String(args.rerun_timeout_ms)} (accepted ${RERUN_TIMEOUT_MIN_MS}–${RERUN_TIMEOUT_MAX_MS} ms)`)
+          }
+          if (created.state.rerunTimeoutMs !== budget) {
+            created.state.rerunTimeoutMs = budget
+            flagsChanged = true
+          }
+        }
         if (rerunCwdPatch !== undefined) {
           if (created.state.rerunCwd !== rerunCwdPatch) {
             created.state.rerunCwd = rerunCwdPatch
@@ -289,6 +304,7 @@ export function registerCreateTool(env: ToolEnv): void {
           phase: snapshot.phase ?? 'running',
           ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
           ...snapshot.rerunCwd === undefined ? {} : { rerun_cwd: snapshot.rerunCwd },
+          ...snapshot.rerunTimeoutMs === undefined ? {} : { rerun_timeout_ms: snapshot.rerunTimeoutMs },
           ...snapshot.isolation === undefined ? {} : { isolation: snapshot.isolation },
           ...snapshot.isolationInclude === undefined ? {} : { worktree_include: snapshot.isolationInclude },
           // A bare team carries no profile: no protocol excerpt reaches its
@@ -305,6 +321,7 @@ export function registerCreateTool(env: ToolEnv): void {
         state_dir: join(stateRoot, snapshot.id),
         phase: snapshot.phase ?? 'running',
         ...snapshot.rerunChecks === true ? { rerun_checks: true } : {},
+        ...snapshot.rerunTimeoutMs === undefined ? {} : { rerun_timeout_ms: snapshot.rerunTimeoutMs },
         ...snapshot.isolation === undefined ? {} : { isolation: snapshot.isolation },
         ...snapshot.isolationInclude === undefined ? {} : { worktree_include: snapshot.isolationInclude },
         ...snapshot.profile === undefined ? {} : { profile: snapshot.profile.name },

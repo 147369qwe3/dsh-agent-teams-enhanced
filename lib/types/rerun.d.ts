@@ -12,6 +12,13 @@ export interface RerunOutcome {
 }
 /** Per-command ceiling; a hung verify must not hold the team lock forever. */
 export declare const RERUN_TIMEOUT_MS = 120000;
+/**
+ * Accepted range for a team's `rerun_timeout_ms` override. The floor keeps a
+ * budget from silently disabling the rerun, and the ceiling keeps one slow check
+ * from holding the team lock for an unbounded time.
+ */
+export declare const RERUN_TIMEOUT_MIN_MS = 5000;
+export declare const RERUN_TIMEOUT_MAX_MS = 900000;
 export type RerunBase = 'workspace' | 'worktree';
 export interface ResolvedRerunCwd {
     /** Absolute directory the commands run in. */
@@ -35,5 +42,12 @@ export type RerunCwdResolution = {
  * escapes the base is reported as a reason the caller rejects the completion.
  */
 export declare function resolveRerunCwd(baseDir: string, base: RerunBase, raw: string | undefined): RerunCwdResolution;
+/**
+ * Clamp a caller-supplied per-command budget. Slow but honest checks (a full
+ * `node --test` spawns a verifier per negative case and can legitimately take
+ * minutes) used to fail as `exit=timeout/spawn-failure` with no way to raise the
+ * limit, which made a correct result reportable only by shrinking the contract.
+ */
+export declare function resolveRerunTimeout(timeoutMs: number | undefined): number;
 /** Re-run every claimed command sequentially in `cwd` (resolved by {@link resolveRerunCwd}). */
-export declare function rerunCommands(cwd: string, claims: readonly RerunClaim[]): Promise<RerunOutcome[]>;
+export declare function rerunCommands(cwd: string, claims: readonly RerunClaim[], timeoutMs?: number): Promise<RerunOutcome[]>;

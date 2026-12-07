@@ -189,7 +189,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
         if (!gate.ok) throw new Error(gate.error ?? 'update_task rejected by quality gates')
         // Zero-trust verification (opt-in per team): the plugin re-runs the
         // claimed commands itself; a self-reported exit code is not evidence.
-        if (args.status === 'completed' && fresh.rerunChecks === true && taskKindOf(task) === 'verification') {
+        if (args.status === 'completed' && fresh.rerunChecks === true && taskKindOf(task) === 'verification' && (task.verify ?? []).some(item => item.trim() !== '')) {
           const claims = commandsRun ?? task.commandsRun
           if (claims === undefined || claims.length === 0) {
             throw new Error(`rerun_checks is enabled: verification task ${task.id} must report commandsRun before it can complete`)
@@ -207,7 +207,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
             throw new Error(`rerun cwd rejected for task ${task.id}: ${resolvedCwd.reason}`)
           }
           const rerunDir = resolvedCwd.value
-          const outcomes = await rerunCommands(rerunDir.dir, claims)
+          const outcomes = await rerunCommands(rerunDir.dir, claims, fresh.rerunTimeoutMs)
           const mismatched = outcomes.filter(item => !item.ok)
           if (mismatched.length > 0) {
             throw new Error(`verification rerun rejected task ${task.id}: the plugin re-ran the commands${rerunDir.relative === '' ? '' : ` in ${rerunDir.relative} (${rerunDir.base})`} and the actual results do not match the claim (${mismatched.map(item => `"${item.command}" exit=${item.exitCode ?? 'timeout/spawn-failure'}`).join('; ')}). Fix the work or the evidence, then update again; self-reported results are not trusted on this team.`)

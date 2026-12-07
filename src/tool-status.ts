@@ -303,6 +303,7 @@ export function registerStatusTool(env: ToolEnv): void {
         ...team.isolationInclude === undefined ? {} : { worktree_include: team.isolationInclude },
         ...team.rerunChecks === true ? { rerun_checks: true } : {},
         ...team.rerunCwd === undefined ? {} : { rerun_cwd: team.rerunCwd },
+        ...team.rerunTimeoutMs === undefined ? {} : { rerun_timeout_ms: team.rerunTimeoutMs },
         loop_state: loop.state,
         loop_summary: loop.summary,
         deliverable: loop.deliverable,

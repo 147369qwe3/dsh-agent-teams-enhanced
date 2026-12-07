@@ -600,6 +600,13 @@ export interface TeamState {
      */
     rerunCwd?: string;
     /**
+     * Per-command budget in milliseconds for `rerun_checks` (5_000–900_000).
+     * Missing means the built-in default. Raise it for slow but honest checks
+     * (for example a full `node --test`) instead of deleting them from `verify`,
+     * which would silently shrink what the gate actually re-checks.
+     */
+    rerunTimeoutMs?: number;
+    /**
      * Opt-in worktree isolation: members work in independent git copies and
      * results land through agent_teams_land. Missing means off (durable
      * compatibility with older teams).

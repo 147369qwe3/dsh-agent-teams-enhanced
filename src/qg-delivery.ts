@@ -306,11 +306,17 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
       continue
     }
     if (item.status === 'cancelled') {
+      // A cancelled task is history. The runtime can never prove a negative about
+      // a workspace it never snapshotted, so this stays fail-closed, but the text
+      // now labels the category: a captain needs to tell "this delivery is unsafe"
+      // from "this record predates the evidence we can produce" before explaining
+      // it to the user.
+      const historical = 'historical evidence gap (cancelled, no live work to verify)'
       if (kind === 'implementation' || kind === 'repair') {
         const error = validatedCancelledWriteError(item)
-        if (error !== undefined) blockers.push(`${item.id}: cancelled write evidence is not sufficient (${error})`)
+        if (error !== undefined) blockers.push(`${item.id}: ${historical}: cancelled write evidence is not sufficient (${error})`)
       } else if (item.attempt !== undefined && item.attempt > 0) {
-        blockers.push(`${item.id}: cancelled quality task has execution history and no write audit`)
+        blockers.push(`${item.id}: ${historical}: cancelled quality task has execution history and no write audit`)
       }
       continue
     }

@@ -74,7 +74,7 @@ export function registerLandTool(env: ToolEnv): void {
             await rollbackLand(workspace).catch(() => undefined)
             throw new Error(`land rolled back for ${member.name}: verification ${task.id} has an unusable rerun cwd (${resolved.reason}). The merge was undone, the branch is preserved; fix rerun_cwd and land again.`)
           }
-          const outcomes = await rerunCommands(resolved.value.dir, task.commandsRun ?? [])
+          const outcomes = await rerunCommands(resolved.value.dir, task.commandsRun ?? [], fresh.rerunTimeoutMs)
           const bad = outcomes.filter(item => !item.ok)
           if (bad.length > 0) {
             await rollbackLand(workspace).catch(() => undefined)

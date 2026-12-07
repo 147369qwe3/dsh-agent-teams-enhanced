@@ -21,6 +21,7 @@ import type { MemberToolFilter } from './tool-policies.ts'
 import { FINDING_SEVERITIES, REVIEW_VERDICTS, TASK_KINDS, TERMINAL_TASK_STATUSES, type ReviewFinding, type TaskStatus, type TeamMember, type TeamMessage, type TeamProfileSnapshot, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts'
 import { hasValidQualityTaskFields, isReviewPolicy, isValidFindingLine, normalizeBlankOptionalTaskFields } from './quality-gates.ts'
 import { teamLeadMatch, type LeadIdentity } from './lineage.ts'
+import { RERUN_TIMEOUT_MAX_MS, RERUN_TIMEOUT_MIN_MS } from './rerun.ts'
 
 export {
   amendTaskContract,
@@ -347,13 +348,22 @@ export function findingEventKey(event: FindingHistoryEvent): string {
 export async function reconcileFindingLedger(stateRoot: string, team: TeamState, append: boolean): Promise<string | undefined> {
   const path = findingLedgerPath(stateRoot, team.id)
   let lines: string[] = []
+  let ledgerMissing = false
   try { lines = (await readFile(path, 'utf8')).split(/\r?\n/u).filter(Boolean) }
   catch (error: unknown) {
     if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (team.findingLedgerHead !== undefined || team.tasks.some(task => (task.findingHistory?.length ?? 0) > 0)) return 'finding ledger is missing despite recorded finding history'
-      return undefined
+      // A missing ledger only proves corruption when the committed state says one
+      // already existed. On the write path the in-memory `findingHistory` also
+      // holds the events this very update is about to append, so treating it as
+      // evidence of a prior ledger made the first findings submission fail
+      // forever: the file was written only after this check passed. Fall through
+      // with an empty ledger so this write creates it and records its head.
+      if (team.findingLedgerHead !== undefined) return 'finding ledger is missing despite recorded finding history'
+      if (!append && team.tasks.some(task => (task.findingHistory?.length ?? 0) > 0)) return 'finding ledger is missing despite recorded finding history'
+      ledgerMissing = true
+    } else {
+      return `finding ledger unreadable: ${String(error)}`
     }
-    return `finding ledger unreadable: ${String(error)}`
   }
   const ledger: FindingHistoryEvent[] = []
   const ids = new Set<string>()
@@ -403,7 +413,10 @@ export async function reconcileFindingLedger(stateRoot: string, team: TeamState,
   }
   if (!append) return undefined
   if (newEvents.length > 0) await appendFile(path, `${newEvents.map(event => JSON.stringify(event)).join('\n')}\n`, { encoding: 'utf8', flag: 'a' })
-  team.findingLedgerHead = ledger.length + newEvents.length
+  // A team whose ledger never existed and that records no findings keeps
+  // `findingLedgerHead` unset: claiming a head without a file would turn every
+  // later read into "finding ledger is missing despite recorded finding history".
+  if (!ledgerMissing || newEvents.length > 0) team.findingLedgerHead = ledger.length + newEvents.length
   return undefined
 }
 
@@ -1261,6 +1274,19 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+/**
+ * Whether a persisted `rerunTimeoutMs` is inside the range the rerun accepts.
+ * Out-of-range values are rejected at load instead of being silently clamped, so
+ * a hand-edited team file cannot quietly widen or disable the rerun budget.
+ */
+
+function isRerunTimeout(value: unknown): value is number {
+  return isFiniteNumber(value)
+    && Number.isSafeInteger(value)
+    && value >= RERUN_TIMEOUT_MIN_MS
+    && value <= RERUN_TIMEOUT_MAX_MS
+}
+
 /** Whether a value is a valid ConsultEnvelope (Slice C). */
 export function isConsultEnvelope(value: unknown): value is ConsultEnvelope {
   if (!isRecord(value)) return false
@@ -1623,6 +1649,7 @@ function isTeamState(value: unknown, expectedId: string): value is TeamState {
     && (value['escalated'] === undefined || typeof value['escalated'] === 'boolean')
     && (value['rerunChecks'] === undefined || typeof value['rerunChecks'] === 'boolean')
     && (value['rerunCwd'] === undefined || (typeof value['rerunCwd'] === 'string' && value['rerunCwd'].trim() !== ''))
+    && (value['rerunTimeoutMs'] === undefined || isRerunTimeout(value['rerunTimeoutMs']))
     && (value['isolation'] === undefined || value['isolation'] === 'worktree')
     && (value['isolationInclude'] === undefined
       || (Array.isArray(value['isolationInclude'])

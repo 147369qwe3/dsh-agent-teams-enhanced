@@ -56,7 +56,11 @@ export function isReviewPolicy(value: unknown): value is ReviewPolicy {
 
 /** Normalize a workspace-relative POSIX path. `undefined` means illegal. */
 
-type ReviewTask = Pick<TeamTask, 'kind' | 'reviewedTaskId' | 'sourceTaskId' | 'assignee'> & { dependencies?: readonly string[] }
+type ReviewTask = Pick<TeamTask, 'kind' | 'reviewedTaskId' | 'sourceTaskId' | 'assignee'> & {
+  /** Absent at plan/creation time; present once the task exists on the board. */
+  status?: TeamTask['status']
+  dependencies?: readonly string[]
+}
 
 interface WriteChain {
   writes: TeamTask[]
@@ -243,7 +247,16 @@ function reviewLinkError(
   // the planner uses, instead of looking schedulable forever.
   const failedEdge = failedDependencyError(team, task)
   if (failedEdge !== undefined) return failedEdge
-  if (reviewer !== undefined && reviewer !== 'captain' && !team.members.some(member => member.name === reviewer && member.status !== 'removed')) return `reviewer ${reviewer} is not an active member`
+  if (reviewer !== undefined && reviewer !== 'captain') {
+    const known = team.members.some(member => member.name === reviewer)
+    const active = team.members.some(member => member.name === reviewer && member.status !== 'removed')
+    // A verdict can only be recorded while its owner holds the task, so a finished
+    // review's reviewer is historical provenance. Removing that member later used
+    // to void every review they had passed (`reviewer … is not an active member`),
+    // retroactively, for work nobody could redo. Live reviews still need an active
+    // owner because their next update would come from them.
+    if (!(task.status !== undefined && TERMINAL_TASK_STATUSES.includes(task.status) ? known : active)) return `reviewer ${reviewer} is not an active member`
+  }
   if (execution && reviewer === undefined) return 'review requires an independent owner'
   for (const item of lineage.writes) {
     if (reviewer !== undefined && (item.assignee === reviewer || item.writeAuthors?.includes(reviewer))) return `reviewer ${reviewer} authored ${item.id}; choose an independent reviewer`

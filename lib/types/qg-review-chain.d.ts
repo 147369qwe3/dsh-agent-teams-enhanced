@@ -8,6 +8,8 @@ export declare function resolveReviewPolicy(policy: ReviewPolicy | undefined): R
 export declare function isReviewPolicy(value: unknown): value is ReviewPolicy;
 /** Normalize a workspace-relative POSIX path. `undefined` means illegal. */
 type ReviewTask = Pick<TeamTask, 'kind' | 'reviewedTaskId' | 'sourceTaskId' | 'assignee'> & {
+    /** Absent at plan/creation time; present once the task exists on the board. */
+    status?: TeamTask['status'];
     dependencies?: readonly string[];
 };
 interface WriteChain {
