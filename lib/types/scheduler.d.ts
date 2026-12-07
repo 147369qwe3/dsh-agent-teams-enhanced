@@ -13,7 +13,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { ConsultEnvelope, TeamTask } from './types.ts';
+import type { ConsultEnvelope, TaskProgressNote, TeamTask } from './types.ts';
 /** Per-dependency output cap in the assignment prompt. */
 export declare const DEPENDENCY_OUTPUT_MAX_CHARS = 2000;
 /** Combined dependency-output budget in the assignment prompt. */
@@ -70,6 +70,13 @@ export interface DispatchTicket {
     readonly consultEnvelope?: ConsultEnvelope;
     /** Structured handoff brief recorded at the last reassignment. */
     readonly handoff?: TeamTask['handoff'];
+    /**
+     * Newest member progress note recorded before this attempt. Carried into the
+     * prompt so a successor starts from where the work actually stopped instead
+     * of re-reading the whole trail; the note names its own attempt, which may be
+     * older than this one.
+     */
+    readonly progressNote?: TaskProgressNote;
 }
 /**
  * Recursively collect `status=completed` ancestors of `taskId` in topological

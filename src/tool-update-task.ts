@@ -10,7 +10,7 @@ import { mailboxPrompt } from './mailbox.ts'
 import { resolveRerunCwd, rerunCommands, type RerunBase } from './rerun.ts'
 import { steerCaptainReport } from './members.ts'
 import { appendTaskEvidence, isQualityKind } from './quality-gates.ts'
-import { CAPTAIN_KEY, appendMailbox, assertWritableTeam, createMessage, evaluateQualityCompletion, markMailboxDelivered, normalizeBlankOptionalTaskFields, taskKindOf, transitionError, withTeamLock, writeTeam } from './state.ts'
+import { CAPTAIN_KEY, appendMailbox, appendTaskProgressNote, assertWritableTeam, createMessage, evaluateQualityCompletion, markMailboxDelivered, normalizeBlankOptionalTaskFields, parseProgressNote, taskKindOf, transitionError, withTeamLock, writeTeam } from './state.ts'
 import { bindClosingVerdict, canCaptainAbandon, requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { memberUsesWorktree, worktreePath } from './worktree.ts'
@@ -36,6 +36,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
       },
       output: { type: 'string', description: 'Original result summary; immutable after completion/failure.' },
       evidence_note: { type: 'string', description: 'Append-only supplementary observation on a terminal task. Does not reopen work or change the original result.' },
+      progress_note: { type: 'string', description: 'Optional progress note for whoever takes over (at most 2048 characters): where the work actually stands right now. Recorded on the task with author, time and attempt; the newest note appears in agent_teams_status and is carried into the successor assignment prompt on reassignment or captain takeover. Omit it when this update has no note — a blank string is rejected.' },
       verdict: {
         type: 'string',
         enum: ['pass', 'needs_revision', 'reject'],
@@ -116,12 +117,13 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           attempt: { type: 'number', required: true },
           attempt_id: { type: 'string' },
           evidence_count: { type: 'number' },
+          progress_note_count: { type: 'number' },
           follow_up: { type: 'string' },
         },
       },
       render: (args, value) => [{
         type: 'text',
-        text: `Task ${value.task_id} attempt ${value.attempt} →${value.status}${value.output !== undefined ? `\nOutput: ${value.output}` : ''}${value.evidence_count === undefined ? '' : `\nSupplemental evidence records: ${value.evidence_count}. Original result unchanged.`}${value.follow_up ? `\n${value.follow_up}` : ''}`,
+        text: `Task ${value.task_id} attempt ${value.attempt} →${value.status}${value.output !== undefined ? `\nOutput: ${value.output}` : ''}${value.evidence_count === undefined ? '' : `\nSupplemental evidence records: ${value.evidence_count}. Original result unchanged.`}${value.progress_note_count === undefined ? '' : `\nProgress notes on record: ${value.progress_note_count}.`}${value.follow_up ? `\n${value.follow_up}` : ''}`,
       }],
     },
     async execute(args, exec) {
@@ -129,6 +131,9 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
       const workspace = workspaceOf(caller)
       const stateRoot = stateRootOf(workspace, config)
       const team = await requireParticipantTeam(ctx, workspace, config, caller)
+      // Parsed before any state changes, so a blank or over-long note cannot
+      // reach the record: the caller either sends a real note or omits the field.
+      const progressNote = parseProgressNote(args.progress_note)
       let followUpMessage: import('./types.ts').TeamMessage | undefined
       const updated = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
         const { team: fresh, identity } = await requireFreshParticipant(ctx, stateRoot, team.id, caller.id)
@@ -156,12 +161,16 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
             ...args, findings: parseFindings(args.findings), changedPaths: normalizeBlankOptionalTaskFields(args).changedPaths,
             acceptanceResults: parseAcceptanceResults(args.acceptanceResults), commandsRun: parseCommandResults(args.commandsRun),
           }, identity.name)
-          if (appended) {
+          // A late note is still a durable record of where the work stood; it
+          // never reopens the verdict, exactly like supplemental evidence.
+          if (progressNote !== undefined) appendTaskProgressNote(task, progressNote, identity.name)
+          if (appended || progressNote !== undefined) {
             assertWritableTeam(fresh)
             await writeTeam(stateRoot, fresh)
           }
           return {
             evidence_count: task.supplementalEvidence?.length ?? 0,
+            ...task.progressNotes === undefined ? {} : { progress_note_count: task.progressNotes.length },
             task_id: task.id,
             status: task.status,
             attempt: task.attempt ?? 0,
@@ -228,6 +237,9 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
         if (input.changedPaths !== undefined) task.changedPaths = input.changedPaths
         if (acceptanceResults !== undefined) task.acceptanceResults = acceptanceResults
         if (commandsRun !== undefined) task.commandsRun = commandsRun
+        // Recorded after the gate accepted the transition, so a rejected update
+        // never leaves a note claiming progress that was refused.
+        if (progressNote !== undefined) appendTaskProgressNote(task, progressNote, identity.name)
         // A passing gate is evidence about a revision: record which one, so a
         // later edit cannot leave the team advertising an unreviewed revision.
         bindClosingVerdict(workspace, fresh, task)
@@ -279,6 +291,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
         }
         return {
           ...followUpSummary === undefined ? {} : { follow_up: followUpSummary },
+          ...task.progressNotes === undefined ? {} : { progress_note_count: task.progressNotes.length },
           task_id: task.id,
           status: task.status,
           attempt: task.attempt ?? 0,

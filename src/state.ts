@@ -18,7 +18,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemberToolFilter } from './tool-policies.ts'
-import { FINDING_SEVERITIES, REVIEW_VERDICTS, TASK_KINDS, TERMINAL_TASK_STATUSES, type ReviewFinding, type TaskStatus, type TeamMember, type TeamMessage, type TeamProfileSnapshot, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts'
+import { FINDING_SEVERITIES, REVIEW_VERDICTS, TASK_KINDS, TERMINAL_TASK_STATUSES, type ReviewFinding, type TaskProgressNote, type TaskStatus, type TeamMember, type TeamMessage, type TeamProfileSnapshot, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts'
 import { hasValidQualityTaskFields, isReviewPolicy, isValidFindingLine, normalizeBlankOptionalTaskFields } from './quality-gates.ts'
 import { teamLeadMatch, type LeadIdentity } from './lineage.ts'
 import { RERUN_TIMEOUT_MAX_MS, RERUN_TIMEOUT_MIN_MS } from './rerun.ts'
@@ -307,6 +307,80 @@ export function invalidateTaskAttempt(
   task.reassigning = reassigning
   clearAttemptResult(task)
   task.updatedAt = Date.now()
+}
+
+/** Upper bound for one member progress note (matches the handoff brief budget). */
+export const PROGRESS_NOTE_MAX_CHARS = 2048
+
+/** Whether one persisted value is a well-formed progress note. */
+export function isTaskProgressNote(value: unknown): value is TaskProgressNote {
+  if (!isRecord(value)) return false
+  if (!nonemptyString(value['note']) || !nonemptyString(value['author'])) return false
+  const at = value['at']
+  if (!(typeof at === 'number' && Number.isSafeInteger(at) && at >= 0)) return false
+  const attempt = value['attempt']
+  if (attempt !== undefined && !(typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt >= 0)) return false
+  if (value['attemptId'] !== undefined && !nonemptyString(value['attemptId'])) return false
+  return true
+}
+
+/**
+ * Validate one optional progress note supplied to a tool call.
+ *
+ * Omitting the parameter is how a caller says "this update carries no note";
+ * a blank or over-long string is a mistake worth surfacing instead of silently
+ * dropping, so it is rejected rather than trimmed away.
+ * @param value - raw `progress_note` argument.
+ * @returns the trimmed note, or undefined when the argument was omitted.
+ */
+export function parseProgressNote(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    throw new Error('progress_note must be a string; omit the parameter when this update has no note')
+  }
+  const note = value.trim()
+  if (note === '') {
+    throw new Error('progress_note must not be blank; omit the parameter when this update has no note')
+  }
+  if (note.length > PROGRESS_NOTE_MAX_CHARS) {
+    throw new Error(`progress_note is ${note.length} characters; keep one progress note within ${PROGRESS_NOTE_MAX_CHARS}`)
+  }
+  return note
+}
+
+/**
+ * Append one progress note to the task's current generation.
+ *
+ * Notes are append-only: a later attempt adds to the trail instead of replacing
+ * it, and reassignment never clears them, so a successor can read both the
+ * current picture and how the work got there.
+ * @param task - task the note belongs to (mutated in place).
+ * @param note - trimmed note body.
+ * @param author - member name or {@link CAPTAIN_KEY}, decided by the caller's identity.
+ * @returns the recorded entry.
+ */
+export function appendTaskProgressNote(task: TeamTask, note: string, author: string): TaskProgressNote {
+  const entry: TaskProgressNote = {
+    note,
+    author,
+    at: Date.now(),
+    attempt: task.attempt ?? 0,
+    ...task.attemptId === undefined ? {} : { attemptId: task.attemptId },
+  }
+  if (!isTaskProgressNote(entry)) throw new Error('invalid progress note')
+  task.progressNotes = [...task.progressNotes ?? [], entry]
+  return entry
+}
+
+/**
+ * The newest progress note recorded on a task, if any.
+ * @param task - task to read.
+ * @returns the latest note, or undefined when none was recorded.
+ */
+export function latestProgressNote(task: TeamTask): TaskProgressNote | undefined {
+  const notes = task.progressNotes
+  if (notes === undefined || notes.length === 0) return undefined
+  return notes[notes.length - 1]
 }
 
 /**
@@ -1616,6 +1690,8 @@ export function isTeamTask(value: unknown): value is TeamTask {
     && (value['toolPolicy'] === undefined || typeof value['toolPolicy'] === 'string')
     && (value['toolPolicyRejections'] === undefined || Array.isArray(value['toolPolicyRejections']))
     && (value['consultEnvelope'] === undefined || isConsultEnvelope(value['consultEnvelope']))
+    && (value['progressNotes'] === undefined
+      || (Array.isArray(value['progressNotes']) && value['progressNotes'].every(isTaskProgressNote)))
     && isFiniteNumber(value['createdAt'])
     && isFiniteNumber(value['updatedAt'])
     && hasValidQualityTaskFields(value)

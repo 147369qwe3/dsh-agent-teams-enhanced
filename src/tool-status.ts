@@ -14,7 +14,7 @@ import { CAPTAIN_KEY, acknowledgeMailbox, buildCoverageMatrix, canDeclareDeliver
 import { participantIdentityOf, requireCaptain, requireFreshParticipant, requireParticipantTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { memberOperationParent } from './tools-lifecycle.ts'
 import { renderStatus } from './tools-profile.ts'
-import { type TeamMessage } from './types.ts'
+import { type TeamMessage, type TeamTask } from './types.ts'
 import { findingRecords } from './qg-findings.ts'
 import { reviewCoverageIssue } from './qg-delivery.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -136,6 +136,7 @@ export function registerStatusTool(env: ToolEnv): void {
           ...task.handoff.from === undefined ? {} : { from: task.handoff.from },
           ...task.handoff.at === undefined ? {} : { at: task.handoff.at },
         } },
+        ...progressNoteFields(task),
         ...task.rerun === undefined ? {} : { rerun: {
           at: task.rerun.at,
           ...task.rerun.cwd === undefined ? {} : { cwd: task.rerun.cwd },
@@ -351,4 +352,30 @@ export function registerStatusTool(env: ToolEnv): void {
       return result
     },
   }))
+}
+
+/**
+ * Project a task's newest progress note onto the status task row.
+ *
+ * Only the latest note is shown, and it always names its author, time and
+ * attempt: a reader must be able to tell a note written under this attempt
+ * from one inherited from an earlier owner.
+ * @param task - task being projected.
+ * @returns the fields to spread, or nothing when no note was recorded.
+ */
+function progressNoteFields(task: TeamTask): Record<string, JsonValue> {
+  const notes = task.progressNotes
+  if (notes === undefined || notes.length === 0) return {}
+  const latest = notes[notes.length - 1]
+  if (latest === undefined) return {}
+  return {
+    progress_notes: notes.length,
+    latest_progress_note: {
+      note: latest.note,
+      author: latest.author,
+      at: latest.at,
+      attempt: latest.attempt ?? 0,
+      ...latest.attemptId === undefined ? {} : { attempt_id: latest.attemptId },
+    },
+  }
 }
