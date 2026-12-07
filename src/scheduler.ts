@@ -32,6 +32,7 @@ import {
   claimMailboxDelivery,
   findTeamByParticipant,
   invalidateTaskAttempt,
+  latestProgressNote,
   readTeam,
   readPendingMailbox,
   releaseMailboxDelivery,
@@ -46,7 +47,7 @@ import { MEMBER_TOOL_NAMES } from './tool-names.ts'
 import { contractStaleness, isVerdictKind, pendingWriteDependencies, reviewBlocker, taskKindOf, verdictScopePatterns, reviewEligibilityError } from './quality-gates.ts'
 import { WRITE_KINDS } from './qg-kinds.ts'
 import { digestWorkspacePaths, snapshotWorkspacePaths } from './artifacts.ts'
-import type { ConsultEnvelope, TeamMember, TeamState, TeamMessage, TeamTask } from './types.ts'
+import type { ConsultEnvelope, TaskProgressNote, TeamMember, TeamState, TeamMessage, TeamTask } from './types.ts'
 
 /** Per-dependency output cap in the assignment prompt. */
 export const DEPENDENCY_OUTPUT_MAX_CHARS = 2_000
@@ -108,6 +109,13 @@ export interface DispatchTicket {
   readonly consultEnvelope?: ConsultEnvelope
   /** Structured handoff brief recorded at the last reassignment. */
   readonly handoff?: TeamTask['handoff']
+  /**
+   * Newest member progress note recorded before this attempt. Carried into the
+   * prompt so a successor starts from where the work actually stopped instead
+   * of re-reading the whole trail; the note names its own attempt, which may be
+   * older than this one.
+   */
+  readonly progressNote?: TaskProgressNote
 }
 
 function taskProfileSeedId(task: TeamTask): string | undefined {
@@ -250,6 +258,28 @@ function nextReadyTask(team: TeamState, memberName: string): TeamTask | undefine
     ?? ready.find(task => task.assignee === undefined)
 }
 
+/**
+ * Render an inherited progress note as one contract line.
+ *
+ * The line always names the attempt the note was written under. When no note
+ * exists for the current attempt the prompt says so explicitly, so a successor
+ * treats the inherited text as history and checks the state instead of assuming
+ * the previous owner's picture still holds.
+ * @param note - the note being carried.
+ * @param currentAttempt - attempt the assignment is starting.
+ * @returns the contract line.
+ */
+function progressNoteLine(note: TaskProgressNote, currentAttempt: number): string {
+  const writtenUnder = note.attempt ?? 0
+  const standing = writtenUnder === currentAttempt
+    ? 'written under this attempt'
+    : `written under an earlier attempt; no note exists for attempt ${currentAttempt} yet, so verify the state before relying on it`
+  // The contract block is line-structured: a note that carries newlines could
+  // fake extra contract lines for the successor, so flatten it to one line.
+  const body = note.note.replace(/\s+/gu, ' ').trim()
+  return `Latest progress note from ${note.author} (attempt ${writtenUnder}, ${standing}): ${body}`
+}
+
 export function assignmentPrompt(
   ticket: DispatchTicket,
   stateDir: string,
@@ -279,6 +309,7 @@ export function assignmentPrompt(
       ticket.handoff.remaining === undefined ? '' : `Remaining: ${ticket.handoff.remaining}`,
       ticket.handoff.pitfalls === undefined ? '' : `Pitfalls: ${ticket.handoff.pitfalls}`,
     ].filter((line) => line !== '').join(' | ')}`,
+    ticket.progressNote === undefined ? '' : progressNoteLine(ticket.progressNote, ticket.attempt),
   ].filter((line) => line !== '').join('\n')
   const structuredCompletion = ['implementation', 'repair', 'verification', 'integration'].includes(kind)
     ? `
@@ -498,6 +529,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           await writeTeam(stateRoot, fresh)
           const profileSeedId = taskProfileSeedId(task)
           const protocol = teamProfileProtocol(fresh)
+          const progressNote = latestProgressNote(task)
           return {
             taskId: task.id,
             memberName: currentMember.name,
@@ -529,6 +561,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
             ...task.findingSourceTaskIds === undefined ? {} : { findingSourceTaskIds: task.findingSourceTaskIds },
             ...envelope === undefined ? {} : { consultEnvelope: envelope },
             ...task.handoff === undefined ? {} : { handoff: task.handoff },
+            ...progressNote === undefined ? {} : { progressNote },
             // An envelope narrows the evidence: referenced ancestors only, so a
             // consult cannot quietly read work it never declared.
             dependencyOutputs: collectCompletedDependencyOutputs(

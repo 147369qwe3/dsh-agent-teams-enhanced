@@ -12,7 +12,7 @@
  * `fs` service offers no directory deletion.
  * @module dsh-agent-teams/state
  */
-import { type TaskStatus, type TeamMessage, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts';
+import { type TaskProgressNote, type TaskStatus, type TeamMessage, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts';
 import { type LeadIdentity } from './lineage.ts';
 export { amendTaskContract, buildCoverageMatrix, canDeclareDelivery, classifyChangedPath, collectChangedPaths, defaultQualityDeliveryGraph, describeQualityLoop, evaluateQualityCompletion, hasValidQualityTaskFields, isQualityKind, isTaskRevision, isValidFindingLine, normalizeBlankOptionalTaskFields, normalizeSentinelNumericTaskFields, pathMatchesScope, planQualityFollowUp, qualityPlanningPrompt, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, } from './quality-gates.ts';
 export type { ContractAmendmentInput } from './quality-gates.ts';
@@ -108,6 +108,38 @@ export declare function beginTaskAttempt(task: TeamTask, assignee: string): stri
 /** Cancel one unfinished task without returning it to the ready pool. */
 export declare function cancelUnfinishedTask(task: TeamTask, output?: string): void;
 export declare function invalidateTaskAttempt(task: TeamTask, nextAssignee?: string, reassigning?: boolean): void;
+/** Upper bound for one member progress note (matches the handoff brief budget). */
+export declare const PROGRESS_NOTE_MAX_CHARS = 2048;
+/** Whether one persisted value is a well-formed progress note. */
+export declare function isTaskProgressNote(value: unknown): value is TaskProgressNote;
+/**
+ * Validate one optional progress note supplied to a tool call.
+ *
+ * Omitting the parameter is how a caller says "this update carries no note";
+ * a blank or over-long string is a mistake worth surfacing instead of silently
+ * dropping, so it is rejected rather than trimmed away.
+ * @param value - raw `progress_note` argument.
+ * @returns the trimmed note, or undefined when the argument was omitted.
+ */
+export declare function parseProgressNote(value: unknown): string | undefined;
+/**
+ * Append one progress note to the task's current generation.
+ *
+ * Notes are append-only: a later attempt adds to the trail instead of replacing
+ * it, and reassignment never clears them, so a successor can read both the
+ * current picture and how the work got there.
+ * @param task - task the note belongs to (mutated in place).
+ * @param note - trimmed note body.
+ * @param author - member name or {@link CAPTAIN_KEY}, decided by the caller's identity.
+ * @returns the recorded entry.
+ */
+export declare function appendTaskProgressNote(task: TeamTask, note: string, author: string): TaskProgressNote;
+/**
+ * The newest progress note recorded on a task, if any.
+ * @param task - task to read.
+ * @returns the latest note, or undefined when none was recorded.
+ */
+export declare function latestProgressNote(task: TeamTask): TaskProgressNote | undefined;
 /**
  * Create the team directory structure and the initial team record.
  * @param stateRoot - resolved absolute state root directory.

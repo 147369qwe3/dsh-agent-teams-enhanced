@@ -7,7 +7,7 @@ import { appendTeamEvent } from './events.ts'
 import { snapshotWorkspacePaths } from './artifacts.ts'
 import { WRITE_KINDS, taskKindOf } from './qg-kinds.ts'
 import { pendingWriteDependencies, reviewEligibilityError } from './quality-gates.ts'
-import { CAPTAIN_KEY, beginTaskAttempt, discardMailboxMessages, invalidateTaskAttempt, readTeam, readUnreadMailbox, setWriteBaseline, withTeamLock, writeTeam } from './state.ts'
+import { CAPTAIN_KEY, beginTaskAttempt, discardMailboxMessages, invalidateTaskAttempt, latestProgressNote, readTeam, readUnreadMailbox, setWriteBaseline, withTeamLock, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent, memberOperationParent, stopTeamMemberActivations } from './tools-lifecycle.ts'
 import { captainOpenTask, memberOpenTask, validateTaskToolPolicyDurably } from './tools-plan.ts'
@@ -23,7 +23,7 @@ export function registerReassignTaskTool(env: ToolEnv): void {
   const { config, ctx, scheduler } = env
   ctx.tools.register(defineTool({
     name: 'agent_teams_reassign_task',
-    description: 'Atomically retry, reassign, or let the captain take over one ready unfinished/failed task. The old attempt is revoked before its member is interrupted, so late updates cannot overwrite the new owner. Pass a handoff brief (done/remaining/pitfalls) to tell the successor where the previous owner stopped. Use assignee="captain" only when you will finish that task in this turn; a captain can own only one unfinished takeover at a time, and an unfinished takeover returns to the member pool when the captain becomes idle.',
+    description: 'Atomically retry, reassign, or let the captain take over one ready unfinished/failed task. The old attempt is revoked before its member is interrupted, so late updates cannot overwrite the new owner. Pass a handoff brief (done/remaining/pitfalls) to tell the successor where the previous owner stopped; the newest member progress note recorded through agent_teams_update_task is carried into the successor assignment prompt automatically, while a bare reassignment clears only the handoff brief, never the notes. Use assignee="captain" only when you will finish that task in this turn; a captain can own only one unfinished takeover at a time, and an unfinished takeover returns to the member pool when the captain becomes idle.',
     parameters: {
       task_id: { type: 'string', required: true, description: 'Task to retry/reassign.' },
       assignee: { type: 'string', required: true, description: 'Active member name, or "captain" for captain takeover.' },
@@ -50,11 +50,23 @@ export function registerReassignTaskTool(env: ToolEnv): void {
           status: { type: 'string', required: true },
           attempt: { type: 'number', required: true },
           attempt_id: { type: 'string' },
+          progress_note: {
+            type: 'object',
+            additionalProperties: false,
+            description: 'Newest member progress note on the task, with the attempt it was written under. A member successor also receives it in the assignment prompt.',
+            properties: {
+              note: { type: 'string', required: true },
+              author: { type: 'string', required: true },
+              at: { type: 'number', required: true },
+              attempt: { type: 'number', required: true },
+              attempt_id: { type: 'string' },
+            },
+          },
         },
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `Task ${value.task_id} reassigned ${value.previous_assignee || 'unassigned'} →${value.assignee} (attempt ${value.attempt}, status ${value.status}${value.attempt_id ? `, attempt_id ${value.attempt_id}` : ''}).`,
+        text: `Task ${value.task_id} reassigned ${value.previous_assignee || 'unassigned'} →${value.assignee} (attempt ${value.attempt}, status ${value.status}${value.attempt_id ? `, attempt_id ${value.attempt_id}` : ''}).${value.progress_note === undefined ? '' : `\nLatest progress note (attempt ${value.progress_note.attempt}, by ${value.progress_note.author}${value.progress_note.attempt === value.attempt ? '' : ', written before this attempt'}): ${value.progress_note.note}`}`,
       }],
     },
     async execute(args, exec) {
@@ -198,6 +210,7 @@ export function registerReassignTaskTool(env: ToolEnv): void {
       const current = await readTeam(stateRoot, team.id)
       const task = current === undefined ? undefined : requireTask(current, args.task_id)
       if (task === undefined) throw new Error(`team "${team.name}" ended during reassignment`)
+      const progressNote = latestProgressNote(task)
       return {
         task_id: task.id,
         previous_assignee: revoked.previousAssignee,
@@ -205,6 +218,13 @@ export function registerReassignTaskTool(env: ToolEnv): void {
         status: task.status,
         attempt: task.attempt ?? 0,
         ...task.attemptId === undefined ? {} : { attempt_id: task.attemptId },
+        ...progressNote === undefined ? {} : { progress_note: {
+          note: progressNote.note,
+          author: progressNote.author,
+          at: progressNote.at,
+          attempt: progressNote.attempt ?? 0,
+          ...progressNote.attemptId === undefined ? {} : { attempt_id: progressNote.attemptId },
+        } },
       }
     },
   }))

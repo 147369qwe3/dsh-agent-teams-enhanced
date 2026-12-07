@@ -261,6 +261,27 @@ export interface TaskHandoff {
   at?: number
 }
 
+/**
+ * One member-written progress note, append-only on the task.
+ *
+ * Unlike {@link TaskHandoff}, notes are never cleared by reassignment or by a
+ * new attempt: they are the trail a successor reads to see where the work
+ * actually stood. Each note names the author and the attempt it was written
+ * under, so a successor can tell a stale note from the state it inherits.
+ */
+export interface TaskProgressNote {
+  /** The note body (trimmed, at most 2048 characters). */
+  note: string
+  /** Member name, or the captain, recorded by the tool. */
+  author: string
+  /** When the note was written (epoch ms), recorded by the tool. */
+  at: number
+  /** Task generation the author was working under. */
+  attempt?: number
+  /** Capability id of that generation, when one was bound. */
+  attemptId?: string
+}
+
 /** One independently re-executed verification command (rerun_checks teams). */
 export interface TaskRerunResult {
   command: string
@@ -418,6 +439,12 @@ export interface TeamTask {
    * of inheriting only a free-text reason. Cleared by a later bare reassign.
    */
   handoff?: TaskHandoff
+  /**
+   * Append-only member progress notes recorded through agent_teams_update_task.
+   * Reassignment keeps them: the newest one is carried into the successor's
+   * dispatch prompt, the older ones stay as history.
+   */
+  progressNotes?: TaskProgressNote[]
   /** Plugin-side rerun record; only written on rerun_checks teams. */
   rerun?: TaskRerun
   /**
