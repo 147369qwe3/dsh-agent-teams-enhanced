@@ -6,7 +6,7 @@ import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { drainMemberChildren } from './harness-compat.ts'
 import { appendWriteLifecycle, cancelUnfinishedTask, withTeamLock, writeTeam } from './state.ts'
 import { requireFreshCaptainTeam, teamLockKey } from './tools-guards.ts'
-import { TERMINAL_TASK_STATUSES, type TeamMember, type TeamState } from './types.ts'
+import { TERMINAL_TASK_STATUSES, type TeamMember, type TeamState, type TeamTask } from './types.ts'
 import { type Context } from '@deepseek-ai/cordis'
 import { type Agent } from '@deepseek-ai/dsh-agent'
 import { type SessionId } from '@deepseek-ai/dsh-session'
@@ -106,6 +106,19 @@ export async function stopTeamMemberActivations(
   await drainMemberChildren(ctx.subagents, captain, memberIds)
 }
 
+/**
+ * A halted team should only rewrite tasks that could have written. A task
+ * cancelled before it ever started was already classified by
+ * cancelUnfinishedTask as `audited-no-execution`; the halt pass reuses that
+ * judgment instead of re-deciding it, and must not turn a proved never-started
+ * cancellation into a false residual-unknown.
+ */
+export function haltShouldRewriteCancelledTask(task: TeamTask): boolean {
+  if (task.status !== 'cancelled') return false
+  if (task.kind !== 'implementation' && task.kind !== 'repair') return false
+  return task.cancelledWriteAudit?.state !== 'audited-no-execution'
+}
+
 export async function haltTeamWork(input: {
   ctx: Context
   stateRoot: string
@@ -176,7 +189,7 @@ export async function haltTeamWork(input: {
   await withTeamLock(teamLockKey(input.stateRoot, input.teamId), async () => {
     const fresh = await requireFreshCaptainTeam(input.ctx, input.stateRoot, input.teamId, input.captain.id)
     for (const task of fresh.tasks) {
-      if (task.status !== 'cancelled' || (task.kind !== 'implementation' && task.kind !== 'repair')) continue
+      if (!haltShouldRewriteCancelledTask(task)) continue
       const scope = task.cancelledWriteAudit?.scope ?? task.writeBaseline?.scope
       task.cancelledWriteAudit = {
         state: 'residual-unknown',

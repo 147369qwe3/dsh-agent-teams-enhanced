@@ -1,7 +1,7 @@
 /**
  * tools-lifecycle: 由 tools.ts 机械拆分而来（行为逐字保留）。
  */
-import { type TeamMember, type TeamState } from './types.ts';
+import { type TeamMember, type TeamState, type TeamTask } from './types.ts';
 import { type Context } from '@deepseek-ai/cordis';
 import { type Agent } from '@deepseek-ai/dsh-agent';
 export declare function memberOperationParent(ctx: Context, team: TeamState, caller: Agent): Promise<Agent>;
@@ -18,6 +18,14 @@ export declare function memberOperationParent(ctx: Context, team: TeamState, cal
  */
 export declare function liveLeadAnchorAgent(ctx: Context, team: Pick<TeamState, 'captainSessionId' | 'name'>, caller: Agent): Promise<Agent | undefined>;
 export declare function stopTeamMemberActivations(ctx: Context, captain: Agent, members: readonly TeamMember[], signal?: AbortSignal): Promise<void>;
+/**
+ * A halted team should only rewrite tasks that could have written. A task
+ * cancelled before it ever started was already classified by
+ * cancelUnfinishedTask as `audited-no-execution`; the halt pass reuses that
+ * judgment instead of re-deciding it, and must not turn a proved never-started
+ * cancellation into a false residual-unknown.
+ */
+export declare function haltShouldRewriteCancelledTask(task: TeamTask): boolean;
 export declare function haltTeamWork(input: {
     ctx: Context;
     stateRoot: string;

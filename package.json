@@ -118,7 +118,7 @@
     "test:git-install": "node --test scripts/git-artifacts.test.mjs",
     "verify:source-runner": "node --test scripts/harness-source-verify.test.mjs",
     "verify:git-artifact": "node scripts/git-artifacts.mjs",
-    "verify:issue-regressions": "node --test scripts/issue-188.test.mjs scripts/issue-189.test.mjs scripts/issue-205.test.mjs scripts/issue-234.test.mjs scripts/issue-236.test.mjs scripts/issue-236-stale-module.test.mjs scripts/issue-262.test.mjs scripts/issue-336.test.mjs scripts/handoff-envelope.test.mjs scripts/member-progress-notes.test.mjs scripts/progress-notes-tails.test.mjs scripts/planning-discipline.test.mjs scripts/rerun-checks.test.mjs scripts/delivery-gates-followup.test.mjs scripts/four-part-delivery.test.mjs scripts/worktree-isolation.test.mjs",
+    "verify:issue-regressions": "node --test scripts/issue-188.test.mjs scripts/issue-189.test.mjs scripts/issue-205.test.mjs scripts/issue-234.test.mjs scripts/issue-236.test.mjs scripts/issue-236-stale-module.test.mjs scripts/issue-262.test.mjs scripts/issue-336.test.mjs scripts/handoff-envelope.test.mjs scripts/member-progress-notes.test.mjs scripts/progress-notes-tails.test.mjs scripts/planning-discipline.test.mjs scripts/rerun-checks.test.mjs scripts/delivery-gates-followup.test.mjs scripts/four-part-delivery.test.mjs scripts/worktree-isolation.test.mjs scripts/halt-audit-classification.test.mjs",
     "verify:legacy-session-repair": "node --test scripts/legacy-session-source-repair.test.mjs",
     "verify:lineage-identity": "node --test scripts/lineage-identity.test.mjs"
   },
