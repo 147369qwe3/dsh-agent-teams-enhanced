@@ -166,10 +166,42 @@ function capabilityDriftLine(member: {
   return `      capability drift ${capability.status}: ${member.name} — ${details.join(', ')}`
 }
 
+/**
+ * One 未决点 row as the status JSON carries it. Rendered verbatim; the
+ * destination label (接受风险 / 推迟并有负责人 / 阻断交付 / 已修复并复核) is
+ * decided by the delivery check, never by the renderer.
+ */
+
+interface DeliveryReportItemView {
+  ref: string
+  category: string
+  severity?: string
+  problem: string
+  destination: string
+  owner: string
+  detail?: string
+}
+
+/**
+ * One 未决点 bullet. Every row must carry a destination and an owner (the
+ * service writes 未指派 rather than leaving it blank); the renderer keeps that
+ * honest by printing both unconditionally.
+ */
+
+function deliveryReportItemLine(item: DeliveryReportItemView, withOwner: boolean): string {
+  const severity = item.severity === undefined ? '' : ` · ${item.severity}`
+  const owner = withOwner ? ` · 负责人 ${item.owner}` : ''
+  const detail = item.detail === undefined ? '' : `; ${item.detail}`
+  return `    - [${item.destination}] ${item.ref}${severity}${owner}: ${item.problem}${detail}`
+}
+
 /** Render the status snapshot as compact text for the model. */
 
 export function renderStatus(value: JsonValue): string {
-  const team = value as {
+  // `unknown` step: the structural view below describes the JSON the status tool
+  // returns, and TS refuses a direct assertion once the nested required fields
+  // outgrow the JsonValue object index signature.
+  const team = value as unknown as {
     team_name: string
     description?: string
     profile?: { name: string; protocol?: string; task_planning?: string }
@@ -201,6 +233,17 @@ export function renderStatus(value: JsonValue): string {
     deliverable?: boolean
     coverage?: { goal_item: string; status: string; task_ids: string[] }[]
     delivery?: { ok: boolean; blockers: string[]; warnings?: string[] }
+    // 四段式交付：段名与顺序固定（结论 / 依据 / 未决点 / 待用户决定）。这里
+    // 按结构读，不 import 服务端类型——渲染层只消费 status 的 JSON。
+    delivery_report?: {
+      conclusion: string
+      evidence: string[]
+      open_items: DeliveryReportItemView[]
+      resolved_items?: DeliveryReportItemView[]
+      open_summary: string
+      user_decisions: string[]
+      counts: { tasks: number; findings: number; exceptions: number }
+    }
     finding_history?: { total: number; resolved: number; withdrawn: number; superseded: number; next_cursor: number | null }
     closing?: string
     quality?: { gates?: string; gated_tasks?: number; work_tasks?: number; verdicts_on_ungated_tasks?: number }
@@ -306,6 +349,17 @@ export function renderStatus(value: JsonValue): string {
     ],
     ...team.delivery === undefined ? [] : [
       `Delivery: ${team.delivery.ok ? 'ok' : `blocked (${team.delivery.blockers.join('; ')})`}`,
+    ],
+    // 四段式交付：段名顺序固定，缺一段就等于交付格式变了，所以即使为空也
+    // 显式渲染（「本次无…」由服务端算好写进 open_summary）。
+    ...team.delivery_report === undefined ? [] : [
+      `  结论: ${team.delivery_report.conclusion}`,
+      '  依据:',
+      ...team.delivery_report.evidence.map((line) => `    - ${line}`),
+      `  未决点: ${team.delivery_report.open_summary}`,
+      ...team.delivery_report.open_items.map((item) => deliveryReportItemLine(item, true)),
+      ...(team.delivery_report.resolved_items ?? []).map((item) => deliveryReportItemLine(item, false)),
+      `  待用户决定: ${team.delivery_report.user_decisions.join('; ')}`,
     ],
     // The JSON carries a cursor; the rendered text has to say so, or a captain
     // reading only this line will believe the visible history is exhaustive.

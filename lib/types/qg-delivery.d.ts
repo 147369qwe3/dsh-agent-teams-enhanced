@@ -84,3 +84,53 @@ export interface QualityGateSummary {
 }
 export declare function qualityGateSummary(team: Pick<TeamState, 'tasks'>): QualityGateSummary;
 export declare function canDeclareDelivery(team: TeamState, audit?: DeliveryAudit): DeliveryResult;
+/**
+ * 四段式交付：结论 / 依据 / 未决点 / 待用户决定。
+ *
+ * 段名与顺序是契约：上游文档（docs/research-2026-12-05.md）与下游渲染（
+ * `agent_teams_status` 的文本输出）都按这个顺序读，改名字等于换交付格式。
+ *
+ * 为什么不是「记一笔未决点」：任何持久化的未决点清单都是写入方自己声明自己
+ * 干净，一条漏记就等于未决项消失。所以这里一个字段都不新增——全部从现有
+ * team state 现算（任务、finding history、取消记录、评审范围缺口、workspace
+ * audit）。手改 team.json 改不动这些数字，因为它们不来自 team.json。
+ *
+ * 核心目标：低/中级 finding、被排除的异常、范围缺口在 review pass 之后
+ * 仍然出现在「未决点」段，并各自带一个去向；高/blocker 依旧是硬阻断。
+ */
+export declare const DELIVERY_SECTIONS: readonly ["结论", "依据", "未决点", "待用户决定"];
+/** 没有负责人时的显式写法：留空会被读成「没人需要管」。 */
+export declare const UNASSIGNED_OWNER = "\u672A\u6307\u6D3E";
+/**
+ * 未决项的去向。四个值都是终态，不允许「待定」：一条 finding 停在
+ * 「待定」时读者无法判断它是否还挡着交付。
+ */
+export type DeliveryDestination = '接受风险' | '推迟并有负责人' | '阻断交付' | '已修复并复核';
+export type DeliveryOpenCategory = 'finding' | 'exception' | 'scope-gap';
+export interface DeliveryOpenItem {
+    /** 回指用：任务 id（finding 行附带 attempt/severity 在 problem 与 detail 里）。 */
+    ref: string;
+    category: DeliveryOpenCategory;
+    severity?: string;
+    problem: string;
+    destination: DeliveryDestination;
+    owner: string;
+    detail?: string;
+}
+export interface DeliveryCounts {
+    tasks: number;
+    findings: number;
+    exceptions: number;
+}
+export interface DeliveryReport {
+    conclusion: string;
+    evidence: string[];
+    /** 仍然未决的项（去向：接受风险 / 推迟并有负责人 / 阻断交付）。 */
+    open_items: DeliveryOpenItem[];
+    /** 曾经未决、已被一次通过的评审关闭的项（去向：已修复并复核）。 */
+    resolved_items: DeliveryOpenItem[];
+    open_summary: string;
+    user_decisions: string[];
+    counts: DeliveryCounts;
+}
+export declare function deliveryReport(team: TeamState, result: DeliveryResult, audit?: DeliveryAudit): DeliveryReport;

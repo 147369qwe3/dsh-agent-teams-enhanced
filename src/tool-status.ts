@@ -16,7 +16,7 @@ import { memberOperationParent } from './tools-lifecycle.ts'
 import { renderStatus } from './tools-profile.ts'
 import { type TeamMessage, type TeamTask } from './types.ts'
 import { findingRecords } from './qg-findings.ts'
-import { reviewCoverageIssue } from './qg-delivery.ts'
+import { deliveryReport, reviewCoverageIssue } from './qg-delivery.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { type JsonValue } from '@deepseek-ai/dsh-util-values'
 import { join } from 'node:path'
@@ -288,10 +288,14 @@ export function registerStatusTool(env: ToolEnv): void {
       const allTerminal = team.tasks.length > 0 && team.tasks.every((task) => (
         task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled'
       ))
+      // 四段式交付（结论 / 依据 / 未决点 / 待用户决定）。全部从现有 state
+      // 现算：不落盘、不新增 team.json 字段，所以手改 team.json 也伪造不出
+      // 「本次无未决项」那组计数。
+      const report = deliveryReport(team, deliveryCheck, audit)
       const closing = allTerminal
         ? delivery.ok
-          ? 'every task is terminal and the delivery is declarable: report the result to the user, then agent_teams_delete to archive the team unless they want to continue'
-          : `every task is terminal but the delivery is blocked (${delivery.blockers.length === 0 ? 'see delivery.blockers' : delivery.blockers.join('; ')}): fix or explain those, or resume the team only on an explicit user request`
+          ? 'every task is terminal and the delivery is declarable: report the result to the user, then agent_teams_delete to archive the team unless they want to continue; the four-part summary (结论 / 依据 / 未决点 / 待用户决定) is in delivery_report'
+          : `every task is terminal but the delivery is blocked (${delivery.blockers.length === 0 ? 'see delivery.blockers' : delivery.blockers.join('; ')}): fix or explain those, or resume the team only on an explicit user request; the four-part summary (结论 / 依据 / 未决点 / 待用户决定) is in delivery_report`
         : undefined
       const result = {
         team_id: team.id,
@@ -311,6 +315,10 @@ export function registerStatusTool(env: ToolEnv): void {
         quality,
         coverage,
         delivery,
+        // Typed interface → JsonValue needs an explicit structural copy (same
+        // pattern as the cancelledWriteAudit baseline): a type alias does not
+        // carry an implicit index signature.
+        delivery_report: JSON.parse(JSON.stringify(report)) as JsonValue,
         finding_history: findingHistory,
         ...closing === undefined ? {} : { closing },
         ...team.profile === undefined ? {} : {
