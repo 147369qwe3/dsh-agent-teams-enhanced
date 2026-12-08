@@ -268,6 +268,10 @@ export interface TaskHandoff {
  * new attempt: they are the trail a successor reads to see where the work
  * actually stood. Each note names the author and the attempt it was written
  * under, so a successor can tell a stale note from the state it inherits.
+ *
+ * The trail is bounded: each note is at most 2048 characters and a task holds at
+ * most `PROGRESS_NOTE_MAX_COUNT` notes, so `team.json` cannot grow without
+ * bound. The writer refuses a note at the cap instead of evicting the oldest.
  */
 export interface TaskProgressNote {
   /** The note body (trimmed, at most 2048 characters). */
