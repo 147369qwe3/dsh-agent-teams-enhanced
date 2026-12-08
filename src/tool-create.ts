@@ -174,6 +174,14 @@ export function registerCreateTool(env: ToolEnv): void {
         // root" distinguishable from "never asked" on the durable record.
         rerunCwdPatch = resolved.relative === '' ? '.' : resolved.relative
       }
+      // Validate the rerun_timeout budget BEFORE anything is written. A rejected
+      // create must not leave a team directory (or an empty state) behind.
+      const rerunTimeoutMs = args.rerun_timeout_ms !== undefined
+        ? resolveRerunTimeout(args.rerun_timeout_ms)
+        : undefined
+      if (args.rerun_timeout_ms !== undefined && rerunTimeoutMs !== args.rerun_timeout_ms) {
+        throw new Error(`rerun_timeout_ms is out of range: ${String(args.rerun_timeout_ms)} (accepted ${RERUN_TIMEOUT_MIN_MS}–${RERUN_TIMEOUT_MAX_MS} ms)`)
+      }
       const created = await withTeamLock(captainLockKey(stateRoot, captain.id), async () => {
         const current = await findTeamByParticipant(stateRoot, captain.id, await leadIdentityOfAsync(ctx, captain.session))
         if (current !== undefined) {
@@ -234,12 +242,8 @@ export function registerCreateTool(env: ToolEnv): void {
           flagsChanged = true
         }
         if (args.rerun_timeout_ms !== undefined) {
-          const budget = resolveRerunTimeout(args.rerun_timeout_ms)
-          if (budget !== args.rerun_timeout_ms) {
-            throw new Error(`rerun_timeout_ms is out of range: ${String(args.rerun_timeout_ms)} (accepted ${RERUN_TIMEOUT_MIN_MS}–${RERUN_TIMEOUT_MAX_MS} ms)`)
-          }
-          if (created.state.rerunTimeoutMs !== budget) {
-            created.state.rerunTimeoutMs = budget
+          if (created.state.rerunTimeoutMs !== rerunTimeoutMs) {
+            created.state.rerunTimeoutMs = rerunTimeoutMs
             flagsChanged = true
           }
         }

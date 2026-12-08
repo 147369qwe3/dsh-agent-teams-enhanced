@@ -133,6 +133,13 @@ export function registerCreateTaskTool(env: ToolEnv): void {
           resumeReason: input.resumeReason,
         })
         if (!gate.ok) throw new Error(gate.error ?? 'create_task rejected by quality gates')
+        const dependencies = args.dependencies ?? []
+        for (const dependency of dependencies) {
+          if (!fresh.tasks.some((task) => task.id === dependency)) {
+            throw new Error(`dependency "${dependency}" does not exist in team "${fresh.name}"`)
+          }
+        }
+        if (args.assignee !== undefined) requireMember(fresh, args.assignee)
         if (fresh.halted === true) {
           const resumed = resumeTeamState(fresh, args.resumeReason ?? '')
           if (resumed.status !== 'resumed' || resumed.team === undefined) {
@@ -145,13 +152,6 @@ export function registerCreateTaskTool(env: ToolEnv): void {
             reason: args.resumeReason ?? '',
           })
         }
-        const dependencies = args.dependencies ?? []
-        for (const dependency of dependencies) {
-          if (!fresh.tasks.some((task) => task.id === dependency)) {
-            throw new Error(`dependency "${dependency}" does not exist in team "${fresh.name}"`)
-          }
-        }
-        if (args.assignee !== undefined) requireMember(fresh, args.assignee)
         const kind = gate.kind ?? 'work'
         const objective = kind === 'review' || kind === 'requirements'
           ? sanitizeReviewObjective(input.objective)

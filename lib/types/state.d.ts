@@ -18,6 +18,15 @@ export { amendTaskContract, buildCoverageMatrix, canDeclareDelivery, classifyCha
 export type { ContractAmendmentInput } from './quality-gates.ts';
 /** Mailbox key of the captain. */
 export declare const CAPTAIN_KEY = "captain";
+/** Single message length limit, in bytes of the serialized JSONL line. */
+export declare const MAILBOX_MAX_MESSAGE_BYTES: number;
+/**
+ * Per-recipient inbox total message count limit. Count (not bytes) is the
+ * cheaper bound here: it is computed by counting newline-delimited records in
+ * the already-read existing text, without re-serializing every message. The
+ * count is also stable under message edits that only change a flag.
+ */
+export declare const MAILBOX_MAX_MESSAGES = 100;
 /**
  * Per-team append-only audit of refused task-level tool policies.
  *
