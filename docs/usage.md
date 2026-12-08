@@ -1,10 +1,10 @@
 # 使用指南（详细）
 
-本文档收纳 dsh-agent-teams 的详细使用内容：工作原理、Web UI 行为、工具一览、配置与已知限制。README 只保留简介与快速上手。
+本文档收纳 `@local/dsh-agent-teams-enhanced`（插件名 `agent-teams-enhanced`）的详细使用内容：工作原理、Web UI 行为、工具一览、配置与已知限制。README 只保留简介与快速上手。
 
 ## 工作原理
 
-`dsh-agent-teams` 复用 DSH 的能力接缝（capability seam），不依赖 workflow 引擎：
+`agent-teams-enhanced` 复用 DSH 的能力接缝（capability seam），不依赖 workflow 引擎：
 
 | DSH 能力 | AgentTeams 用法 |
 |---|---|
@@ -15,7 +15,7 @@
 | `agent/status` | 成员进入 idle 后触发共享任务池自动续领与下一轮唤醒 |
 | `ctx.systemPrompt.section()` | 按初始队长/成员身份提供精简的固定核心策略；模板目录固定保留 |
 | Web server 路由注册 | 活动面板数据路由 `/plugins/dsh-agent-teams/state` + 鲸鱼图片静态服务（`webServer`/`httpServer` 双键兼容，见下） |
-| 文件系统 | 团队状态持久化在 `<workspace>/.agent-teams/<teamId>/` |
+| 文件系统 | 团队状态持久化在 `<workspace>/.agent-teams-enhanced/<teamId>/` |
 
 数据链路：工具执行 → 磁盘状态（真相源）→ host 快照路由 → 浮层 1s 轮询渲染；会话日志同时写入 `agent-teams/*` 事件（审计/重放/复盘）。
 
@@ -33,7 +33,7 @@
 ### 团队状态文件
 
 ```
-<workspace>/.agent-teams/<teamId>/
+<workspace>/.agent-teams-enhanced/<teamId>/
 ├── team.json            # 团队记录：成员、任务（含依赖）、任务序号
 └── inbox/
     ├── captain.jsonl    # 队长邮箱（成员 → 队长）
@@ -70,7 +70,7 @@
 ```yaml
 - id: agent-teams
   config:
-    stateDir: .agent-teams        # 团队状态目录名（工作区下）
+    stateDir: .agent-teams-enhanced  # 团队状态目录名（工作区下）
     memberProvider: spawn         # 子代理运行后端（spawn / fork），不是 LLM provider
     memberModel: deepseek-v4      # 可选：成员模型覆盖
     memberMaxDepth: 1             # 成员再委派深度上限（0 = 禁止）
@@ -163,5 +163,5 @@ profiles:
 ## 验证
 
 - 离线与生命周期：`pnpm build && pnpm typecheck && pnpm verify`。除基础检查外，还包含 8 成员、31 节点多层 DAG（运行中扩展至 38 任务）的故障矩阵：并发接管/移除、50 次迟到写入、4 个开放任务冷重启、7 路认领竞争、40 次终态覆盖、42 条消息突发和最终归档；组合验证 `dsh --profile agent-teams-check --dump-config`
-- 真实 e2e：`dsh plugin --profile headless add <path>` 后 `dsh --profile headless "用 AgentTeams …"`，核对 `.agent-teams/` 状态文件与会话日志事件流
+- 真实 e2e：`dsh plugin --profile headless add <path>` 后 `dsh --profile headless "用 AgentTeams …"`，核对 `.agent-teams-enhanced/` 状态文件与会话日志事件流
 - GUI：独立实例 + ego-browser（详见 `verification-guide.md`）
