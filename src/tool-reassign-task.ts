@@ -64,9 +64,13 @@ export function registerReassignTaskTool(env: ToolEnv): void {
           },
         },
       },
+      // The note can only predate the new attempt: reassignment always opens a
+      // fresh attempt, so `note.attempt` is strictly below `value.attempt`. Word
+      // it that way instead of branching on an equality that cannot happen, and
+      // flatten newlines so a note cannot forge extra lines in this render.
       render: (_args, value) => [{
         type: 'text',
-        text: `Task ${value.task_id} reassigned ${value.previous_assignee || 'unassigned'} →${value.assignee} (attempt ${value.attempt}, status ${value.status}${value.attempt_id ? `, attempt_id ${value.attempt_id}` : ''}).${value.progress_note === undefined ? '' : `\nLatest progress note (attempt ${value.progress_note.attempt}, by ${value.progress_note.author}${value.progress_note.attempt === value.attempt ? '' : ', written before this attempt'}): ${value.progress_note.note}`}`,
+        text: `Task ${value.task_id} reassigned ${value.previous_assignee || 'unassigned'} →${value.assignee} (attempt ${value.attempt}, status ${value.status}${value.attempt_id ? `, attempt_id ${value.attempt_id}` : ''}).${value.progress_note === undefined ? '' : `\nLatest progress note (attempt ${value.progress_note.attempt}, by ${value.progress_note.author}, written before this attempt): ${value.progress_note.note.replace(/\s+/gu, ' ').trim()}`}`,
       }],
     },
     async execute(args, exec) {

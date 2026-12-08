@@ -1689,10 +1689,25 @@ function describeQualityTaskDefect(task: Record<string, unknown>): string | unde
       if (command['status'] !== 'passed' && command['status'] !== 'failed') return `commandsRun[${index}].status must be "passed" or "failed"`
     }
   }
+  if (task['progressNotes'] !== undefined) {
+    const notes = task['progressNotes']
+    if (!Array.isArray(notes)) return 'progressNotes must be an array'
+    if (notes.length > PROGRESS_NOTE_MAX_COUNT) {
+      return `progressNotes holds ${notes.length} notes; the trail is capped at ${PROGRESS_NOTE_MAX_COUNT}`
+    }
+    for (const [index, note] of (notes as unknown[]).entries()) {
+      if (isTaskProgressNote(note)) continue
+      // A hand-edited team.json is the only way to reach this: the write path
+      // refuses both cases before they persist, so name the failing field
+      // instead of falling through to the generic "does not satisfy" line.
+      const body = isRecord(note) ? note['note'] : undefined
+      return typeof body === 'string' && body.length > PROGRESS_NOTE_MAX_CHARS
+        ? `progressNotes[${index}].note is ${body.length} characters; the cap is ${PROGRESS_NOTE_MAX_CHARS}`
+        : `progressNotes[${index}] is not a valid progress note`
+    }
+  }
   return undefined
 }
-
-/** The first finding-contract violation, or `undefined` when the finding is valid. */
 function describeFindingDefect(finding: unknown): string | undefined {
   if (!isRecord(finding)) return 'must be an object'
   if (!nonemptyString(finding['id'])) return 'id must be a non-empty string'

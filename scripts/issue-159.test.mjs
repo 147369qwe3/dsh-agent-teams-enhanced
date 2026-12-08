@@ -1,12 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { beginTaskAttempt, invalidateTaskAttempt } from '../lib/state.js'
+import { beginTaskAttempt, invalidateTaskAttempt, setWriteBaseline } from '../lib/state.js'
 import { appendTaskEvidence, hasValidQualityTaskFields, evaluateQualityCompletion, validateCreateTask } from '../lib/quality-gates.js'
 import { isCurrentMail } from '../lib/mailbox.js'
 
 const task = () => ({ id:'t1', subject:'repair', assignee:'worker', status:'failed', attempt:1, attemptId:'old', dependencies:[], createdAt:1, updatedAt:2, kind:'repair', sourceTaskId:'source', sourceFindingIds:['F1'], objective:'Fix parser', inScope:['src/'], acceptance:['works'], verify:['test'], output:'old result', verdict:'pass', findings:[], changedPaths:['src/a'], acceptanceResults:[{criterion:'works',status:'passed'}], commandsRun:[{command:'test',status:'passed'}] })
+// A write task cannot receive a capability without a complete pre-write baseline
+// for the attempt it is starting. Production captures it before beginning the
+// attempt (scheduler.ts), so the fixtures below do the same instead of relying on
+// the gate to wave a missing baseline through.
+const baseline = (t, owner = 'worker') => setWriteBaseline(t, { at: 1, artifacts: [] }, ['src/'], owner)
+const startAttempt = (t, owner = 'worker') => { baseline(t, owner); return beginTaskAttempt(t, owner) }
 test('retry cannot complete using evidence or verdict from the previous attempt', () => {
- const t=task();invalidateTaskAttempt(t,'worker',true);beginTaskAttempt(t,'worker');t.status='in_progress';
+ const t=task();invalidateTaskAttempt(t,'worker',true);startAttempt(t,'worker');t.status='in_progress';
  assert.equal(t.verdict,undefined)
  assert.equal(t.commandsRun,undefined)
  assert.equal(evaluateQualityCompletion(t,{status:'completed'}).ok,false)
@@ -57,7 +63,7 @@ test('terminal immutable fields cannot be silently changed even with unchanged s
 })
 test('retry preserves attributed historical supplements but does not reuse them as gate evidence', () => {
  const t=task();appendTaskEvidence(t,{evidence_note:'failed attempt inspection'},'worker');const entry=structuredClone(t.supplementalEvidence[0]);
- beginTaskAttempt(t,'worker');assert.deepEqual(t.supplementalEvidence,[entry]);assert.notEqual(t.attemptId,entry.attemptId)
+ startAttempt(t,'worker');assert.deepEqual(t.supplementalEvidence,[entry]);assert.notEqual(t.attemptId,entry.attemptId)
  t.status='in_progress';assert.equal(evaluateQualityCompletion(t,{status:'completed'}).ok,false)
 })
 test('malformed persisted supplements are rejected', () => {
