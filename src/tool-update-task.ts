@@ -8,9 +8,9 @@ import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { nearestLiveLead } from './lineage.ts'
 import { mailboxPrompt } from './mailbox.ts'
 import { resolveRerunCwd, rerunCommands, type RerunBase } from './rerun.ts'
-import { steerCaptainReport } from './members.ts'
+import { interruptMember, steerCaptainReport } from './members.ts'
 import { appendTaskEvidence, isQualityKind } from './quality-gates.ts'
-import { CAPTAIN_KEY, appendMailbox, appendTaskProgressNote, assertWritableTeam, createMessage, evaluateQualityCompletion, markMailboxDelivered, normalizeBlankOptionalTaskFields, parseProgressNote, taskKindOf, transitionError, withTeamLock, writeTeam } from './state.ts'
+import { CAPTAIN_KEY, appendMailbox, appendTaskProgressNote, assertWritableTeam, cancelUnfinishedTask, createMessage, evaluateQualityCompletion, markMailboxDelivered, normalizeBlankOptionalTaskFields, parseProgressNote, taskKindOf, transitionError, withTeamLock, writeTeam } from './state.ts'
 import { bindClosingVerdict, canCaptainAbandon, requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { memberUsesWorktree, worktreePath } from './worktree.ts'
@@ -135,6 +135,11 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
       // reach the record: the caller either sends a real note or omits the field.
       const progressNote = parseProgressNote(args.progress_note)
       let followUpMessage: import('./types.ts').TeamMessage | undefined
+      // The member whose live turn must be interrupted when this update cancels
+      // an active write. Captured inside the lock, fired after it is released:
+      // state is durable first, and a member is never drained while the team
+      // lock is held.
+      let cancelledMemberId: string | undefined
       const updated = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
         const { team: fresh, identity } = await requireFreshParticipant(ctx, stateRoot, team.id, caller.id)
         const task = requireTask(fresh, args.task_id)
@@ -154,6 +159,9 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           }
           if (task.attemptId !== undefined && args.attempt_id !== task.attemptId) {
             throw new Error(`stale attempt for task ${task.id}: expected the current attempt_id; stop work and request fresh assignment`)
+          }
+          if (task.status === 'cancelled' && task.attemptId === undefined && args.attempt_id !== undefined) {
+            throw new Error(`stale attempt for task ${task.id}: the attempt was revoked when the task was cancelled; the old report cannot land. Request a fresh assignment if the work must continue`)
           }
         }
         if (TERMINAL_TASK_STATUSES.includes(task.status)) {
@@ -223,7 +231,19 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           }
           task.rerun = { at: Date.now(), results: outcomes, cwd: rerunDir.relative, base: rerunDir.base }
         }
-        if (args.status !== undefined) {
+        // A cancellation of an active implementation/repair task must go through
+        // the same path as the halt: revoke the attempt capability, write the
+        // lifecycle audit, and record the classification. A bare
+        // `status = 'cancelled'` would leave an accepted attempt id behind and
+        // produce a phantom "cancelled write audit is missing" gap.
+        const cancellingActiveWrite = args.status === 'cancelled'
+          && (taskKindOf(task) === 'implementation' || taskKindOf(task) === 'repair')
+          && !TERMINAL_TASK_STATUSES.includes(task.status)
+        if (cancellingActiveWrite) {
+          const member = fresh.members.find((item) => item.name === task.assignee && item.id !== '')
+          cancelledMemberId = member?.id
+          cancelUnfinishedTask(task, args.output)
+        } else if (args.status !== undefined) {
           const transition = transitionError(task.status, args.status)
           if (transition !== undefined) throw new Error(transition)
           task.status = args.status
@@ -299,6 +319,13 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           ...task.output !== undefined ? { output: task.output } : {},
         }
       })
+      // The cancellation is committed. Interrupt the member's live turn now so
+      // "cancelled" means the work actually stopped instead of the member
+      // continuing to write evidence against a revoked attempt.
+      if (cancelledMemberId !== undefined) {
+        const parent = await liveLeadAnchorAgent(ctx, team, caller)
+        interruptMember(ctx, parent ?? caller, cancelledMemberId)
+      }
       if (followUpMessage !== undefined) {
         const captain = nearestLiveLead(ctx, team)
         if (captain !== undefined && steerCaptainReport(captain, CAPTAIN_KEY, followUpMessage.content, mailboxPrompt(team.id, CAPTAIN_KEY, [followUpMessage]))) {
