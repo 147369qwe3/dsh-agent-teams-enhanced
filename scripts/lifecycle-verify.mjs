@@ -389,6 +389,9 @@ check('slash command preserves the exact submitted line as user-authored chat',
 check('preserved slash command still activates through the gesture boundary',
   invokedAgentTeamsGoal([submittedCommand]) === goal)
 check('activation directive names the protocol', buildActivationDirective(goal).includes('AgentTeams protocol'))
+check('directive does not force preflight against the usage policy',
+  !buildActivationDirective(goal).includes('first call agent_teams_preflight_discuss')
+    && buildActivationDirective(goal).includes('offer the user a choice'))
 const profileGoal = 'ship the prepared release'
 const profileActivated = profileCommand.handler({
   agent: captain, rawInput: ` ${profileGoal}`, signal: new AbortController().signal, commandId: 'cmd-profile-alias',
