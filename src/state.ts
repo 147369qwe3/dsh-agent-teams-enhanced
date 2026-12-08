@@ -959,6 +959,12 @@ export function createMessage(from: string, to: string, content: string): TeamMe
 
 /**
  * Append one message to an agent's mailbox (JSONL).
+ *
+ * The caller must already hold the team lock: this appends to a file another
+ * writer can interleave with, and a bare `appendFile` under concurrent writers
+ * loses one record (measured). Every current caller goes through
+ * `withTeamLock`, so the bare function stays lock-free instead of taking a
+ * second lock it would only ever re-enter.
  * @param stateRoot - resolved absolute state root directory.
  * @param teamId - the team id.
  * @param agentKey - `captain` or a member name.

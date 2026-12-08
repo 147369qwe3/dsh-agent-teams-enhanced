@@ -26,7 +26,7 @@ function makeAgent(id, workspace) {
   }
 }
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-cancel-'))
   t.after(() => rm(workspace, { recursive: true, force: true }))
   const definitions = new Map()
@@ -50,7 +50,9 @@ async function fixture(t) {
       followup: async () => {},
       registerContinuableSetup: () => noop,
       drainChildren: async () => {},
-      interrupt: (id) => { interruptions.push(id) },
+      // `interrupt: 'throws'` reproduces the case this suite exists to pin: the
+      // cancellation commits, then the driver refuses the stop.
+      interrupt: (id) => { interruptions.push(id); if (options.interrupt === 'throws') throw new Error('busy') },
     },
   }
   registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} })
@@ -138,6 +140,22 @@ test('cancellation of a never-started implementation task is audited as no-execu
   const task = await readTask('t3')
   assert.equal(task.status, 'cancelled')
   assert.equal(task.cancelledWriteAudit.state, 'audited-no-execution')
+})
+
+test('a refused interrupt is reported to the captain instead of silently losing the member', async (t) => {
+  const { call, definitions, memberA, interruptions, readTask } = await fixture(t, { interrupt: 'throws' })
+  const result = await call('agent_teams_update_task', { task_id: 't2', attempt_id: 'attempt-2', status: 'cancelled' }, memberA)
+  // The cancellation is real either way; what must not happen is a success
+  // result that reads as "the member stopped" when the stop was refused.
+  assert.equal(result.status, 'cancelled')
+  assert.equal(interruptions.length, 1)
+  assert.match(result.interrupt_warning ?? '', /could not be interrupted \(busy\)/u)
+  const rendered = definitions.get('agent_teams_update_task').output.render({}, result)
+    .map((part) => part.text).join('\n')
+  assert.match(rendered, /⚠ the task is cancelled and its attempt revoked/u)
+  const task = await readTask('t2')
+  assert.equal(task.status, 'cancelled')
+  assert.equal(task.attemptId, undefined)
 })
 
 test('work-kind task cancellation keeps the old path without a cancel audit', async (t) => {

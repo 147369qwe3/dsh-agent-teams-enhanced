@@ -119,11 +119,12 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           evidence_count: { type: 'number' },
           progress_note_count: { type: 'number' },
           follow_up: { type: 'string' },
+          interrupt_warning: { type: 'string' },
         },
       },
       render: (args, value) => [{
         type: 'text',
-        text: `Task ${value.task_id} attempt ${value.attempt} →${value.status}${value.output !== undefined ? `\nOutput: ${value.output}` : ''}${value.evidence_count === undefined ? '' : `\nSupplemental evidence records: ${value.evidence_count}. Original result unchanged.`}${value.progress_note_count === undefined ? '' : `\nProgress notes on record: ${value.progress_note_count}.`}${value.follow_up ? `\n${value.follow_up}` : ''}`,
+        text: `Task ${value.task_id} attempt ${value.attempt} →${value.status}${value.output !== undefined ? `\nOutput: ${value.output}` : ''}${value.evidence_count === undefined ? '' : `\nSupplemental evidence records: ${value.evidence_count}. Original result unchanged.`}${value.progress_note_count === undefined ? '' : `\nProgress notes on record: ${value.progress_note_count}.`}${value.interrupt_warning === undefined ? '' : `\n⚠ ${value.interrupt_warning}`}${value.follow_up ? `\n${value.follow_up}` : ''}`,
       }],
     },
     async execute(args, exec) {
@@ -140,6 +141,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
       // state is durable first, and a member is never drained while the team
       // lock is held.
       let cancelledMemberId: string | undefined
+      let cancelledMemberName: string | undefined
       const updated = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
         const { team: fresh, identity } = await requireFreshParticipant(ctx, stateRoot, team.id, caller.id)
         const task = requireTask(fresh, args.task_id)
@@ -242,6 +244,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
         if (cancellingActiveWrite) {
           const member = fresh.members.find((item) => item.name === task.assignee && item.id !== '')
           cancelledMemberId = member?.id
+          cancelledMemberName = task.assignee
           cancelUnfinishedTask(task, args.output)
         } else if (args.status !== undefined) {
           const transition = transitionError(task.status, args.status)
@@ -321,11 +324,17 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
       })
       // The cancellation is committed. Interrupt the member's live turn now so
       // "cancelled" means the work actually stopped instead of the member
-      // continuing to write evidence against a revoked attempt.
+      // continuing to write evidence against a revoked attempt. A refused
+      // interrupt is reported in the tool result: the task is cancelled on disk
+      // either way, and the captain must not read a silent success as "the
+      // member stopped".
+      let interruptFailure: string | undefined
       if (cancelledMemberId !== undefined) {
         const parent = await liveLeadAnchorAgent(ctx, team, caller)
-        interruptMember(ctx, parent ?? caller, cancelledMemberId)
+        const failure = interruptMember(ctx, parent ?? caller, cancelledMemberId)
+        if (failure !== undefined) interruptFailure = `the task is cancelled and its attempt revoked, but member "${cancelledMemberName ?? cancelledMemberId}" could not be interrupted (${failure}); its running turn may still write until it notices`
       }
+      if (interruptFailure !== undefined) return { ...updated, interrupt_warning: interruptFailure }
       if (followUpMessage !== undefined) {
         const captain = nearestLiveLead(ctx, team)
         if (captain !== undefined && steerCaptainReport(captain, CAPTAIN_KEY, followUpMessage.content, mailboxPrompt(team.id, CAPTAIN_KEY, [followUpMessage]))) {

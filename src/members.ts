@@ -1134,15 +1134,23 @@ export async function deliverToMember(
 /**
  * Request cancellation of one live member's current turn. Best effort, fire
  * and return; the target may keep running until it observes the signal.
+ *
+ * The result is reported rather than swallowed: a cancellation that committed
+ * on disk while the member's turn keeps running is exactly the state the caller
+ * must surface, and a `warn` line in a log nobody reads is not that.
  * @param ctx - the plugin context (injects `subagents`).
  * @param captain - the exact live captain agent (the member's parent).
  * @param childId - the member's durable child session id.
+ * @returns `undefined` when the interrupt was accepted, or the failure text.
  */
-export function interruptMember(ctx: Context, captain: Agent, childId: string): void {
+export function interruptMember(ctx: Context, captain: Agent, childId: string): string | undefined {
   try {
     ctx.subagents.interrupt(brandedSessionId(childId), { kind: 'ancestor', agent: captain })
+    return undefined
   } catch (error: unknown) {
-    ctx.logger.warn(`agent-teams: interrupt of member ${childId} failed: ${String(error)}`)
+    const detail = error instanceof Error ? error.message : String(error)
+    ctx.logger.warn(`agent-teams: interrupt of member ${childId} failed: ${detail}`)
+    return detail
   }
 }
 
