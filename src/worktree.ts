@@ -21,12 +21,31 @@ async function git(workspace: string, args: readonly string[]): Promise<string> 
   }
 }
 
+const MEMBER_NAME_MAX_LENGTH = 64
+
+/**
+ * A member name is a single path component: it must not contain path
+ * separators, must not be `.` / `..`, must not be an absolute path, and must
+ * not contain control characters. Every entry point that turns a member name
+ * into a filesystem path goes through this guard.
+ */
+export function sanitizeMemberName(name: string): string {
+  const trimmed = name.trim()
+  if (trimmed === '') throw new Error('member name must not be empty')
+  if (trimmed === '.' || trimmed === '..') throw new Error(`member name "${name}" must not be "." or ".."`)
+  if (/[\/\\]/u.test(trimmed)) throw new Error(`member name "${name}" must be a single path component, not contain "/" or "\\"`)
+  if (isAbsolute(trimmed) || /^[A-Za-z]:/u.test(trimmed)) throw new Error(`member name "${name}" must not be an absolute path`)
+  if (/[\u0000-\u001f\u007f]/u.test(trimmed)) throw new Error(`member name "${name}" must not contain control characters`)
+  if (trimmed.length > MEMBER_NAME_MAX_LENGTH) throw new Error(`member name "${name}" must be at most ${MEMBER_NAME_MAX_LENGTH} characters`)
+  return trimmed
+}
+
 export function worktreeBranch(teamId: string, memberName: string): string {
-  return `teams/${teamId}/${memberName}`
+  return `teams/${teamId}/${sanitizeMemberName(memberName)}`
 }
 
 export function worktreePath(stateRoot: string, teamId: string, memberName: string): string {
-  return join(stateRoot, 'worktrees', teamId, memberName)
+  return join(stateRoot, 'worktrees', teamId, sanitizeMemberName(memberName))
 }
 
 /**
@@ -149,10 +168,20 @@ export async function assertGitReady(workspace: string): Promise<void> {
 export async function ensureWorktree(workspace: string, stateRoot: string, teamId: string, memberName: string, include: readonly string[] = []): Promise<string> {
   const path = worktreePath(stateRoot, teamId, memberName)
   const branch = worktreeBranch(teamId, memberName)
+  let exists = false
   try {
     await access(path)
-    return path
+    exists = true
   } catch { /* create below */ }
+  if (exists) {
+    // Reusing an existing path requires it to be this member's own worktree,
+    // not a plain directory or another member's copy.
+    const current = await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')
+    if (current.trim() !== branch) {
+      throw new Error(`worktree path "${path}" already exists but is not a worktree for member "${memberName}" on branch "${branch}"`)
+    }
+    return path
+  }
   const branchExists = await git(workspace, ['branch', '--list', branch]) !== ''
   if (branchExists) await git(workspace, ['worktree', 'add', path, branch])
   else await git(workspace, ['worktree', 'add', '-b', branch, path, 'HEAD'])

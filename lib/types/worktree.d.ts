@@ -1,3 +1,10 @@
+/**
+ * A member name is a single path component: it must not contain path
+ * separators, must not be `.` / `..`, must not be an absolute path, and must
+ * not contain control characters. Every entry point that turns a member name
+ * into a filesystem path goes through this guard.
+ */
+export declare function sanitizeMemberName(name: string): string;
 export declare function worktreeBranch(teamId: string, memberName: string): string;
 export declare function worktreePath(stateRoot: string, teamId: string, memberName: string): string;
 /**

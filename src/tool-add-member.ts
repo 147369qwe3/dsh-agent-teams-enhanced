@@ -11,6 +11,7 @@ import { CAPTAIN_KEY, readTeam, sanitizeKey, withTeamLock, writeTeam } from './s
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, trimmedOptional, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { memberToolSelection } from './tools-plan.ts'
+import { sanitizeMemberName } from './worktree.ts'
 import { type TeamMember } from './types.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolEnv } from './tools-types.ts'
@@ -64,8 +65,7 @@ export function registerAddMemberTool(env: ToolEnv): void {
       const team = await requireCaptainTeam(ctx, workspace, config, captain)
       const created = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
         const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
-        const memberName = args.name.trim()
-        if (memberName === '') throw new Error('member name must not be empty')
+        const memberName = sanitizeMemberName(args.name)
         const memberKey = sanitizeKey(memberName)
         if (memberKey === CAPTAIN_KEY) {
           throw new Error(`member name "${args.name}" is reserved for the captain`)
