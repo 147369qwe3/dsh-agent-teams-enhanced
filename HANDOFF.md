@@ -35,7 +35,25 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - **版本不 bump**（已推翻：2026-12-09 收口后一次 release 提交把 manifest/README 统一 bump 到 `0.1.30-enhanced.21`，兑现 `d0f6ea6` 的声明）。`d0f6ea6` 提交信息里的 `.21` 当时是没兑现的发布声明，manifest/README 全是 `.20`，那条记录按 `.20` 对外。
 - **F3 选文档化而非文件锁**：裸函数不是对外接口，加锁会重入团队锁；把契约写进注释 + 核对调用点更省事。
 - **F2 选返回值而非记事件**：记团队事件会让「取消成功但成员没停」变成又一个要关的 finding；直接把它显示在 captain 的工具结果里，问题当场可见就够。
-- **区分记录过期与真实缺口**：F1/F2/F3 属前者（字节在 `093115b` / `9a49c0e`）；t3 未知写入、t18 无后续修复、Stage 2 链缺失、字节漂移属后者。
+- **区分记录过期与真实缺口**：F1/F2/F3 属前者（字节在 `093115b` / `9a49c0e`）；t3 未知写入、t18 无后续修复、Stage 2 链缺失、字节漂移属后者。其中 **t3/t18 已于 2026-12-09 复核改判为设计意图**（见下一节），剩下的记录缺口只有 Stage 2 链缺失与字节漂移。
+
+## 两处记录缺口的判定（2026-12-09 复核）
+上一节把它们归进「真实缺口」。复核后改判：**这两条是设计意图，不是待修缺陷**；真正剩下的只是一个产品抉择（见本节第 3 条）。留着这段是为了以后别再从头怀疑一遍。
+
+### 1. 取消写入审计的 `residual-unknown`
+- 状态取值在 `src/types.ts:108`：`audited-no-execution | audited-no-delta | residual-detected | residual-unknown`。
+- 分流点 `src/state.ts:286`：从没启动过的任务记 `audited-no-execution`，并带 `inScope` 当“可证明没写过”的证据。
+- 交付门禁只收两种可证明态：`src/qg-delivery.ts:258`（`audited-no-execution` 还要配一致的 never-started 生命周期证明，见 `:263`）；`:271` 对其余状态一律判“不能从宿主 API 证明”。`residual-unknown` 属于“被接受但仍阻断”——记下来，然后拦着。
+- 这条边界被测试钉死：`scripts/halt-audit-classification.test.mjs:97-98`（两条相反边界：未启动 → `audited-no-execution`，可能跑过 → `residual-unknown`）、`:117`、`:159-160`；注释明写「这一条不许被放宽」。
+- 事实面已经查清：那次被取消的写入**确实落地**，字节在 `3fac52b`。所以“写没写成”有答案，只是答案不在那条审计记录里——记录描述的是那次 attempt，不是最终字节。
+
+### 2. review `needs_revision` 之后没有后续修复任务
+- 自动跟进本来就存在：`src/qg-follow-up.ts:184` 起，`failed` + `needs_revision` 会生成 `kind: 'repair'`（`:264` / `:277`）+ 下一轮 review，并把仍 pending 的下游依赖改接到新门禁（协议文本在 `src/qg-loop.ts:141`）。
+- 不生成的情况有五种，都在同一文件的返回路径上：`reject` → 交人决定（`src/qg-follow-up.ts:183`）、轮次打满（`:195`）、同一组 finding 的自动修复次数用尽（`:246`）、生成的 repair 契约自相矛盾（`:273`）、找不到被评审的源任务（`reviewedTargetOf` 为空）。
+- t18 属于第二种。团队最终 `escalated`，`src/qg-loop.ts:185` 的 summary 明写「hit its ceiling … escalate to the user instead of inventing another needs_revision cycle」。随后手动开 t5–t9 就是协议规定的接手路径，不是绕过机制。
+
+### 3. 真正剩下的一个产品抉择（未做）
+`residual-unknown` 一旦落下，除了「整队 blocked + 人拍板」没有合法关闭路径。要不要允许“后续通过评审的字节覆盖该记录”？**没做，倾向上也不做**：交付门禁宁可假红不可假绿；这条路还会松动 `scripts/halt-audit-classification.test.mjs` 那条“不许放宽”的断言。真要做是半天量级（设计 + 实现 + 门禁），属于改设计，不属于修 bug。
 
 ## 证据与数字
 - 今天实跑：五文件批次 tests 34 / pass 34 / fail 0（EXIT=0）；`pnpm typecheck` EXIT=0；`pnpm build` EXIT=0（client 542.25 kB）；`node scripts/git-artifacts.mjs` EXIT=0「Git artifacts match source and build settings.」
