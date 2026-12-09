@@ -60,7 +60,7 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 ## 证据与数字
 - 今天实跑：五文件批次 tests 34 / pass 34 / fail 0（EXIT=0）；`pnpm typecheck` EXIT=0；`pnpm build` EXIT=0（client 542.25 kB）；`node scripts/git-artifacts.mjs` EXIT=0「Git artifacts match source and build settings.」
 - `mailbox-limits` 5/5、`precheck-before-commit` 2/2，均 EXIT=0。
-- **未验证**：全量 `pnpm verify` 本轮没跑（上一轮的绿是旧时点证据，不是 HEAD 的通过证明）。知道了就别重跑，除非动了代码。
+- **`pnpm verify` 全量曾在 `d7f221c` 上跑过 EXIT=0**（2026-12-09 23:35，含新增 `verify:service` 6/6）；上几段说的「未验证」指更早时点。没动代码就别重跑。
 - 四个环境门禁：`verify:web-routes`、`verify:release`、`verify:distribution`、`verify:compatibility` 上一轮单独跑全部 EXIT=0（`compatibility` 打印 `DSH package identities checked: 295`）。**这是上一轮证据，不是审计基线 `9a49c0e` 上的本轮复跑**，与 `pnpm verify` 同属旧时点（见 closure §3）。
 - 提交：`093115b`（F1 字节 + impl 分支尖端）→ `e978c07` → `9a49c0e`（审计基线，F2/F3 契约）。团队相关旧提交还有 `660bebd`、`2428bc3`、`3fac52b`、`5d01b24`、`efbe885`、`4d69e38`、`aa34ba0`。
 - 团队：19 任务 / completed 13 / cancelled 5 / failed 1；成员 3 个全 idle；finding ledger 5 条（F1 ×1、F2 ×2、F3 ×2），`findingLedgerHead = 5`。
@@ -78,6 +78,15 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - 测试：新增 `scripts/quality-loop-summary.test.mjs`（4 条），`scripts/worktree-cleanup.test.mjs` 增至 12 条，`scripts/worktree-member-name.test.mjs` +12 行；新测试已接进 `verify:quality-gates`。
 - **在 `927aa43` 上跑过的**：`pnpm verify` 全量 EXIT=0（改前改后各一次）、`pnpm typecheck` EXIT=0、`pnpm build` EXIT=0、`node scripts/git-artifacts.mjs` EXIT=0。两条与本任务无关的既有红灯照旧（`check-install-channel` 缺 `DESKTOP_PNPM_CLI`、`update-skills` 的 `EPERM symlink`），都不在 `pnpm verify` 链里。
 - 代码侧这一轮没有新债；「下一步」那条 B 已作废（见该节三条依据），所以这里也没有待办。
+
+## 2026-12-09 晚：四条遗留的处置
+四条是：发布、服务适配器、归档审计冻结、goal-loop 补丁移植。现状：
+
+- **第 4 条（补丁移植）核销，提交 `39c5f89`**：补丁不是只活在安装副本里——gen2 基线提交 `2dbd9c8` 自带三处补丁（`lib/index.js:124`、`:1100`、`:1544`），`git log -S INVALID_TOOL_OUTPUT -- lib/index.js` 只命中它；安装副本 `D:\dsh-data\.dsh\profiles\desktop\node_modules\dsh-goalloop-agentteams` 不是 reparse point（`fsutil reparsepoint query` 报 `Error 4390`），与仓库 24 个文件逐个 SHA256 一致。`STAGE3.md:53-54` 已改成取证结论。遗留：补丁没有独立提交、只存在于基线快照内。
+- **第 2 条（服务适配器）落地只读版，提交 `d7f221c`**：`src/service.ts` 提供 `tryMembership` / `listTasks` / `listMembers`，`src/index.ts` 用 `ctx.provide('agentTeams', …)` 挂上；三个方法都是同步纯读、不抛错（非成员/无状态目录/坏 `team.json` 一律返回空），`staged` 团队不暴露板子。goal-loop 探到它就进 collect，不再一律降级成建议。**`createTask` / `updateTask` 故意不提供**：我们的创建/改派带着质量契约校验、tool_policy 收窄、改派 attempt 撤销，外部调用者不该绕过这条边；打开写操作是另一次设计，不是补个函数。测试 `scripts/agent-teams-service.test.mjs` 6 条，接进 `verify:service` → `pnpm verify`。
+- **第 1 条（发布）暂缓**：用户明确「暂时不发」。附一个事实：`LICENSE` 是 MIT、署名是上游作者（程序员阿江 / Relakkes）；MIT 允许再分发与修改，条件是保留版权声明——所以公开不是法律问题，是选择问题。真要发还得先定 scope 名（见「远端」节）。
+- **第 3 条（归档时冻结审计结论）仍待立项**：B 方案已在 `53f26cd` 做完，C 的触发条件写在 `docs/archive-audit-freeze-2026-12-09.md` 第 6 节。
+- 顺手记一条环境事实，省下次踩坑：本机 PowerShell 里 `pnpm xxx 2>&1 | Select-Object` 会把 node 的 stderr 包成 `NativeCommandError` 并报 exit 1，看起来像失败；可靠写法是 `cmd /c "pnpm xxx > log 2>&1"` 再读 `$LASTEXITCODE`。
 
 ## 你的偏好
 - 汇报用大白话，说清今天干了什么、卡在哪、下一步干什么，别写完成汇报腔。
