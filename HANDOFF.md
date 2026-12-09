@@ -57,7 +57,7 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 
 ## 下一步
 **第一步是问人，不是写代码。** 下面 A / B 二选一，选完再动手：
-- **A（建议）归档团队，把 main 当唯一事实来源。** 理由：12 个任务要重审，重审完的字节还会再变，追不上。动作：先 `agent_teams_status` 确认没有新变化，再 `agent_teams_delete` 归档；blocked 清单已经留档在 `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md`。风险：`agent_teams_delete` 是 captain 才能做的破坏性操作，做之前必须拿到用户一句明确的「归档」。
+- **A（已完成，2026-12-09）归档团队，把 main 当唯一事实来源。** 已执行：`agent_teams_delete` 归档 `stage2-delivery-tails-1207`，摘要落在 `.agent-teams/archive/stage2-delivery-tails-1207/summary.md`（19 任务表 + 3 成员 + F1/F2/F3 + 各任务 acceptance/commands 证据）；blocked 清单仍在 `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md`。现在活动团队为 0。
 - **B（只在用户坚持要面板变绿时做）把重审整体绑到 HEAD。** 动作：7 条实现任务 + 5 条评审重新绑定 `9a49c0e`（或更新后的 HEAD），评审人不能是实现者；期间不要再提交。**先说清楚**：只补 F2/F3 的 review 不解决问题——它们已满足，字节漂移也还在。
 - **不要做**：不要再开 F2/F3 修复任务；别为了面板变绿去改 `src/`（一改就制造新字节）；别重跑全量 `pnpm verify`；别为了四个环境门禁去 `pnpm install`；别重开 t2/t3/t5/t6；别把 `.agent-teams/worktrees/stage1-progress-notes-c` 当垃圾删掉（删之前问一声）。
 
