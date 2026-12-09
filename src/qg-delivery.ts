@@ -382,6 +382,22 @@ function coveringTaskOf(team: TeamState, cancelled: TeamTask): TeamTask | undefi
     && coveringWritesProven(candidate, cancelled))
 }
 
+/**
+ * A cancelled write record stays fail-closed, but its reason text never says
+ * how it can ever stop blocking: only a completed write task that lists this
+ * id in `supersedes`, declares the same concrete paths and records them all in
+ * `changedPaths` releases it. That guidance belongs beside the blocker, not
+ * inside its reason — the fail-closed string is asserted by tests and must not
+ * move just because the explanation grew.
+ */
+function cancelledWriteExitHint(task: TeamTask): string {
+  const declared = task.inScope ?? []
+  if (declared.length === 0 || declared.some(isPatternEntry)) {
+    return `${task.id} declared a directory, a glob or nothing, so no completed write task can cover this record: its scope cannot be proven from changedPaths and the cancellation recorded no directory baseline. A replacement task has to declare the concrete files.`
+  }
+  return `${task.id} can still be cleared: a completed implementation/repair/integration task that lists ${task.id} in supersedes, declares the same concrete paths, and records all of them in changedPaths.`
+}
+
 export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): DeliveryResult {
   const blockers: string[] = []
   const warnings: string[] = []
@@ -439,7 +455,10 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
       }
       if (kind === 'implementation' || kind === 'repair') {
         const error = validatedCancelledWriteError(item)
-        if (error !== undefined) blockers.push(`${item.id}: ${historical}: cancelled write evidence is not sufficient (${error})`)
+        if (error !== undefined) {
+          blockers.push(`${item.id}: ${historical}: cancelled write evidence is not sufficient (${error})`)
+          warnings.push(cancelledWriteExitHint(item))
+        }
       } else if (item.attempt !== undefined && item.attempt > 0) {
         blockers.push(`${item.id}: ${historical}: cancelled quality task has execution history and no write audit`)
       }
@@ -692,7 +711,7 @@ export function deliveryReport(team: TeamState, result: DeliveryResult, audit: D
           problem: `cancelled ${kind}: write audit is unproven (${error})`,
           destination: '阻断交付',
           owner: ownerOf(item),
-          detail: 'cancelled, no live work to verify; whether to accept the unknown write is a user decision',
+          detail: `cancelled, no live work to verify; whether to accept the unknown write is a user decision. ${cancelledWriteExitHint(item)}`,
         })
       }
       continue

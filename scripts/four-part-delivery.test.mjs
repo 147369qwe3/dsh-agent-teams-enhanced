@@ -353,3 +353,32 @@ test('a minimal team still reports all four sections with explicit empty wording
   assert.ok(report.evidence.length >= 4)
   assert.ok(report.conclusion.length > 0)
 })
+
+
+// 10. 取消写入记录一旦阻断，必须同时说清怎么解：inScope 是具体文件时可以靠
+//     supersedes 覆盖；是目录或 glob 时没有覆盖路径，也要把这一点说明白。
+test('a residual-unknown blocker names its way out, or says no cover exists', () => {
+  const cancelled = (overrides) => ({
+    ...implementation(),
+    status: 'cancelled',
+    cancelledWriteAudit: { state: 'residual-unknown', reason: 'the writer may have run' },
+    ...overrides,
+  })
+  const fileScoped = canDeclareDelivery(teamOf([cancelled({})]), AUDIT)
+  assert.equal(fileScoped.ok, false, 'a cancelled write record must stay a blocker')
+  assert.ok(
+    fileScoped.blockers.some((line) => /cancelled write evidence is not sufficient/u.test(line)),
+    `blocker lost: ${JSON.stringify(fileScoped.blockers)}`,
+  )
+  assert.ok(
+    fileScoped.warnings.some((line) => line.includes('supersedes') && line.includes('changedPaths')),
+    `no exit hint beside the blocker: ${JSON.stringify(fileScoped.warnings)}`,
+  )
+
+  const directoryScoped = canDeclareDelivery(teamOf([cancelled({ inScope: ['src/'] })]), AUDIT)
+  assert.equal(directoryScoped.ok, false)
+  assert.ok(
+    directoryScoped.warnings.some((line) => /no completed write task can cover/u.test(line)),
+    `a directory scope must say it has no cover: ${JSON.stringify(directoryScoped.warnings)}`,
+  )
+})
