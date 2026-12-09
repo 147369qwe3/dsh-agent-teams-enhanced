@@ -50,8 +50,14 @@ goal-loop 正好补在脚下：我们管"步骤按契约做完"，它管"目标�
   拦截模式开箱即用，几乎零代码
 - 它的派工/收编（staff/collect/dispatch）依赖 `ctx.get('agentTeams')` 服务，我们没暴露 →
   这些功能目前退化成建议。要打通需在 index.ts 加一个小服务适配器
-- 我们之前打的 3 个补丁（INVALID_TOOL_OUTPUT 修复）只在安装副本里，本地仓库是原版——
-  重装会丢，**先把补丁移植进本地仓库**
+- ~~我们之前打的 3 个补丁（INVALID_TOOL_OUTPUT 修复）只在安装副本里，本地仓库是原版——
+  重装会丢，**先把补丁移植进本地仓库**~~
+  **已核销（2026-12-09）**：这条前提过期了。`D:\dsh开发\dsh-goalloop-agentteams` 的 gen2
+  基线提交 `2dbd9c8` 里就已经带着补丁（`lib/index.js:124`、`:1100`、`:1544` 三处注释即补丁点），
+  `git log -S INVALID_TOOL_OUTPUT` 只命中该基线提交；安装副本
+  `profiles\desktop\node_modules\dsh-goalloop-agentteams` 与仓库 24 个文件逐个 SHA256 一致、
+  且不是 junction。⇒ 无需移植，重装也不会丢。唯一遗留：补丁没有独立提交，只在基线快照里，
+  要追溯"改了什么"得对着 v0.13.0 上游比；`docs/platform-contract.md:16` 已把这条契约写清楚。
 - Windows 上 check 若是 POSIX 写法，要配 shell 指向 Git 的 sh.exe
 
 **判断**：**性价比最高，第一个做。** 先在一个真实团队上试"拦截模式"（只加 goal.md 契约+盖章，
