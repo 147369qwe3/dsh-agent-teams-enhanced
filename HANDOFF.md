@@ -1,81 +1,67 @@
 ## 目标
-把 Stage 1「交付可信度」的遗留阻断查清并交给下个会话继续；代码和测试已往前推了，但 AgentTeams 面板仍是 NO-GO，不能冒充完成。
+Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满足，面板不绿是记录漂移，不是代码有病。剩下的是人拍板——归档团队，还是把重审整体绑到 HEAD。不要再在 `src/` 里找活干。
 
 ## 现在到哪了
-- 仓库：`D:\dsh开发\agent-teams-plugin`，main，当前代码提交到 `aaf4a35`；`package.json` 版本仍是 `0.1.30-enhanced.20`。
-- 当前工作区只剩两份未跟踪的研究笔记：`docs/research-2026-12-05-agent-orchestration.md`、`docs/research-2026-12-05.md`。这份 `HANDOFF.md` 是按要求整份覆盖，还没提交，别把它算成功能改动。
-- 最近动过并已提交的东西：`src/workspace-audit.ts` 和 `scripts/quality-gates-work-order.test.mjs` 的 200 路径上限补丁（`d0f6ea6`）；`scripts/lifecycle-verify.mjs` 的 finding ledger 夹具（`6f52821`）；`README.md`、`README_ZH.md` 的版本徽标（`aaf4a35`）。Stage 1 基线/需求和交接文档在 `1162cfd`、`e2b9765`。
-- 卡在：AgentTeams 团队 `stage1-delivery-confidence` 仍是 escalated / Delivery blocked。历史 unresolved findings 没有通过合法、精确绑定的 review resolution 关闭。没有伪造解决记录，也没有把 goal 标 complete、没有归档团队。
-- minimal-implementer 已 idle/ready；它最后说 T38 已按合同 failed、不再重试、等待新正式任务。
+- 仓库 `D:\dsh开发\agent-teams-plugin`，main 分支。**审计基线 `9a49c0e`**（本收口文档随后以一次 docs-only 提交并入 main，所以文件里的 HEAD hash 不指自己那一条），版本仍是 `0.1.30-enhanced.20`（没 bump、没发布、没 push）。
+- **工作区现状**：这份文档和两份 docs 已经以一次 docs-only 提交并入 main，工作区回到干净；`.agent-teams/` 不进提交，它有独立的归档路径。
+- 今天做完的：t1（verifier，只读）在审计基线 `9a49c0e` 上逐条核对了 F1/F2/F3 → 全部已被满足，性质是记录过期；t2 把结论写进 `docs/stage2-findings-closure-2026-12-09.md` 并更新本文件。
+- 面板仍不绿：team `stage2-delivery-tails-1207` 是 escalated / Delivery blocked。**原因不是 F2/F3 待修**——是三条 finding 的字节与团队记录脱钩：7 条实现任务需要重审，但性质分两类（4 条 t1/t8/t12/t17 记录字节已变，其中 t17 的漂移来自 `093115b`、t1 来自 `e978c07`/`9a49c0e`、t8/t12 来自更早的 `3fac52b`/`5d01b24`/`105a9ed`；3 条 t14/t15/t16 只是没有通过的独立评审覆盖当前字节），5 条评审没有 `contractDigest` 绑定，t19 的 pass 绑在落后两个提交的 `093115b`；再加上 finding ledger 没有合法关闭路径。
+- 真正还开着的四条缺口（详见 closure §2，别在这里当已解决读）：
+  1. t3 取消留下的未知写入：字节已由 `3fac52b` 落地（「取消=没落地」是过期认知），但 `cancelledWriteAudit.state='residual-unknown'`、`writeBaseline=null`，写入是否静默从未被证明。
+  2. t18 判 needs_revision 后没有后续修复任务，仍 failed。
+  3. t2/t3/t4/t5/t6 全 cancelled，Stage 2 四段式交付的 review + verification 链从未存在（t9/t10 评的是 t8）。
+  4. 字节绑定整体失效：7 条实现任务需重审（4 条字节漂移 + 3 条无评审覆盖）、5 条评审无 digest 绑定、t19 绑在旧提交。
+- 团队现状：19 个任务（completed 13 / cancelled 5 / failed 1），三个成员 `impl` / `reviewer` / `verifier` 全 idle，都是 `kunkunai/deepseek-v4.1-flash` + reasoning high。impl 分支尖端是 `093115b`，`git log main..teams/stage2-delivery-tails-1207/impl` 为空（两边一致，旧交接的领先/落后说法已作废）。
+- 没卡的地方：代码没有未完成的改动，也没有半截文件。
 
 ## 试过什么
-- 修过一次旧团队账本：`scripts/legacy-finding-ledger-repair.mjs` 让 `stage1-delivery-confidence` 重新可读，备份是 `team.json.pre-ledger.bak`。保留它只当一次性恢复工具；T38 指出它会合成 provenance，和已冻结的「不伪造来源」政策冲突，别把它当正式产品能力再跑。
-- 重启过几轮任务链：`t31`、`t34`、`t38`。`t31` 因为 `src/+scripts/+lib/` 超过 `MAX_EXPANDED_ARTIFACTS=200` 无法领取；`t34` 只有 `src/` 也遇到写前基线不完整；`t38` 用精确 33 文件范围能领取，但最后 fail-closed，留下 T38-AC1..AC5 五条 findings。结论：别照旧重开同一条链，先把 finding、范围、独立 review 绑定想清楚。
-- 直接跑过 T42 集成复核。它一开始因为合同没有 `verify` 数组，无法记录真实命令；补上四条命令后完成，但结论仍是 Stage 1 NO-GO。保留它当证据，不当成功。
-- 修过 lifecycle 回归：T38 后 `src/tools-lifecycle.ts` 把空的 member 名单当成不完整 writer cohort，导致归档测试失败。改成空名单直接返回，生产上的 fail-closed 审计不放宽。这个修改保留。
-- 应用过另一个会话的 200 路径上限交接包：`src/workspace-audit.ts` 分块读累计路径，避免历史一长审计永久卡住。验证通过，保留。
-- 最终审计时发现 `pnpm verify:harness-contract` 挂在新 ledger 的 fail-closed 上。没有改生产逻辑，改的是 `scripts/lifecycle-verify.mjs` 夹具：先给 fixture 写入精确的 finding ledger，再让失败 review 继续。`node scripts/lifecycle-verify.mjs` 和 harness contract 都过了。
-- 发现 README 徽标还写 `.19`，manifest 和测试写 `.20`；只改徽标文本为 `.20`，不 bump 版本、不发布。
+1. **先补提交再评审**（上一轮）：t18 判 needs_revision，原因是 t16/t17 只以工作区脏改动存在、impl 分支尖端还是 `4d69e38`。补提交成 `093115b` 后 t19 复评 pass；且 `093115b..HEAD` 对 t17 路径无提交，blob 相同。这条流程修正有效，保留。
+2. **修 `scripts/issue-159.test.mjs`**（`e978c07`）：两个用例报 `task t1 cannot receive a write capability without a complete pre-write baseline`。查下来是夹具错——`kind:'repair'` 却不带 `writeBaseline`，而生产路径（`src/scheduler.ts:524` → `:527`、`src/tool-claim-task.ts:122` → `:125`、`src/tool-reassign-task.ts:186` → `:189`）都是先 `setWriteBaseline` 再 `beginTaskAttempt`。加了 `startAttempt` 辅助函数，9/9 通过。没改生产校验。
+3. **改 `describeTaskDefect` 的文案**（同提交）：原来 progressNotes 的各种缺陷都报同一句 `record does not satisfy the durable team contract`，现在分别报条数超限和单条超长的具体数字（`src/state.ts:1692-1707`）。
+4. **删 `tool-reassign-task` 的死分支**：`written before this attempt` 那一臂不可达（reassign 必开新 attempt），删掉；顺便把输出压平成单行，因为带换行的进度笔记能在 captain 看到的工具结果里伪造一行。
+5. **F3（`appendMailbox` 无锁）选「文档化」而不是加锁**：加锁会在团队锁里再进一次锁，直接把正确性依赖写进 JSDoc（`src/state.ts:960-967`）。七个调用点按审计基线 `9a49c0e` 的行号逐个核对都持锁：`src/tool-send-message.ts:76`/`:94`（`:50` 的 `withTeamLock` 内）、`src/members.ts:386`（`:346` 内）、`src/scheduler.ts:705`（`:679` 内）、`src/tool-update-task.ts:286`/`:294`（`:145` 内），7/7。**旧交接给的调用点行号是 `4d69e38` 时代的值，全部偏移，已按审计基线行号改写。**
+6. **F2（`interruptMember` 吞异常）改成返回值上报**：`src/members.ts:1146` 返回 `string | undefined`，`:1153` 返回失败文本；`src/tool-update-task.ts:331-337`（`:337` return `interrupt_warning`）、`:122` schema、`:127` render 成 `⚠` 行。测试断言在 `scripts/cancel-active-task.test.mjs:152`、`:155`。
+7. **四个环境门禁**：`verify:web-routes`、`verify:release`、`verify:distribution`、`verify:compatibility` 单独跑全部 EXIT=0，**不需要 `pnpm install`**。别为了这四个门禁去装依赖。
+8. **两个 `hostRequire('yaml')` 的测试**（`scripts/cordis-patch.test.mjs:48`、`scripts/harness-runtime-identity.test.mjs:36`）在仓库里也能过，yaml 由宿主侧解析，不是本仓库缺依赖。别再花时间找这个依赖。
+9. **试过并放弃**：想在运行中把团队成员的模型换成别的——`agent_teams_edit_plan` 在运行态只允许 `update_task`，改不了成员模型。要换只能在建团前（staged）改，或者归档重建。
+10. **踩过的工具坑**：`pwsh` 下 `pnpm typecheck 2>&1 | Select-String 'error TS'` 抓不到东西还看不出退出码，可靠写法是 `2>&1 | Out-File -Encoding utf8 .tmp.log; Write-Output "EXIT=$LASTEXITCODE"`。工具定义的 render 在 `definition.output.render`，不是 `definition.render`。
+11. **今天：只读取证核对 F1/F2/F3**（t1）：`git log -S` 双向命中 `093115b`（F1）、`9a49c0e`（F2/F3）；`merge-base --is-ancestor 093115b HEAD` EXIT=0；`mailbox-limits` 5/5、`precheck-before-commit` 2/2、五文件批次 34/34 全 EXIT=0。
+12. **今天：写 closure 文档**（t2）：把 t1 的结论落成 `docs/stage2-findings-closure-2026-12-09.md`，已满足 / 仍真实缺口分节，逐条带文件行号或提交号。
 
 ## 关键决策
-- 不伪造 finding resolution，不把命令全绿说成 Stage 1 交付通过。面板仍 blocked，这是当前最硬的边界。
-- ledger fail-closed 保持不动；lifecycle fixture 出错就修 fixture，不放宽生产写入。
-- `d0f6ea6` 提交信息写了 `release 0.1.30-enhanced.21`，但 manifest、README 和发布元数据实际都是 `.20`。没有擅自 bump `.21`，也没有发布。
-- 后续小阶段只做了对照审计：worktree include、归档前脏检查、上游 0.1.32 五项门禁、handoff 2048 上限都能在现有代码里找到对应。成员自留进度笔记没做，因为这是新行为，之前没获明确开工指示。
-- 会话模型 `hy4flash0.00` 需要用户在界面切；agent 没从工具里改当前会话模型。
+- **不伪造 finding resolution**。团队记录没有合法关闭路径，就不关。宁可留着 blocked 当事实记录。
+- **不重开 F2/F3 的修复任务**：t1 已证明两者在审计基线 `9a49c0e` 上满足；再修是重复劳动，也关不掉字节漂移。
+- **不重开旧链**。t2/t3/t5/t6 是模型切换时被取消的，`cancelled` 之后没有合法清除路径；重开只会再造一批新缺口。
+- **版本不 bump**。`d0f6ea6` 提交信息里的 `.21` 是没兑现的发布声明，manifest/README 全是 `.20`，继续按 `.20` 对外。
+- **F3 选文档化而非文件锁**：裸函数不是对外接口，加锁会重入团队锁；把契约写进注释 + 核对调用点更省事。
+- **F2 选返回值而非记事件**：记团队事件会让「取消成功但成员没停」变成又一个要关的 finding；直接把它显示在 captain 的工具结果里，问题当场可见就够。
+- **区分记录过期与真实缺口**：F1/F2/F3 属前者（字节在 `093115b` / `9a49c0e`）；t3 未知写入、t18 无后续修复、Stage 2 链缺失、字节漂移属后者。
 
 ## 证据与数字
-- `pnpm build`：exit 0。
-- `pnpm verify:quality-gates`：142 tests，139 pass，0 fail，3 skipped。
-- `node --test scripts/attempt-retention.test.mjs scripts/archive-summary.test.mjs scripts/legacy-finding-ledger-repair.test.mjs`：20 tests，20 pass。
-- `node scripts/lifecycle-verify.mjs`：all lifecycle checks passed。
-- `pnpm verify:harness-contract`：exit 0。
-- `node scripts/readme-version.mjs`：README version references match 0.1.30-enhanced.20。
-- `tsc -p tsconfig.json --noEmit`：exit 0。
-- 提交号：`d0f6ea6`、`e2b9765`、`1162cfd`、`6f52821`、`aaf4a35`。
-- AgentTeams 面板：escalated；Delivery blocked；没有合法 review resolution 能关掉历史 unresolved findings。
+- 今天实跑：五文件批次 tests 34 / pass 34 / fail 0（EXIT=0）；`pnpm typecheck` EXIT=0；`pnpm build` EXIT=0（client 542.25 kB）；`node scripts/git-artifacts.mjs` EXIT=0「Git artifacts match source and build settings.」
+- `mailbox-limits` 5/5、`precheck-before-commit` 2/2，均 EXIT=0。
+- **未验证**：全量 `pnpm verify` 本轮没跑（上一轮的绿是旧时点证据，不是 HEAD 的通过证明）。知道了就别重跑，除非动了代码。
+- 四个环境门禁：`verify:web-routes`、`verify:release`、`verify:distribution`、`verify:compatibility` 上一轮单独跑全部 EXIT=0（`compatibility` 打印 `DSH package identities checked: 295`）。**这是上一轮证据，不是审计基线 `9a49c0e` 上的本轮复跑**，与 `pnpm verify` 同属旧时点（见 closure §3）。
+- 提交：`093115b`（F1 字节 + impl 分支尖端）→ `e978c07` → `9a49c0e`（审计基线，F2/F3 契约）。团队相关旧提交还有 `660bebd`、`2428bc3`、`3fac52b`、`5d01b24`、`efbe885`、`4d69e38`、`aa34ba0`。
+- 团队：19 任务 / completed 13 / cancelled 5 / failed 1；成员 3 个全 idle；finding ledger 5 条（F1 ×1、F2 ×2、F3 ×2），`findingLedgerHead = 5`。
+- Delivery blocked 清单 19 条 = 12 条重审（4 条字节漂移 + 3 条无评审覆盖 + 5 条评审判决过期）+ 3 条 finding（F1/F2/F3）+ t2/t3 两条历史证据缺口 + t18 无后续修复 1 条 + team 级 escalated 1 条。原样快照在 `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md`。
 
 ## 你的偏好
-- 汇报用大白话，重点说今天做了什么、卡在哪、下一步干什么。
+- 汇报用大白话，说清今天干了什么、卡在哪、下一步干什么，别写完成汇报腔。
 - 一个阶段一次 commit。
 - 正在跑的任务先让它跑完，不要中途抢活。
-- 另一个对话发来的 teams 问题包要接住、验证、按阶段提交。
-- 如果 Stage 1 真做完了，阶段 2–4 可以接着考虑；但「做完」不能只靠测试全绿。
+- 只读审查场景：只读取证、不改文件，结论前置、逐条带文件行号。
+- 猜的东西标「未验证」，别写成事实；区分「官方明确说了」和「我推断的」。
+- 交接文件只写没落地的内容，已进代码的只记路径和提交号。
 - 这份交接要求新会话先沟通、确认计划再动手。
 
 ## 下一步
-- 先确认用户要继续哪条线：Stage 1 正式闭合，还是阶段 2–4 新功能。这个选择还没定，别自己开工。
-- 如果选 Stage 1 正式闭合：先读 `agent_teams_status`，把 T8/T24/T38 等 unresolved findings 的 id 和 requiredFix 列出来；逐条判断是否能用真实实现和独立 review 关闭。算成的标准是每条 finding 都有合法、精确绑定的 review resolution，面板不再 blocked。
-- 不要重开 t8/t24/t27/t38 旧链。要开新任务时，先按 `src/artifacts.ts:48` 的 200 文件上限切范围；`verifyWrites` 和 `outOfScope` 不能互相打架。
-- 如果选阶段 2–4：先从 `docs/research-2026-12-04.md` 的候选清单确认具体项。已审计过的项目不要重复做；成员自留进度笔记要新增的话，先让用户点头。
-- 两份未跟踪研究笔记不要顺手提交，除非用户明确要求。
-
-## 2026-12-07 收口（方案 A 已落地）
-本节在原交接之后追加，前面的内容保留当历史。当前状态以本节为准。
-
-### 已交付
-- 新团队 `stage1-closeout-1206` 完成只读取证 + 实现 + 验证 + 独立 review，已归档：`.agent-teams/archive/stage1-closeout-1206/summary.md`。
-- 实现提交 `8229a6c`（feat(teams): bound stage-1 evidence and close review gaps），29 文件、816+/134-，在 `aaf4a35` 之上。
-- AC-1 降级：cancel 审计只接受 `audited-no-execution` / `residual-unknown`；`audited-no-delta` / `residual-detected` 改为 host-API fail-closed（`src/qg-delivery.ts`），不再让不可证明的状态冒充通过。
-- AC-2：finding ledger 读路径 fail-closed（截断/坏 JSON/断序/head 不符都拒绝）；新增 `scripts/legacy-finding-ledger-repair.mjs --truncate-to-head [--apply]` 崩溃恢复，只删已提交 head 之后的行、先备份、不合成事件。明写非承诺：无 fsync、不做两阶段提交（`docs/stage-1-requirements.md` §9）。
-- AC-3：`agent_teams_status` 新增 finding history 稳定游标分页（`src/tool-status.ts`）；归档摘要写 archive id 与 canonical `team.json` / `finding-dispositions.jsonl` 路径（`src/archive-summary.ts`）。
-- AC-4：finding 关闭只认 `review.reviewedTaskId === source.task.id`，删掉 `sourceTaskId` / `dependencies` 旁路（`src/qg-findings.ts`）；新增可审计的 `withdraws` / `supersedes`，只记审计事件、不产生假 resolved。review 绑定拒绝通配符（`lib/**` 那种字面量），目录 scope 必须枚举成具体文件（`src/qg-delivery.ts`）。
-- 宿主 API 缺口已按 A 方案正式记录在 `docs/stage-1-requirements.md` §9.2（workspace 租约、writer 生命周期事件、quiescence API 等，平台侧才有）。
-
-### 验证
-- `pnpm build` exit 0；`pnpm verify:quality-gates` exit 0（149 tests / 146 pass / 0 fail / 3 skipped，3 skip 是 Windows POSIX/symlink 探针）。
-- 5 个目标测试文件 + `node scripts/readme-version.mjs` exit 0；`git diff --check` clean。
-- t7（reality-checker）独立复跑全部 PASS；t10（队长复核）verdict=pass，29 条 changedPaths 全在 57 条 inScope 内。
-- 运行层：宿主 PID 6444 于 2026-12-07 16:17:46 启动，晚于 `lib/workspace-audit.js` 构建（02:38:54），200 路径上限补丁已随本机宿主加载。lib 级复跑已确认（405 artifacts / gaps 0），宿主内真实团队复跑还没做，需要时拿归档的 phase-ab 团队重跑一次 audit 即可。
-
-### 版本口径（用户已拍板）
-- 保持 `0.1.30-enhanced.20`，不 bump、不发布。`d0f6ea6` 提交信息里写的 "release 0.1.30-enhanced.21" 是**未兑现的发布声明**：没有 tag、没有 tarball、没有 release notes，manifest/README/测试全是 `.20`。对外不得把该提交说成 `.21` 已发布；将来真要发 `.21`，需先修 `scripts/_bump_version.mjs`（还停在 .15→.16）并同步 package.json/README/ENHANCED/distribution-identity/release-metadata 等载体。
-
-### 仍然阻塞、未清的
-- 本团队 t8/t9 两条 review 在模型切换时被取消；`cancelled` + `attempt>0` 是永久 blocker，插件没有合法清除路径，不伪造清除。新团队已归档留档，面板留 `Delivery: blocked` 当事实记录。
-- 旧团队 `stage1-delivery-confidence` 仍 escalated / Delivery blocked：19 条 unresolved findings 在当前代码下没有合法关闭路径（t8 的 `lib/**` 字面量 scope 是根因之一）。只归档、不修；归档要在原 captain 会话做。
-- `HANDOFF.md` 的更新（本节）和两份研究笔记单独提交，不算功能改动。
+**第一步是问人，不是写代码。** 下面 A / B 二选一，选完再动手：
+- **A（建议）归档团队，把 main 当唯一事实来源。** 理由：12 个任务要重审，重审完的字节还会再变，追不上。动作：先 `agent_teams_status` 确认没有新变化，再 `agent_teams_delete` 归档；blocked 清单已经留档在 `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md`。风险：`agent_teams_delete` 是 captain 才能做的破坏性操作，做之前必须拿到用户一句明确的「归档」。
+- **B（只在用户坚持要面板变绿时做）把重审整体绑到 HEAD。** 动作：7 条实现任务 + 5 条评审重新绑定 `9a49c0e`（或更新后的 HEAD），评审人不能是实现者；期间不要再提交。**先说清楚**：只补 F2/F3 的 review 不解决问题——它们已满足，字节漂移也还在。
+- **不要做**：不要再开 F2/F3 修复任务；别为了面板变绿去改 `src/`（一改就制造新字节）；别重跑全量 `pnpm verify`；别为了四个环境门禁去 `pnpm install`；别重开 t2/t3/t5/t6；别把 `.agent-teams/worktrees/stage1-progress-notes-c` 当垃圾删掉（删之前问一声）。
 
 ## 起手命令
-首选直接说：`/a-resume`。它会读 `HANDOFF.md`、核对漂移、输出速览后停下等待确认，不会自己开工。
-自然语言版本：`读 HANDOFF.md，先跟你核对现状和计划，我确认后再开工。`
+首选：`/a-resume`——它会读这份文件、核对漂移、输出速览后停下等确认，不会自己开工。如果界面上没有这个命令（未验证本机是否注册），就说这句话：
+
+> 读 HANDOFF.md，先跟你核对现状和计划，我确认后再开工。
