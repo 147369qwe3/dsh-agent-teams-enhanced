@@ -1,5 +1,5 @@
 ## 目标
-Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满足，面板不绿是记录漂移，不是代码有病。剩下的是人拍板——归档团队，还是把重审整体绑到 HEAD。不要再在 `src/` 里找活干。
+Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满足，面板不绿是记录漂移，不是代码有病。**归档与「重审整体绑到 HEAD」这两个选项已经收口**：团队已归档（A 完成），绑 HEAD 一项作废（B，依据见「下一步」）。今天之后没有任何待办动作，不要再在 `src/` 里找活干。
 
 ## 现在到哪了
 - 仓库 `D:\dsh开发\agent-teams-plugin`，main 分支。**审计基线 `9a49c0e`**（本收口文档随后以一次 docs-only 提交并入 main，所以文件里的 HEAD hash 不指自己那一条），审计时版本 `0.1.30-enhanced.20`；收口后又以一次 release 提交 bump 到 `0.1.30-enhanced.21`（仍未发布、未 push）。
@@ -77,7 +77,7 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - **删团队时把 worktree 清理放进团队锁**（`src/tool-delete.ts:90-96`）：归档提交时已排队的 mutation 必须先跑完，才能递归删它可能正在写的副本。
 - 测试：新增 `scripts/quality-loop-summary.test.mjs`（4 条），`scripts/worktree-cleanup.test.mjs` 增至 12 条，`scripts/worktree-member-name.test.mjs` +12 行；新测试已接进 `verify:quality-gates`。
 - **在 `927aa43` 上跑过的**：`pnpm verify` 全量 EXIT=0（改前改后各一次）、`pnpm typecheck` EXIT=0、`pnpm build` EXIT=0、`node scripts/git-artifacts.mjs` EXIT=0。两条与本任务无关的既有红灯照旧（`check-install-channel` 缺 `DESKTOP_PNPM_CLI`、`update-skills` 的 `EPERM symlink`），都不在 `pnpm verify` 链里。
-- 仍未做、仍要人拍板的还是下面「下一步」那条 B：把重审整体绑到 HEAD 让面板变绿。代码侧这一轮没有新债。
+- 代码侧这一轮没有新债；「下一步」那条 B 已作废（见该节三条依据），所以这里也没有待办。
 
 ## 你的偏好
 - 汇报用大白话，说清今天干了什么、卡在哪、下一步干什么，别写完成汇报腔。
@@ -89,9 +89,15 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - 这份交接要求新会话先沟通、确认计划再动手。
 
 ## 下一步
-**第一步是问人，不是写代码。** 下面 A / B 二选一，选完再动手：
+**没有待办动作了。** A 已执行完，B 已作废（下面写清了为什么），别再从这两条里找活。
+
 - **A（已完成，2026-12-09）归档团队，把 main 当唯一事实来源。** 已执行：`agent_teams_delete` 归档 `stage2-delivery-tails-1207`，摘要落在 `.agent-teams/archive/stage2-delivery-tails-1207/summary.md`（19 任务表 + 3 成员 + F1/F2/F3 + 各任务 acceptance/commands 证据）；blocked 清单仍在 `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md`。现在活动团队为 0。
-- **B（只在用户坚持要面板变绿时做）把重审整体绑到 HEAD。** 动作：7 条实现任务 + 5 条评审重新绑定 `9a49c0e`（或更新后的 HEAD），评审人不能是实现者；期间不要再提交。**先说清楚**：只补 F2/F3 的 review 不解决问题——它们已满足，字节漂移也还在。
+- **B（作废，2026-12-09）把重审整体绑到 HEAD 让面板变绿——撤销这一项，不要再做。** 三条依据：
+  1. **做不了了。** `agent_teams_status` 现在返回 `you do not lead or belong to any active team yet`；`.agent-teams/` 下只剩 `archive/`、`worktrees/`、`preflight-ledger.json`、`retired-members.json`，没有活动团队目录。`src/` 全量搜 `unarchive|restoreTeam|moveBack` 零命中——没有反向归档路径。要做得凭空重建团队、重放 13 个已完成任务的历史。
+  2. **换不回任何东西。** 12 个新任务（7 实现 + 5 评审），每个 verify 链都是 `typecheck + build + 测试 + git-artifacts`，评审人不能是实现者；做完代码一个字节不变，只是让历史记录的措辞对上 HEAD。事实来源本来就是 git（`927aa43` 代码 / `653d9a2` 文档）和 HEAD 上 EXIT=0 的 `pnpm verify`。
+  3. **「面板红」已经不在了。** 归档面板走的是另一条路径：`src/snapshot.ts:303-309` 调 `assembleTeamSnapshot` 只传 `{ includeRemoved: true, historic: true }`，**不传 `workspacePath`**；而 `src/snapshot.ts:190` 只有拿到 `workspacePath` 才调 `workspaceAuditor(ctx).audit(...)`，`:210-214` 没有审计就整组不输出 `loopState / deliverable / delivery`。**归档团队根本不计算交付阻断。** 归档摘要自写 `open work: none — every task reached a terminal status`。仍会让卡片带 warning 色调的只有 5 条 cancelled + 1 条 failed（`src/client/ActivityPanel.tsx:315`），那是事实，不是误报。
+- 归档团队实际状态（`stage2-delivery-tails-1207`）：19 任务 / completed 13 / failed 1（t18 needs_revision）/ cancelled 5；`escalated: true`；`isolation: "worktree"`；`rerunChecks: true`；`findingLedgerHead: 5`；三个成员全 removed。归档时间 `2026-12-09T02:24:19.768Z`。
+- 顺带开了一项产品讨论记录（不改代码）：`docs/archive-audit-freeze-2026-12-09.md` —— 归档时要不要把交付审计结论一并冻结进快照。里面挂着一个**真实的小毛病**（归档摘要的 `open work: none` 会被读成「交付通过」），要不要修、修哪一版，等拍板。
 - **不要做**：不要再开 F2/F3 修复任务；别为了面板变绿去改 `src/`（一改就制造新字节）；别重跑全量 `pnpm verify`；别为了四个环境门禁去 `pnpm install`；别重开 t2/t3/t5/t6；别把 `.agent-teams/worktrees/stage1-progress-notes-c` 当垃圾删掉（删之前问一声）。
 
 ## 起手命令
