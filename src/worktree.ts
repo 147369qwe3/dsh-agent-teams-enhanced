@@ -7,7 +7,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
-import { readdir, access, readFile, readlink, lstat, mkdir, copyFile, symlink } from 'node:fs/promises'
+import { readdir, access, readFile, readlink, lstat, mkdir, copyFile, symlink, rm } from 'node:fs/promises'
 
 const execFileAsync = promisify(execFile)
 
@@ -293,4 +293,88 @@ export async function cleanupTeamWorktrees(workspace: string, stateRoot: string,
     removed.push(name)
   }
   return { removed, kept }
+}
+
+/**
+ * Windows rejects a path over 260 characters unless the Win32 long-path prefix
+ * is used, and Node's fs calls go straight to the ANSI API. A deep
+ * `node_modules` tree is exactly where a shallow removal stops halfway.
+ */
+function win32LongPath(path: string): string {
+  const absolute = resolve(path)
+  if (absolute.startsWith('\\\\?\\')) return absolute
+  return absolute.startsWith('\\\\') ? `\\\\?\\UNC\\${absolute.slice(2)}` : `\\\\?\\${absolute}`
+}
+
+async function removeDirectoryTree(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch (error: unknown) {
+    if (process.platform !== 'win32') throw error
+    // The first attempt may already have emptied the shallow part of the tree;
+    // the long-path form finishes the deep tail.
+    await rm(win32LongPath(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}
+
+export type WorktreeDirStatus = 'deleted' | 'skipped' | 'failed'
+
+export interface WorktreeDirRemoval {
+  status: WorktreeDirStatus
+  path: string
+  reason?: string
+}
+
+/**
+ * Archive-time hard cleanup of the team's worktree root. `cleanupTeamWorktrees`
+ * only removes copies it can prove merged and clean; anything it leaves behind
+ * (a removal that died partway on a long path, or a copy that lost `.git` when
+ * git pruned the worktree record) used to stay on disk forever at 0.5-1.6 GB
+ * per team. This removes those plain copies and never force-deletes a live
+ * worktree: a copy that still carries `.git` is left to the human.
+ *
+ * Total on purpose — it reports deleted / skipped / failed instead of throwing,
+ * so a failed cleanup can never block the archive that already succeeded.
+ */
+export async function removeWorktreeTeamDir(
+  workspace: string,
+  stateRoot: string,
+  teamId: string,
+  remove: (dir: string) => Promise<void> = removeDirectoryTree,
+): Promise<WorktreeDirRemoval> {
+  const root = join(stateRoot, 'worktrees', teamId)
+  let names: string[]
+  try {
+    names = await readdir(root)
+  } catch {
+    return { status: 'skipped', path: root, reason: 'no worktree directory for this team' }
+  }
+  // A copy that still carries `.git` is a live worktree: it may hold unlanded
+  // work, so only git may remove it, and a refusal is reported rather than
+  // overridden. Everything else in here is a plain copy from an earlier
+  // removal that died partway.
+  const live = names.filter(name => name !== '.git')
+  const refused: string[] = []
+  for (const name of live) {
+    const copy = join(root, name)
+    try {
+      await access(join(copy, '.git'))
+    } catch {
+      continue
+    }
+    try {
+      await git(workspace, ['worktree', 'remove', '--force', copy])
+    } catch (error: unknown) {
+      refused.push(`${copy}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  if (refused.length > 0) {
+    return { status: 'failed', path: root, reason: `live worktree copies kept, git worktree remove refused: ${refused.join('; ')}` }
+  }
+  try {
+    await remove(root)
+  } catch (error: unknown) {
+    return { status: 'failed', path: root, reason: error instanceof Error ? error.message : String(error) }
+  }
+  return { status: 'deleted', path: root }
 }

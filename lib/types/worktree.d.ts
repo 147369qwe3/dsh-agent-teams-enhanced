@@ -57,3 +57,21 @@ export interface WorktreeCleanup {
 }
 /** Archive-time cleanup: remove merged and clean copies, keep branches with unlanded or uncommitted work. */
 export declare function cleanupTeamWorktrees(workspace: string, stateRoot: string, teamId: string): Promise<WorktreeCleanup>;
+export type WorktreeDirStatus = 'deleted' | 'skipped' | 'failed';
+export interface WorktreeDirRemoval {
+    status: WorktreeDirStatus;
+    path: string;
+    reason?: string;
+}
+/**
+ * Archive-time hard cleanup of the team's worktree root. `cleanupTeamWorktrees`
+ * only removes copies it can prove merged and clean; anything it leaves behind
+ * (a removal that died partway on a long path, or a copy that lost `.git` when
+ * git pruned the worktree record) used to stay on disk forever at 0.5-1.6 GB
+ * per team. This removes those plain copies and never force-deletes a live
+ * worktree: a copy that still carries `.git` is left to the human.
+ *
+ * Total on purpose — it reports deleted / skipped / failed instead of throwing,
+ * so a failed cleanup can never block the archive that already succeeded.
+ */
+export declare function removeWorktreeTeamDir(workspace: string, stateRoot: string, teamId: string, remove?: (dir: string) => Promise<void>): Promise<WorktreeDirRemoval>;
