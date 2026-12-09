@@ -100,6 +100,13 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - 归档摘要的交付口径已按 B 方案修掉（同一分支上的 `archive summary:` 提交）：`open work: none — every task reached a terminal status` 原先落在 `## Delivery` 小节，读起来像交付通过；现在 Delivery 只留 tasks/kinds/verdicts/changed paths 四个计数，终态声明挪到 `## Tasks` 表后并改成 `a terminal status is not a delivery verdict`。抉择与备选方案仍留在 `docs/archive-audit-freeze-2026-12-09.md`（选项 C「归档时冻结审计结论」仍是待立项，触发条件见该文档第 6 节）。
 - **不要做**：不要再开 F2/F3 修复任务；别为了面板变绿去改 `src/`（一改就制造新字节）；别重跑全量 `pnpm verify`；别为了四个环境门禁去 `pnpm install`；别重开 t2/t3/t5/t6；别把 `.agent-teams/worktrees/stage1-progress-notes-c` 当垃圾删掉（删之前问一声）。
 
+## 远端（2026-12-09 建立）
+- `origin` = `https://github.com/147369qwe3/dsh-agent-teams-enhanced.git`，**私有仓库**，`main` 已跟踪 `origin/main`。
+- 首次推送时远端与本地是同一个 `53f26cd`；5 个 tag 也已推上去（`stage-1-2-done`、`stage-3-done`、`stage-4-done`、`v0.1.30-enhanced.16-baseline`、`v0.1.30-enhanced.16-clean`）。
+- **收尾动作：做完一次提交就 `git push`。** 这个仓库此前 63 个提交只在一块盘上，远端是唯一的备份；不推就等于没备份。
+- 历史里的作者邮箱是本地占位（`WMQ <wmq@local>`、`lead <lead@local>`、`impl <impl@local>`、`dsh <dsh@local>`），推上去的提交不会关联 GitHub 账号。**知道就行，不要去改历史**——改写 63 个提交会换掉全部 hash 和 tag。
+- 发布仍然没做：`package.json` 还是 `private: true`、名字 `@local/...`、`publishConfig.access: restricted`；要公开发布得先定 scope 名并确认增强 fork 的分发许可，那件事没有结论。
+
 ## 起手命令
 首选：`/a-resume`——它会读这份文件、核对漂移、输出速览后停下等确认，不会自己开工。如果界面上没有这个命令（未验证本机是否注册），就说这句话：
 
