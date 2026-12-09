@@ -66,6 +66,19 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - 团队：19 任务 / completed 13 / cancelled 5 / failed 1；成员 3 个全 idle；finding ledger 5 条（F1 ×1、F2 ×2、F3 ×2），`findingLedgerHead = 5`。
 - Delivery blocked 清单 19 条 = 12 条重审（4 条字节漂移 + 3 条无评审覆盖 + 5 条评审判决过期）+ 3 条 finding（F1/F2/F3）+ t2/t3 两条历史证据缺口 + t18 无后续修复 1 条 + team 级 escalated 1 条。原样快照在 `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md`。
 
+## 第 3 轮审查缺陷的落地（2026-12-09，已提交 `927aa43`）
+上一节之后又跑了一轮独立审查，查出 8 条，全部处理完并提交，工作区回到干净。只记「改了什么」，机制不在这里重述：
+
+- **归档清理不再带 `--force`**（`src/worktree.ts` 的 `removeWorktreeTeamDir`）：`git worktree remove --force` 会连未提交改动和未跟踪文件一起无声删掉。现在遇到仍有未提交改动、或分支没并入 HEAD 的副本，一律保留、报出原因，并让根目录留着——避免一个被保留的副本把旁边的纯遗留目录一起带走。递归删除前先断言根目录是 `worktrees` 的直接子目录（`assertRemovalRoot`）。
+- **取消写入记录的阻断旁边给出解除路径**（`src/qg-delivery.ts` 的 `cancelledWriteExitHint`）：声明目录、glob、不可用路径或空 scope 的记录，明说「任何已完成任务都覆盖不了」；其余明说什么形态能解除。队长协议第 7 条同步改成超集口径（`src/index.ts:258`）。
+- **`readdir` 失败不再假装「没有目录」**：只有 `ENOENT`/`ENOTDIR` 报 skipped，其余 errno 报 failed 并带原始错误（`classifyWorktreeRootFailure`）。原审查担心的 `ENAMETOOLONG` 实测不成立，这条是被推翻前提后保留下来的加固。
+- **`.git` 不能当成员名**（`sanitizeMemberName`）。
+- **交付阻断的单行摘要最多列 3 条 warning**，`warnings` 数组本身保持全量（`src/qg-loop.ts`）。
+- **删团队时把 worktree 清理放进团队锁**（`src/tool-delete.ts:90-96`）：归档提交时已排队的 mutation 必须先跑完，才能递归删它可能正在写的副本。
+- 测试：新增 `scripts/quality-loop-summary.test.mjs`（4 条），`scripts/worktree-cleanup.test.mjs` 增至 12 条，`scripts/worktree-member-name.test.mjs` +12 行；新测试已接进 `verify:quality-gates`。
+- **在 `927aa43` 上跑过的**：`pnpm verify` 全量 EXIT=0（改前改后各一次）、`pnpm typecheck` EXIT=0、`pnpm build` EXIT=0、`node scripts/git-artifacts.mjs` EXIT=0。两条与本任务无关的既有红灯照旧（`check-install-channel` 缺 `DESKTOP_PNPM_CLI`、`update-skills` 的 `EPERM symlink`），都不在 `pnpm verify` 链里。
+- 仍未做、仍要人拍板的还是下面「下一步」那条 B：把重审整体绑到 HEAD 让面板变绿。代码侧这一轮没有新债。
+
 ## 你的偏好
 - 汇报用大白话，说清今天干了什么、卡在哪、下一步干什么，别写完成汇报腔。
 - 一个阶段一次 commit。
