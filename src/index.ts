@@ -47,7 +47,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectArchivedTeamsActivity, collectTeamsActivity } from './snapshot.ts'
-import { findTeamByCaptain } from './state.ts'
+import { findTeamByCaptain, readTeamSync } from './state.ts'
+import { createAgentTeamsService } from './service.ts'
 import { leadIdentityOfAsync } from './lineage.ts'
 import { formatProfilesForPrompt, type TeamProfileConfig } from './profiles.ts'
 import { parseToolPolicies, type MemberToolPolicy } from './tool-policies.ts'
@@ -313,6 +314,12 @@ export function apply(ctx: Context, config: Config): void {
   // settled, rather than here.
 
   const agentTeamsRuntime = registerAgentTeamsTools(ctx, resolved)
+
+  // Read-only `agentTeams` service for host plugins (goal-loop reads the board
+  // through it). Mounted unconditionally: the surface answers empty when the
+  // caller is not in a running team, so another plugin may simply feel for it.
+  // Writes are deliberately not provided — see src/service.ts.
+  ctx.provide('agentTeams', createAgentTeamsService({ stateDir: resolved.stateDir }))
   installTeamCapabilities(ctx, {
     stateDir: resolved.stateDir,
     isPendingMember: agentTeamsRuntime.isPendingMember,
