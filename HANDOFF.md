@@ -53,7 +53,9 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
 - t18 属于第二种。团队最终 `escalated`，`src/qg-loop.ts:185` 的 summary 明写「hit its ceiling … escalate to the user instead of inventing another needs_revision cycle」。随后手动开 t5–t9 就是协议规定的接手路径，不是绕过机制。
 
 ### 3. 真正剩下的一个产品抉择（未做）
-`residual-unknown` 一旦落下，除了「整队 blocked + 人拍板」没有合法关闭路径。要不要允许“后续通过评审的字节覆盖该记录”？**没做，倾向上也不做**：交付门禁宁可假红不可假绿；这条路还会松动 `scripts/halt-audit-classification.test.mjs` 那条“不许放宽”的断言。真要做是半天量级（设计 + 实现 + 门禁），属于改设计，不属于修 bug。
+先说清一件事：**合法关闭路径是有的**，就在 `src/qg-delivery.ts:370-383` 的 `coveringTaskOf()` —— 一个 `completed` 的 `implementation`/`repair`/`integration` 任务，只要（a）在 `supersedes` 里显式列出被取消任务的 id、（b）`inScope` 写具体文件而非目录/glob、（c）`changedPaths` 逐条覆盖被取消记录声明的每个路径，这条阻断就解除。旧团队当时仍被拦，说明这五条至少缺一条，最可能缺的是 `supersedes` 那条链接——机制在，协议当时没说要这么用，队长就没这么写（本稿同批已在队长协议第 7 条补上这句话）。
+真正开不了口子的只有一种：`inScope` 是目录或 glob 的取消记录（`src/qg-delivery.ts:375`）恒判 fail-closed。理由是硬的——目录声明对应多个文件，任何 `changedPaths` 都证明不了“该目录下当时可能被写的所有文件都被接管了”，而取消路径又不写目录级基线快照（`src/state.ts` 的 `cancelUnfinishedTask` 里 `writeBaseline` 常为 `undefined`）。要放开，前提是先有写前目录快照，那是另一件事，比半天大。
+所以这里剩下的不是“要不要开一条路”，而是“要不要为目录声明的记录先做目录基线快照”。倾向上：等真有必须解的需求再立项；在此之前交付门禁宁可假红。
 
 ## 证据与数字
 - 今天实跑：五文件批次 tests 34 / pass 34 / fail 0（EXIT=0）；`pnpm typecheck` EXIT=0；`pnpm build` EXIT=0（client 542.25 kB）；`node scripts/git-artifacts.mjs` EXIT=0「Git artifacts match source and build settings.」
