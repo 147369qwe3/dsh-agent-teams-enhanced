@@ -40,6 +40,18 @@ test('sanitizeMemberName rejects path separators, dot escapes, absolute paths an
   }
 })
 
+// `.git` 是唯一一个既不能当成员目录、又不能被 cleanup 跳过的名字：
+// 归档删除时 `join(root, '.git')` 会被当成副本元数据跳过，整个成员副本反而
+// 落进「无 .git 的纯副本」分支被递归删掉。
+test('sanitizeMemberName refuses the reserved .git component in any casing', () => {
+  for (const bad of ['.git', '.GIT', '.Git']) {
+    assert.throws(() => sanitizeMemberName(bad), /\.git/u)
+  }
+  // 只是名字里带 git 的仍然合法。
+  assert.equal(sanitizeMemberName('.gitkeep'), '.gitkeep')
+  assert.equal(sanitizeMemberName('git'), 'git')
+})
+
 test('worktreePath and worktreeBranch reject unsafe member names', () => {
   assert.throws(() => worktreePath('/root', 'demo', '../escape'), /member name/)
   assert.throws(() => worktreeBranch('demo', 'a/b'), /member name/)

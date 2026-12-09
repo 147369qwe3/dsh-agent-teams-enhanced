@@ -33,6 +33,9 @@ export function sanitizeMemberName(name: string): string {
   const trimmed = name.trim()
   if (trimmed === '') throw new Error('member name must not be empty')
   if (trimmed === '.' || trimmed === '..') throw new Error(`member name "${name}" must not be "." or ".."`)
+  // `.git` is the one directory name a member may never own: it would collide
+  // with the copy's own metadata and with the entries cleanup walks past.
+  if (trimmed.toLowerCase() === '.git') throw new Error(`member name "${name}" must not be ".git"`)
   if (/[\/\\]/u.test(trimmed)) throw new Error(`member name "${name}" must be a single path component, not contain "/" or "\\"`)
   if (isAbsolute(trimmed) || /^[A-Za-z]:/u.test(trimmed)) throw new Error(`member name "${name}" must not be an absolute path`)
   if (/[\u0000-\u001f\u007f]/u.test(trimmed)) throw new Error(`member name "${name}" must not contain control characters`)
@@ -300,13 +303,15 @@ export async function cleanupTeamWorktrees(workspace: string, stateRoot: string,
  * is used, and Node's fs calls go straight to the ANSI API. A deep
  * `node_modules` tree is exactly where a shallow removal stops halfway.
  */
-function win32LongPath(path: string): string {
+/** Exported for tests: three shapes (already-prefixed, UNC, plain absolute). */
+export function win32LongPath(path: string): string {
   const absolute = resolve(path)
   if (absolute.startsWith('\\\\?\\')) return absolute
   return absolute.startsWith('\\\\') ? `\\\\?\\UNC\\${absolute.slice(2)}` : `\\\\?\\${absolute}`
 }
 
-async function removeDirectoryTree(dir: string): Promise<void> {
+/** Exported for tests: the first `rm` can die on a deep path, the long-path form finishes it. */
+export async function removeDirectoryTree(dir: string): Promise<void> {
   try {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   } catch (error: unknown) {
@@ -326,12 +331,51 @@ export interface WorktreeDirRemoval {
 }
 
 /**
+ * The removal root is derived from `stateRoot` and `teamId`, and `teamId` is
+ * already sanitized by the state layer. This second assertion exists because a
+ * hand-edited `team.json` or an odd redirect is the one remaining way that
+ * pair could name something other than a team's copy directory, and a
+ * recursive delete is not a place to trust a single sanitizer.
+ */
+function assertRemovalRoot(workspace: string, stateRoot: string, teamId: string): string {
+  const root = resolve(join(stateRoot, 'worktrees', teamId))
+  const expected = resolve(join(stateRoot, 'worktrees'))
+  if (!isAbsolute(root)) throw new Error(`refusing to delete "${root}": not an absolute path`)
+  if (dirname(root) !== expected) throw new Error(`refusing to delete "${root}": it is not a direct child of ${expected}`)
+  // A state directory outside the workspace is legal (the plugin allows it), so
+  // only the case that would recursively delete the workspace itself is refused.
+  if (root === resolve(workspace)) throw new Error(`refusing to delete "${root}": it is the workspace root`)
+  return root
+}
+
+/**
+ * How a failed `readdir` of the team's copy root is reported. Only "there is no
+ * directory here" is a success-with-nothing-to-do; every other errno means the
+ * copies are still on disk, and calling that "no worktree directory" would tell
+ * a captain the space was reclaimed when it was not.
+ */
+export function classifyWorktreeRootFailure(root: string, error: unknown): WorktreeDirRemoval {
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return { status: 'skipped', path: root, reason: 'no worktree directory for this team' }
+  }
+  return { status: 'failed', path: root, reason: `cannot read ${root}: ${error instanceof Error ? error.message : String(error)}` }
+}
+
+/**
  * Archive-time hard cleanup of the team's worktree root. `cleanupTeamWorktrees`
  * only removes copies it can prove merged and clean; anything it leaves behind
  * (a removal that died partway on a long path, or a copy that lost `.git` when
  * git pruned the worktree record) used to stay on disk forever at 0.5-1.6 GB
- * per team. This removes those plain copies and never force-deletes a live
- * worktree: a copy that still carries `.git` is left to the human.
+ * per team. This reclaims those plain copies.
+ *
+ * A copy that still carries `.git` is a live worktree and is never force
+ * removed here: `git worktree remove --force` deletes modified and untracked
+ * files without a trace, which would undo the very decision cleanupTeamWorktrees
+ * just made to keep that copy. Such a copy is skipped — uncommitted work or an
+ * unmerged branch both count — and its name is reported back. When anything is
+ * preserved the root is left standing, so a preserved copy never takes a plain
+ * leftover with it; the human then decides.
  *
  * Total on purpose — it reports deleted / skipped / failed instead of throwing,
  * so a failed cleanup can never block the archive that already succeeded.
@@ -342,34 +386,56 @@ export async function removeWorktreeTeamDir(
   teamId: string,
   remove: (dir: string) => Promise<void> = removeDirectoryTree,
 ): Promise<WorktreeDirRemoval> {
-  const root = join(stateRoot, 'worktrees', teamId)
-  let names: string[]
+  const root = assertRemovalRoot(workspace, stateRoot, teamId)
+  let entries: string[]
   try {
-    names = await readdir(root)
-  } catch {
-    return { status: 'skipped', path: root, reason: 'no worktree directory for this team' }
+    entries = await readdir(root)
+  } catch (error: unknown) {
+    return classifyWorktreeRootFailure(root, error)
   }
   // A copy that still carries `.git` is a live worktree: it may hold unlanded
-  // work, so only git may remove it, and a refusal is reported rather than
-  // overridden. Everything else in here is a plain copy from an earlier
-  // removal that died partway.
-  const live = names.filter(name => name !== '.git')
-  const refused: string[] = []
-  for (const name of live) {
+  // work, so only git may remove it, and only when there is nothing left to
+  // lose. Everything else in here is a plain copy from an earlier removal that
+  // died partway — its commits live on a branch that cleanupTeamWorktrees
+  // already preserved or deleted on purpose.
+  const merged = (await git(workspace, ['branch', '--merged', 'HEAD']).catch(() => ''))
+    // `*` marks the current branch, `+` a branch checked out in another worktree.
+    .split('\n').map(line => line.replace(/^[*+]?\s+/, '').trim())
+  const preserved: string[] = []
+  const removed: string[] = []
+  for (const name of entries) {
     const copy = join(root, name)
     try {
       await access(join(copy, '.git'))
     } catch {
       continue
     }
+    const branch = worktreeBranch(teamId, name)
+    const pending = await uncommittedWork(copy).catch(() => ['<unreadable status>'])
+    if (pending.length > 0) {
+      preserved.push(`${name}: uncommitted work (${pending.slice(0, 3).join(', ')}${pending.length > 3 ? ', …' : ''})`)
+      continue
+    }
+    if (await git(workspace, ['branch', '--list', branch]) !== '' && !merged.includes(branch)) {
+      preserved.push(`${name}: branch ${branch} is not merged into HEAD`)
+      continue
+    }
+    // No `--force`: a copy git still refuses to drop is one this function could
+    // not prove safe, and an override would delete what the refusal protected.
     try {
-      await git(workspace, ['worktree', 'remove', '--force', copy])
+      await git(workspace, ['worktree', 'remove', copy])
+      removed.push(name)
     } catch (error: unknown) {
-      refused.push(`${copy}: ${error instanceof Error ? error.message : String(error)}`)
+      preserved.push(`${name}: git worktree remove refused (${error instanceof Error ? error.message : String(error)})`)
     }
   }
-  if (refused.length > 0) {
-    return { status: 'failed', path: root, reason: `live worktree copies kept, git worktree remove refused: ${refused.join('; ')}` }
+  if (preserved.length > 0) {
+    const done = removed.length === 0 ? '' : `removed ${removed.join(', ')}; `
+    return {
+      status: 'failed',
+      path: root,
+      reason: `${done}live worktree copies kept with their work intact — ${preserved.join('; ')}`,
+    }
   }
   try {
     await remove(root)

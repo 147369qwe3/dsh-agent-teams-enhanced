@@ -57,6 +57,15 @@ export interface WorktreeCleanup {
 }
 /** Archive-time cleanup: remove merged and clean copies, keep branches with unlanded or uncommitted work. */
 export declare function cleanupTeamWorktrees(workspace: string, stateRoot: string, teamId: string): Promise<WorktreeCleanup>;
+/**
+ * Windows rejects a path over 260 characters unless the Win32 long-path prefix
+ * is used, and Node's fs calls go straight to the ANSI API. A deep
+ * `node_modules` tree is exactly where a shallow removal stops halfway.
+ */
+/** Exported for tests: three shapes (already-prefixed, UNC, plain absolute). */
+export declare function win32LongPath(path: string): string;
+/** Exported for tests: the first `rm` can die on a deep path, the long-path form finishes it. */
+export declare function removeDirectoryTree(dir: string): Promise<void>;
 export type WorktreeDirStatus = 'deleted' | 'skipped' | 'failed';
 export interface WorktreeDirRemoval {
     status: WorktreeDirStatus;
@@ -64,12 +73,26 @@ export interface WorktreeDirRemoval {
     reason?: string;
 }
 /**
+ * How a failed `readdir` of the team's copy root is reported. Only "there is no
+ * directory here" is a success-with-nothing-to-do; every other errno means the
+ * copies are still on disk, and calling that "no worktree directory" would tell
+ * a captain the space was reclaimed when it was not.
+ */
+export declare function classifyWorktreeRootFailure(root: string, error: unknown): WorktreeDirRemoval;
+/**
  * Archive-time hard cleanup of the team's worktree root. `cleanupTeamWorktrees`
  * only removes copies it can prove merged and clean; anything it leaves behind
  * (a removal that died partway on a long path, or a copy that lost `.git` when
  * git pruned the worktree record) used to stay on disk forever at 0.5-1.6 GB
- * per team. This removes those plain copies and never force-deletes a live
- * worktree: a copy that still carries `.git` is left to the human.
+ * per team. This reclaims those plain copies.
+ *
+ * A copy that still carries `.git` is a live worktree and is never force
+ * removed here: `git worktree remove --force` deletes modified and untracked
+ * files without a trace, which would undo the very decision cleanupTeamWorktrees
+ * just made to keep that copy. Such a copy is skipped — uncommitted work or an
+ * unmerged branch both count — and its name is reported back. When anything is
+ * preserved the root is left standing, so a preserved copy never takes a plain
+ * leftover with it; the human then decides.
  *
  * Total on purpose — it reports deleted / skipped / failed instead of throwing,
  * so a failed cleanup can never block the archive that already succeeded.

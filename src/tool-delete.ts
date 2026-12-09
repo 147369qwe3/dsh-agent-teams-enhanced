@@ -87,8 +87,14 @@ export function registerDeleteTool(env: ToolEnv): void {
       // The archive has already moved the team. A worktree copy that survived
       // cleanup is reported, never allowed to turn a successful delete into a
       // failure — the copy is the leftover, not the team record.
+      //
+      // Deletion runs inside the team lock even though the record is archived:
+      // a mutation that was already queued when the archive committed (a
+      // claim, a completion) must finish before anything recursively removes
+      // the copies it may be writing into. The key is free afterwards, so
+      // holding it across a slow remove costs nothing.
       const worktreeCleanup = team.isolation === 'worktree'
-        ? await removeWorktreeTeamDir(workspace, stateRoot, team.id)
+        ? await withTeamLock(teamLockKey(stateRoot, team.id), () => removeWorktreeTeamDir(workspace, stateRoot, team.id))
         : undefined
       return {
         deleted: true,

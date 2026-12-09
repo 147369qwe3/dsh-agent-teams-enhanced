@@ -33,6 +33,15 @@ export interface QualityLoopSnapshot {
   warnings: string[]
 }
 
+/** Keep a single-line summary readable: first few distinct warnings, then a count. */
+const MAX_SUMMARY_WARNINGS = 3
+
+function cappedWarnings(warnings: readonly string[]): string[] {
+  const unique = [...new Set(warnings)]
+  if (unique.length <= MAX_SUMMARY_WARNINGS) return unique
+  return [...unique.slice(0, MAX_SUMMARY_WARNINGS), `…and ${unique.length - MAX_SUMMARY_WARNINGS} more warning(s)`]
+}
+
 export interface QualityGraphDraft {
   subject: string
   kind: TaskKind
@@ -154,7 +163,12 @@ export function qualityPlanningPrompt(): string {
 
 export function describeQualityLoop(team: TeamState, audit: DeliveryAudit = {}): QualityLoopSnapshot {
   const delivery = canDeclareDelivery(team, audit)
+  // The array stays complete for programmatic readers; only the single-line
+  // `summary` is capped, because a delivery block often repeats one root cause
+  // across many tasks and would otherwise bury the state itself.
   const warnings = [...delivery.warnings]
+  const shown = cappedWarnings(warnings)
+  const render = (text: string): string => `${text}${shown.length === 0 ? '' : ` Warnings: ${shown.join('; ')}`}`
   if (team.halted === true) {
     return {
       state: 'halted',
@@ -171,7 +185,7 @@ export function describeQualityLoop(team: TeamState, audit: DeliveryAudit = {}):
       halted: false,
       escalated: team.escalated === true,
       deliverable: true,
-      summary: `All required work and quality gates passed. The captain may report delivery.${warnings.length === 0 ? '' : ` Warnings: ${warnings.join('; ')}`}`,
+      summary: render('All required work and quality gates passed. The captain may report delivery.'),
       warnings,
     }
   }
@@ -194,7 +208,7 @@ export function describeQualityLoop(team: TeamState, audit: DeliveryAudit = {}):
     deliverable: false,
     summary: open
       ? 'Work remains on the shared task list; wait for the scheduler or complete owned tasks.'
-      : `Delivery is blocked: ${delivery.blockers.join('; ') || 'unresolved quality gates'}.${warnings.length === 0 ? '' : ` Warnings: ${warnings.join('; ')}`}`,
+      : render(`Delivery is blocked: ${delivery.blockers.join('; ') || 'unresolved quality gates'}.`),
     warnings,
   }
 }

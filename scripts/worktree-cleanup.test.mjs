@@ -3,14 +3,14 @@
 // node_modules），同时对「还是活 worktree」的副本保持不动、删除失败不阻断归档。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, access, mkdir } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, access, mkdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 import { createTeamDir } from '../lib/state.js'
-import { worktreePath } from '../lib/worktree.js'
+import { worktreePath, worktreeBranch, ensureWorktree, removeWorktreeTeamDir, classifyWorktreeRootFailure, win32LongPath, removeDirectoryTree } from '../lib/worktree.js'
 
 const execFileAsync = promisify(execFile)
 const git = async (cwd, args) => (await execFileAsync('git', args, { cwd })).stdout.trim()
@@ -130,4 +130,120 @@ test('a copy that still carries .git is left to git and never force-deleted', as
   assert.equal(result.worktree_cleanup, 'failed')
   assert.match(result.worktree_cleanup_reason, /live worktree copies kept/u)
   await access(live)
+})
+
+// 归档期最容易丢数据的路径：cleanupTeamWorktrees 刚因为副本脏把它放进 kept，
+// removeWorktreeTeamDir 紧接着用 `git worktree remove --force` 连未提交内容一起删。
+test('a dirty live worktree survives the archive cleanup with its uncommitted work', async (t) => {
+  const { workspace, stateRoot, call, team } = await fixture(t)
+  const live = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await writeFile(join(live, 'wip.txt'), 'never committed\n')
+  await writeFile(join(live, 'file.txt'), 'edited but not committed\n')
+
+  const result = await call('agent_teams_delete', {})
+  assert.equal(result.deleted, true)
+  assert.equal(result.worktree_cleanup, 'failed')
+  assert.match(result.worktree_cleanup_reason, /live worktree copies kept/u)
+  assert.match(result.worktree_cleanup_reason, /uncommitted work/u)
+  // 文件内容必须原样还在 —— 这就是这条用例要守住的东西。
+  assert.equal(await readFile(join(live, 'wip.txt'), 'utf8'), 'never committed\n')
+  assert.equal(await readFile(join(live, 'file.txt'), 'utf8'), 'edited but not committed\n')
+})
+
+test('a clean live worktree on an unmerged branch is kept, not force-removed', async (t) => {
+  const { workspace, stateRoot, call, team } = await fixture(t)
+  const live = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await writeFile(join(live, 'committed.txt'), 'unlanded\n')
+  await git(live, ['add', '.'])
+  await git(live, ['commit', '-m', 'unlanded work'])
+
+  const result = await call('agent_teams_delete', {})
+  assert.equal(result.deleted, true)
+  assert.equal(result.worktree_cleanup, 'failed')
+  assert.match(result.worktree_cleanup_reason, /not merged/u)
+  assert.equal(await readFile(join(live, 'committed.txt'), 'utf8'), 'unlanded\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch(team.id, 'worker-a')]) !== '', true)
+})
+
+test('a merged clean live worktree is removed without force, then the root goes', async (t) => {
+  const { workspace, stateRoot, call, team } = await fixture(t)
+  const live = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await writeFile(join(live, 'landed.txt'), 'landed\n')
+  await git(live, ['add', '.'])
+  await git(live, ['commit', '-m', 'landed work'])
+  await git(workspace, ['merge', '--no-ff', worktreeBranch(team.id, 'worker-a'), '-m', 'land worker-a'])
+
+  const result = await call('agent_teams_delete', {})
+  assert.equal(result.deleted, true)
+  assert.equal(result.worktree_cleanup, 'deleted')
+  await assert.rejects(access(live), /ENOENT/)
+  await assert.rejects(access(join(stateRoot, 'worktrees', team.id)), /ENOENT/)
+})
+
+test('a preserved copy never rides along with a plain leftover being deleted', async (t) => {
+  const { workspace, stateRoot, call, team } = await fixture(t)
+  const dirty = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await writeFile(join(dirty, 'wip.txt'), 'never committed\n')
+  // 同目录下还有一个无 .git 的纯副本：整体删除时不能把它旁边的活副本一起带走。
+  const plain = worktreePath(stateRoot, team.id, 'worker-b')
+  await mkdir(plain, { recursive: true })
+  await writeFile(join(plain, 'stray.txt'), 'plain leftover\n')
+
+  const result = await call('agent_teams_delete', {})
+  assert.equal(result.worktree_cleanup, 'failed')
+  await access(dirty)
+  assert.equal(await readFile(join(dirty, 'wip.txt'), 'utf8'), 'never committed\n')
+})
+
+test('removeWorktreeTeamDir reports a failed status without throwing when a copy is preserved', async (t) => {
+  const { workspace, stateRoot, team } = await fixture(t)
+  const dirty = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await writeFile(join(dirty, 'wip.txt'), 'never committed\n')
+  const removal = await removeWorktreeTeamDir(workspace, stateRoot, team.id)
+  assert.equal(removal.status, 'failed')
+  assert.match(removal.reason, /uncommitted work/u)
+  await access(dirty)
+})
+
+// 只有「目录不存在」才是可以报 skipped 的失败形态。权限不足、被占用等等都意味着
+// 副本还在盘上，报成 "no worktree directory" 会让队长以为空间已经回收。
+test('an unreadable copy root is reported as failed, not as a missing directory', () => {
+  const root = join(tmpdir(), 'wt-root')
+  const missing = Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+  const notDir = Object.assign(new Error('ENOTDIR: not a directory'), { code: 'ENOTDIR' })
+  const denied = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+  const busy = Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' })
+  for (const absent of [missing, notDir]) {
+    assert.equal(classifyWorktreeRootFailure(root, absent).status, 'skipped')
+    assert.match(classifyWorktreeRootFailure(root, absent).reason, /no worktree directory/u)
+  }
+  for (const blocked of [denied, busy]) {
+    const failed = classifyWorktreeRootFailure(root, blocked)
+    assert.equal(failed.status, 'failed')
+    assert.match(failed.reason, /cannot read/u)
+    assert.equal(/no worktree directory/u.test(failed.reason), false)
+  }
+  // 只有 errno 说话；一个没有 code 的错误不能被当成「目录不存在」静默放过。
+  assert.equal(classifyWorktreeRootFailure(root, new Error('boom')).status, 'failed')
+})
+
+// win32LongPath 的三种形态都要对：已带前缀的原样返回、UNC 换成 `\\?\UNC\`、普通
+// 绝对路径补 `\\?\`。写成字符串拼接的话 UNC 前缀会双写 `\\?\` 而整个失效。
+test('win32LongPath prefixes plain, UNC and already-prefixed paths correctly', () => {
+  const plain = resolve(tmpdir(), 'a')
+  assert.equal(win32LongPath(plain), `\\\\?\\${plain}`)
+  assert.equal(win32LongPath(`\\\\?\\${plain}`), `\\\\?\\${plain}`)
+  assert.equal(win32LongPath('\\\\server\\share\\x'), '\\\\?\\UNC\\server\\share\\x')
+})
+
+// 首次 rm 失败后要能用长路径形态把深尾巴清掉（这正是 0.5-1.6 GB 残留的现场）。
+test('removeDirectoryTree finishes a tree whose depth defeats the first removal', async (t) => {
+  const base = await tempDir(t, 'wt-deep-')
+  let deep = base
+  for (let depth = 0; depth < 6; depth += 1) deep = join(deep, `node_modules-${'x'.repeat(40)}`)
+  await mkdir(longPath(deep), { recursive: true })
+  await writeFile(longPath(join(deep, 'types.d.ts')), 'export {}\n')
+  assert.ok(resolve(deep).length > 260, 'fixture must exceed the Windows path limit')
+  await removeDirectoryTree(base)
+  await assert.rejects(access(base), /ENOENT/)
 })
