@@ -68,11 +68,25 @@ test('archive summary: an all-work team is told the gate never ran', () => {
   assert.match(text, /verdicts: pass 1/u)
 })
 
+test('archive summary: a terminal task set is task state, not a delivery verdict', () => {
+  // One failed and one cancelled task is the shape that used to read as
+  // "open work: none" inside the Delivery section, i.e. as passing delivery.
+  const text = archiveSummaryMarkdown(teamState([
+    task('t1', 'completed', 'implementation'),
+    task('t2', 'failed', 'review'),
+    task('t3', 'cancelled', 'implementation'),
+  ]))
+  const delivery = text.slice(text.indexOf('## Delivery'), text.indexOf('## Members'))
+  assert.match(delivery, /tasks: 3/u)
+  assert.doesNotMatch(delivery, /open work|terminal status|delivery verdict/u)
+  assert.match(text, /- task status: every task reached a terminal status \(completed, failed or cancelled\); a terminal status is not a delivery verdict/u)
+})
+
 test('archive summary: an empty team still renders a usable record', () => {
   const text = archiveSummaryMarkdown(teamState([], []))
   assert.match(text, /_no tasks_/u)
   assert.match(text, /_no teammates; the captain worked alone_/u)
-  assert.match(text, /open work: none/u)
+  assert.doesNotMatch(text, /open work/u)
   assert.match(text, /delivery|quality gates: off/u)
 })
 

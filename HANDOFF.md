@@ -97,7 +97,7 @@ Stage 2 遗留阻断的取证已经做完：F1/F2/F3 都被 main 当前字节满
   2. **换不回任何东西。** 12 个新任务（7 实现 + 5 评审），每个 verify 链都是 `typecheck + build + 测试 + git-artifacts`，评审人不能是实现者；做完代码一个字节不变，只是让历史记录的措辞对上 HEAD。事实来源本来就是 git（`927aa43` 代码 / `653d9a2` 文档）和 HEAD 上 EXIT=0 的 `pnpm verify`。
   3. **「面板红」已经不在了。** 归档面板走的是另一条路径：`src/snapshot.ts:303-309` 调 `assembleTeamSnapshot` 只传 `{ includeRemoved: true, historic: true }`，**不传 `workspacePath`**；而 `src/snapshot.ts:190` 只有拿到 `workspacePath` 才调 `workspaceAuditor(ctx).audit(...)`，`:210-214` 没有审计就整组不输出 `loopState / deliverable / delivery`。**归档团队根本不计算交付阻断。** 归档摘要自写 `open work: none — every task reached a terminal status`。仍会让卡片带 warning 色调的只有 5 条 cancelled + 1 条 failed（`src/client/ActivityPanel.tsx:315`），那是事实，不是误报。
 - 归档团队实际状态（`stage2-delivery-tails-1207`）：19 任务 / completed 13 / failed 1（t18 needs_revision）/ cancelled 5；`escalated: true`；`isolation: "worktree"`；`rerunChecks: true`；`findingLedgerHead: 5`；三个成员全 removed。归档时间 `2026-12-09T02:24:19.768Z`。
-- 顺带开了一项产品讨论记录（不改代码）：`docs/archive-audit-freeze-2026-12-09.md` —— 归档时要不要把交付审计结论一并冻结进快照。里面挂着一个**真实的小毛病**（归档摘要的 `open work: none` 会被读成「交付通过」），要不要修、修哪一版，等拍板。
+- 归档摘要的交付口径已按 B 方案修掉（同一分支上的 `archive summary:` 提交）：`open work: none — every task reached a terminal status` 原先落在 `## Delivery` 小节，读起来像交付通过；现在 Delivery 只留 tasks/kinds/verdicts/changed paths 四个计数，终态声明挪到 `## Tasks` 表后并改成 `a terminal status is not a delivery verdict`。抉择与备选方案仍留在 `docs/archive-audit-freeze-2026-12-09.md`（选项 C「归档时冻结审计结论」仍是待立项，触发条件见该文档第 6 节）。
 - **不要做**：不要再开 F2/F3 修复任务；别为了面板变绿去改 `src/`（一改就制造新字节）；别重跑全量 `pnpm verify`；别为了四个环境门禁去 `pnpm install`；别重开 t2/t3/t5/t6；别把 `.agent-teams/worktrees/stage1-progress-notes-c` 当垃圾删掉（删之前问一声）。
 
 ## 起手命令

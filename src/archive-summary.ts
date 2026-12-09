@@ -214,11 +214,10 @@ export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new D
   lines.push(`- tasks: ${team.tasks.length} — ${formatCounts(statuses, ['completed', 'failed', 'cancelled'])}`)
   lines.push(`- kinds: ${formatCounts(kinds, ['requirements', 'implementation', 'verification', 'review', 'repair', 'integration', 'work'])}`)
   lines.push(`- verdicts: ${formatCounts(verdicts, ['pass', 'needs_revision', 'reject'])}`)
-  if (open.length === 0) {
-    lines.push('- open work: none — every task reached a terminal status')
-  } else {
-    lines.push(`- open work: ${open.map((task) => `${cell(task.id)} (${cell(task.status)})`).join(', ')}`)
-  }
+  // Deliberately no "open work: none" here. This section holds counts the
+  // record actually proves; whether a team may declare delivery is decided by
+  // `canDeclareDelivery`, which this digest never evaluates. Task closure is
+  // reported under `## Tasks` instead, worded as task state.
   if (changedPaths.length === 0) {
     lines.push('- changed paths: none recorded')
   } else {
@@ -237,6 +236,18 @@ export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new D
     lines.push('| task | kind | status | assignee | flags |')
     lines.push('| --- | --- | --- | --- | --- |')
     lines.push(...team.tasks.map(taskLine))
+  }
+
+  // Task closure belongs to task state, not to delivery. A team can have every
+  // task terminal (1 failed, 5 cancelled, escalated) and still be blocked by
+  // open quality gates and unproven cancelled writes, so the neutral wording
+  // says out loud what a terminal status does not claim.
+  if (team.tasks.length > 0) {
+    if (open.length === 0) {
+      lines.push('', '- task status: every task reached a terminal status (completed, failed or cancelled); a terminal status is not a delivery verdict')
+    } else {
+      lines.push('', `- open work: ${open.map((task) => `${cell(task.id)} (${cell(task.status)})`).join(', ')}`)
+    }
   }
 
   const withFindings = team.tasks.filter((task) => (task.findings ?? []).length > 0)

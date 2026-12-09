@@ -55,6 +55,7 @@
 - 做法：`open work` 一行改成中性的"任务全部到达终态"，并且不放在 Delivery 小节；Delivery 小节只保留可核对的计数（tasks / kinds / verdicts / changed paths）。
 - 收益：消掉"终态 = 交付通过"这个误读。风险最低，改动面最小。
 - 代价：还是没回答"当时交付过没过"。
+- **状态：已实施（同一分支上的 `archive summary:` 提交）。** 落点：`src/archive-summary.ts:214-219` 的 Delivery 小节只剩四个计数，并留了注释说明交付判定交给 `canDeclareDelivery`、本摘要不评估；终态声明挪到 `## Tasks` 表后，措辞改成 `task status: every task reached a terminal status (completed, failed or cancelled); a terminal status is not a delivery verdict`。空团队不再出现任何 open work 字样。测试 `scripts/archive-summary.test.mjs` 新增一条「终态集合是任务状态、不是交付判定」（断言 Delivery 切片里没有任何 open work / terminal status 字样），并把空团队那条从 `assert.match(/open work: none/)` 改成 `assert.doesNotMatch(/open work/)`。变异验证：`lib/archive-summary.js` 换回旧版后这两条都挂。
 
 ### 选项 C：归档时跑一次审计，把结论冻结进快照
 
@@ -68,7 +69,7 @@
 
 ## 5. 倾向
 
-**先做 B，C 等有真实需求再立项。** 理由：
+**B 已做（见选项 B 末尾的状态行），C 等有真实需求再立项。** 理由：
 
 1. B 修的是确凿的误读，一条测试就能钉住，不需要任何新机制。
 2. C 的价值取决于"事后要不要回答当时的交付结论"。目前唯一一次需要回答这个问题的场景（`stage2-delivery-tails-1207`），答案是靠 git 历史 + `docs/team-delivery-stage2-delivery-tails-1207-2026-12-08.md` 的快照回答的，不需要 C。
