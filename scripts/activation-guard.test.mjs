@@ -128,3 +128,23 @@ test('apply() checks the guard before it installs anything', () => {
     'the guard must run before lazily injected surfaces are wired',
   )
 })
+
+test('the agentTeams service is offered only while the name is free', () => {
+  // A DSH build that ships its own Agent Teams service registers `agentTeams`
+  // first. Cordis `provide` is exclusive, and the loser is torn down whole —
+  // every tool and the `/agent-teams` command go with it (seen on 0.2.2-rc.1:
+  // `service "agentTeams" has been registered at <TeamService>`). The plugin
+  // must therefore keep working when the name is taken, which it does: nothing
+  // but this optional surface reads the service.
+  const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
+  const provideAt = source.indexOf("ctx.provide('agentTeams'")
+  assert.ok(provideAt > 0, 'the service must still be offered when the name is free')
+  const guardAt = source.indexOf("if (ctx.get('agentTeams') === undefined) {")
+  assert.ok(guardAt > 0, 'the claim must be guarded by a free-name check')
+  assert.ok(guardAt < provideAt, 'the guard must precede the provide call')
+  assert.equal(
+    source.split("ctx.provide('agentTeams'").length - 1,
+    1,
+    'exactly one provide call may claim the name',
+  )
+})
