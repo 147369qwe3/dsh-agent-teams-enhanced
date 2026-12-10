@@ -197,7 +197,8 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.21
 - 没有在图形界面里手动操作过本构建的工具按钮，没有跑真实模型的端到端团队流程。宿主侧验证只到 HTTP 路由与启动/卸载层。
 - `scripts/harness-model-benchmark.mjs` 的改动只做了身份层的纯脚本测试，真实模型基准没有跑。
 - 没有发布任何 tarball 或 registry 包；候选 tgz 只在本地。
-- 宿主构建依赖 `0.2.1-rc.2`，实际宿主 `0.2.2-rc.1`。`0.2.2-rc.3` 未验证。
+- 宿主构建依赖 `0.2.1-rc.2`（`devDependencies` 与 `compatibility.json` 的 `recommendedHost` 都锁它），本机实际运行的宿主是 `0.2.2-rc.1`。后者在 `compatibility.json` 里属 `supportedHosts` 的 `preview` 轨，装机、状态路由与 `doctor` 都在该版本上通过；真实模型的端到端流程仍未跑。`0.2.2-rc.3` 及更新版本未验证。
+  2026-12-10 复核：这两件事并存不是笔误。把 `recommendedHost` 直接改成 `0.2.2-rc.1` 会让 `scripts/release-metadata.mjs:27`「稳定版必须以推荐宿主为开发基线」与 25 个 `devDependencies` 打架，`scripts/release-metadata.test.mjs` 当场变红；要么连依赖一起升（有破坏 API 的风险），要么就维持「推荐版本 = 开发基线，实际运行版本 = 预览轨已验」。本构建取后者。
 - `scripts/harness-source-verify.mjs` 仍面向上游包身份，其成功结果不证明本构建可用。
 
 `scripts/verify.mjs` 与 `scripts/verify-package.mjs` 中原先断言“补丁里的包名等于包名”和“scoped 包必须公开”的两处，已按新形态改为：补丁插入行的包名等于 manifest 包名、补丁先禁用上游行、`files[]` 同时包含 `lib`、`cordis.patch.yml` 与 `templates`、私有包不得声明公开访问。这些是断言口径的修正，不是放宽。
