@@ -19,7 +19,8 @@
 - CI（`.23` 本身）：run `48778367389`（`2c6fc66`，attempt 1）一次全绿——两个静态 job、17 个 `Real Harness` 版本单元（含此前抖动的 `windows-latest` / `0.2.2-rc.1`）、`Complete compatibility gate` 全部 `success`。
 - CI（tag 指向的 `5c236a2`）：run `48781498049` attempt 1 红在 `Real Harness (windows-latest, 0.2.1-rc.3)`，`scripts/harness-runtime-verify.mjs:114` 抛 `Registry lacks coherent target @deepseek-ai/dsh-tool-fs@0.2.1-rc.3: HTTP 502`——npm registry 瞬断，同轮其余 20 个 job 全绿，瞬间复查该 URL 也是 200；重跑失败 job（attempt 2）**22 个 job 全绿**。所以这一红是外部基建抖动，不是插件缺陷。
 - CI 加固与第二轮：`84df451 fix(ci): retry transient registry failures when capturing the cohort` 给 `exactMetadata` 加了 3 次退避重试（2s/8s/20s），只重试传输错误 / 5xx / 429，404 与身份不符立即失败，每次重试都打日志。run `48795707281`（`84df451`，attempt 1）**22 个 job 全绿**。
-- CI（第二轮独立验证）：`669e917`（纯文档）run `48799181887` attempt 1 **22 个 job 全绿**；tag 最终指向的 `main` 头 `29f9273`（同样只动文档）run `48801777612` attempt 1 **22 个 job 全绿**。同一份 `lib/` 上连着三次独立全绿，达标「两轮都绿」。该脚本不在 `package.json` 的 `files` 里，不进 tarball。
+- CI（第二轮独立验证）：`669e917`（纯文档）run `48799181887` attempt 1 **22 个 job 全绿**；`29f9273`（纯文档）run `48801777612` attempt 1 **22 个 job 全绿**；`25ddcb1`（纯文档）run `48804039210` attempt 1 **22 个 job 全绿**。同一份 `lib/` 上连着四次独立全绿，达标「两轮都绿」。该脚本不在 `package.json` 的 `files` 里，不进 tarball。
+- tag `v0.1.30-enhanced.23` 跟着 `main` 头走：每次把交接/发布说明的 CI 记录补全都会产生新头、新头自己再跑一轮，所以这里只记到 `25ddcb1` 为止——之后只改文档的头不再逐轮写回，`lib/` 与 `2c6fc66` 始终零字节差异这一条不会变。
 - `.23` 产物：`%TEMP%\stage4-harness-candidate\local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz`，2,372,155 bytes，SHA-256 `3a05678d6a47812f85d3c352daa3b329e877edee34e9909e983c32550158ef5c`。包内 `release-notes/` 只到 `.22`（产物先冻结、说明后写，包无法携带自身说明），以包外 sha 为准。
 
 现状：
