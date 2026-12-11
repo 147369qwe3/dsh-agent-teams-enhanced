@@ -43,7 +43,7 @@ test('the local fork candidate is a private prerelease on the preview channel', 
   assert.equal(pkg.private, true, 'a tarball-only fork must not be publishable')
   assert.notEqual(pkg.publishConfig?.access, 'public', 'a private package cannot promise public access')
   assert.deepEqual(releaseMetadata(pkg), {
-    value: '0.1.30-enhanced.21', dist_tag: 'next', prerelease: true,
+    value: '0.1.30-enhanced.22', dist_tag: 'next', prerelease: true,
   })
   const leaking = { ...pkg, publishConfig: { ...pkg.publishConfig, access: 'public' } }
   assert.throws(() => releaseMetadata(leaking), /private package/)
