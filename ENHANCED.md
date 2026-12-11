@@ -62,7 +62,7 @@
 pnpm install --frozen-lockfile
 pnpm build
 pnpm pack
-dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.22.tgz
+dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz
 ```
 
 把 `web` 换成实际使用的 profile。安装后停止并重启该 profile 的 Harness 进程，再刷新浏览器。
@@ -109,7 +109,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.22
 
 `dev-general` 与 `code-review` 的协议文本已按实际实现改写：`kind=review` 必须填 `reviewedTaskId`，目标任务必须是同队未完成的 implementation/repair，依赖图里要有这条边，评审人不能是实现者本人，也不能出现在被评审任务的 `writeAuthors` 里。claim、reassign、完成三个阶段都会校验，不满足时当场拒绝，不再写成“团队纪律”。
 
-三份模板文件本身没有版本字段，`src/profiles.ts` 和 `src/index.ts` 里 `profiles` 的 zod schema 也不校验版本。宿主按 schema 校验的是 profile 的内容（成员、策略引用、任务契约），不比对插件版本，所以模板源自上游 `0.1.30`、构建版本是 `0.1.30-enhanced.22` 这件事不会让安装或激活失败。整套路径上唯一的版本断言在 `templates/validate.mjs:16`（`manifest.version === '0.1.30'`），它对着被检查包自己的 manifest 断言，所以那份上游文件保持原样没改，本构建另用 `scripts/template-profiles.test.mjs` 对同一批模板跑同样的检查。
+三份模板文件本身没有版本字段，`src/profiles.ts` 和 `src/index.ts` 里 `profiles` 的 zod schema 也不校验版本。宿主按 schema 校验的是 profile 的内容（成员、策略引用、任务契约），不比对插件版本，所以模板源自上游 `0.1.30`、构建版本是 `0.1.30-enhanced.23` 这件事不会让安装或激活失败。整套路径上唯一的版本断言在 `templates/validate.mjs:16`（`manifest.version === '0.1.30'`），它对着被检查包自己的 manifest 断言，所以那份上游文件保持原样没改，本构建另用 `scripts/template-profiles.test.mjs` 对同一批模板跑同样的检查。
 
 ## 消息来源身份
 
@@ -121,7 +121,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.22
 
 ## 版本与发布通道
 
-版本号 `0.1.30-enhanced.22` 由 `scripts/release-metadata.mjs` 解析：`enhanced` 后缀表示“派生自某个已发布上游版本的本地构建”，映射到预览通道 `next`，不会被当成稳定版。`0.1.16-dev.1`、`0.1.16-alpha.01`、末尾带换行的版本、`v0.1.16`、`0.1` 仍然照旧被判为非法。
+版本号 `0.1.30-enhanced.23` 由 `scripts/release-metadata.mjs` 解析：`enhanced` 后缀表示“派生自某个已发布上游版本的本地构建”，映射到预览通道 `next`，不会被当成稳定版。`0.1.16-dev.1`、`0.1.16-alpha.01`、末尾带换行的版本、`v0.1.16`、`0.1` 仍然照旧被判为非法。
 
 新增一条约束：`private: true` 的包不能声明 `publishConfig.access = "public"`。
 
@@ -170,7 +170,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.22
 - `node scripts/check-install-channel.test.mjs`：2 项通过，用随附 pnpm 11.28.5 完成真实 registry 解析（冷却期内选中旧版本、到期后选中新版本），并验证本构建的包名被当场拒绝。需要 `DESKTOP_PNPM_CLI`。
 - `node scripts/harness-artifact-identity.test.mjs`：5 项通过。
 - `node scripts/harness-validation.test.mjs`：13 项通过，含“每个必需场景逐项复核而非只看汇总标志”与“同一场景的重复运行被拒”。
-- `node scripts/readme-version.mjs`：输出 `README version references match 0.1.30-enhanced.22`。
+- `node scripts/readme-version.mjs`：输出 `README version references match 0.1.30-enhanced.23`。
 - `node scripts/cordis-patch.mjs --check`：输出补丁与 manifest 及三份模板一致。
 - `node scripts/verify-events.mjs`：9 项通过。mock loader 把 `@deepseek-ai/dsh-session` 换成只声明 3 类 harness 事件的桩，据此钉死「本 fork 的 12 类 `agent-teams/*` 事件在未识别 harness 上全部跳过、已识别事件照写、`session.append` 抛错不外泄、captain session 回退」，另有 `src/event-types.ts` 的 union 漂移守卫（V7）。
 - `node --test scripts/attempt-retention.test.mjs`：10 项通过（R1–R9 与 R9b）。R1 在修复前失败（attempt `2`、重复 dispatch），覆盖「唤醒后 attempt 号保留」；R3/R4/R5/R9/R9b 覆盖「空闲未完成 attempt 只通知一次」与 steer 成功/失败两种投递结局。

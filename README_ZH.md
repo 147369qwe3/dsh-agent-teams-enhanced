@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/distribution-private%20local%20build-B02A2A?style=flat-square" alt="私有本地构建，不对外发布">
-  <img src="https://img.shields.io/badge/version-0.1.30--enhanced.22-5B4CF0?style=flat-square" alt="版本 0.1.30-enhanced.22">
+  <img src="https://img.shields.io/badge/version-0.1.30--enhanced.22-5B4CF0?style=flat-square" alt="版本 0.1.30-enhanced.23">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0B7285?style=flat-square" alt="MIT 许可证"></a>
 </p>
 
@@ -31,7 +31,7 @@
 
 ## 版本更新
 
-当前构建是 `0.1.30-enhanced.22`：在上游 [v0.1.30 发布说明](./release-notes/v0.1.30.md) 之上叠加的本地增强层。上游那一版修复了 Harness `0.2.2-rc.2` 上的插件启用失败，适配了成员创建与消息，并避免了完成通知重复唤醒队长。推荐宿主仍是 Harness `0.2.1-rc.2`，属于 RC。测试范围见[兼容矩阵](./compatibility.json)。
+当前构建是 `0.1.30-enhanced.23`：在上游 [v0.1.30 发布说明](./release-notes/v0.1.30.md) 之上叠加的本地增强层。上游那一版修复了 Harness `0.2.2-rc.2` 上的插件启用失败，适配了成员创建与消息，并避免了完成通知重复唤醒队长。推荐宿主仍是 Harness `0.2.1-rc.2`，属于 RC。测试范围见[兼容矩阵](./compatibility.json)。
 
 增强层依次加了四项：激活前的工具冲突校验、构建期生成并禁用上游行的宿主补丁、三份合并进补丁的团队模板，以及把本构建名称写进消息来源的包装标识。[ENHANCED.md](./ENHANCED.md) 逐项记录了改动和对应证据。这个版本没有上游发布渠道：它以 tarball 分发；若真有需要，`dist-tag` 是 `next`。
 
@@ -51,18 +51,18 @@
 
 ## 安装与版本选择
 
-**推荐组合：DeepSeek Harness `0.2.1-rc.2` + `@local/dsh-agent-teams-enhanced@0.1.30-enhanced.22`。宿主仍为 RC 版本。**
+**推荐组合：DeepSeek Harness `0.2.1-rc.2` + `@local/dsh-agent-teams-enhanced@0.1.30-enhanced.23`。宿主仍为 RC 版本。**
 
 | 使用场景 | DeepSeek Harness | AgentTeams 增强构建 |
 | --- | --- | --- |
-| **推荐版本** | **`0.2.1-rc.2`** | **`0.1.30-enhanced.22`** |
-| 预览宿主 | `0.2.2-rc.2`、`0.2.2-rc.1`、`0.2.1-rc.3` | `0.1.30-enhanced.22` |
-| 上一推荐 RC | `0.2.1-rc.1`, `0.2.0-rc.2`, `0.1.7-rc.2` | `0.1.30-enhanced.22` |
-| 保留旧 RC | `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.5-rc.3` | `0.1.30-enhanced.22` |
-| 保留旧 RC | `0.1.2-rc.1` | `0.1.30-enhanced.22` |
-| 开发者测试 Alpha | `0.1.2-alpha.5` | `0.1.30-enhanced.22` |
-| 保留旧 Alpha | `0.1.2-alpha.2` | `0.1.30-enhanced.22` |
-| 其他可安装宿主 | `0.1.2-alpha.2` 及以上 | `0.1.30-enhanced.22` |
+| **推荐版本** | **`0.2.1-rc.2`** | **`0.1.30-enhanced.23`** |
+| 预览宿主 | `0.2.2-rc.2`、`0.2.2-rc.1`、`0.2.1-rc.3` | `0.1.30-enhanced.23` |
+| 上一推荐 RC | `0.2.1-rc.1`, `0.2.0-rc.2`, `0.1.7-rc.2` | `0.1.30-enhanced.23` |
+| 保留旧 RC | `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.5-rc.3` | `0.1.30-enhanced.23` |
+| 保留旧 RC | `0.1.2-rc.1` | `0.1.30-enhanced.23` |
+| 开发者测试 Alpha | `0.1.2-alpha.5` | `0.1.30-enhanced.23` |
+| 保留旧 Alpha | `0.1.2-alpha.2` | `0.1.30-enhanced.23` |
+| 其他可安装宿主 | `0.1.2-alpha.2` 及以上 | `0.1.30-enhanced.23` |
 
 CI 验证表中最后一行之前的精确宿主版本。安装器也接受达到最低版本要求的其他宿主。增强层只在离线环境中按这些宿主做过验证；这个构建没有跑过桌面端安装。
 
@@ -73,7 +73,7 @@ CI 验证表中最后一行之前的精确宿主版本。安装器也接受达�
 ```sh
 pnpm build
 pnpm pack
-dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.22.tgz
+dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz
 ```
 
 CLI 管理的安装可将 `web` 换成实际使用的 CLI profile。**安装后，停止并重新启动该 profile 的 Harness 进程，再刷新浏览器。** 安装插件不会自动升级宿主；Harness 的 `latest` 与插件的 `latest` 是两个独立渠道。

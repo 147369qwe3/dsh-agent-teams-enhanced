@@ -66,8 +66,29 @@ export function apply(ctx) {
     const mail = name => { const p = join(root, `stability/inbox/${name}.jsonl`); return existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []; };
     async function run(...items) {
       commands.push(...items);
-      captain.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Execute the authorized stability scenario commands.' }] }));
+      const arm = reason => {
+        if (reason) record({ event: 'stability-command-rearmed', reason, pending: commands.length });
+        captain.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Execute the authorized stability scenario commands.' }] }));
+      };
+      arm();
       await captain.agent.whenIdle();
+      // One captain step consumes exactly one queued command (see the adapter's
+      // commands.shift()). A followup that arrives while the captain is still
+      // closing a turn (a member report wake and this followup can land in two
+      // turns, and the cold-delivery step lands exactly there) can be absorbed
+      // by that turn and never reach the model. Waiting cannot recover an
+      // absorbed message, so re-arm while the queue still holds commands — the
+      // same "send it again" a person would do — and record every re-arm so the
+      // race stays visible in the trace instead of being swallowed. A command
+      // that is genuinely never executed still fails here, with the same
+      // message, once the bounded re-arms are spent.
+      for (let attempt = 0; commands.length > 0 && attempt < 5; attempt += 1) {
+        const deadline = Date.now() + 10_000;
+        while (commands.length > 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+        if (commands.length === 0) break;
+        await captain.agent.whenIdle();
+        arm(attempt === 0 ? 'followup absorbed while the captain closed a turn' : `queue still pending after ${attempt} bounded waits`);
+      }
       assert.equal(commands.length, 0, 'captain did not execute all scripted tools');
     }
     const cmd = (name, args = {}) => ({ name: `agent_teams_${name}`, args });
