@@ -52,5 +52,8 @@
 
 ## 6. 范围声明
 
-本轮只做了：读归档、读生成器、改生成器与测试、重出 5 份归档 summary、本文，以及把 `docs/stage-4-plan-2026-12-10.md:71-72` 的“14 条记录”口径改成代码实际的 10–11 条并写明“完整复跑缺失”。
-未做：未关闭任何 finding、未改历史账本、未跑 Harness、未改版本号、未提交。
+本轮只做了：读归档、读生成器、改生成器与测试、重出 5 份归档 summary、本文，以及把 `docs/stage-4-plan-2026-12-10.md:71-72` 的“14 条记录”口径改成代码实际的 10–11 条。
+
+2026-12-11 16:16 已补跑完整运行：候选包 sha256 `3a95cf45c110ecef53417c2df3e45bb4ea9a982cb0e4321ebcb9ee3d28aabc9c` 的 `result.json` 为 `passed: true`，`runs` 11 条全部通过（Windows、Node `v24.16.0`、Harness `0.2.1-rc.2`）；运行条件、逐条清单与未覆盖面见 `docs/stage-4-plan-2026-12-10.md:72`。补跑证明的是**当前候选**在**这一次环境**下 10–11 条可复现；它不改变归档当时声明超出证据这一事实，也不构成这三条 finding 的关闭依据 —— 关闭仍需 `docs/stage-1-requirements.md:71,125` 的合法 review，而新团队无法引用已归档团队的 finding：`lib/qg-create-completion.js:295-300` 要求 `resolves.taskId` 属于本团队任务、`attempt` 与目标一致、finding 出现在本团队 `findingHistory`/`findings` 中，`:314-316` 又限定 withdraw/supersede 只作用于本任务自身历史，因此「新开一个 review 团队去关旧团队 finding」这条路在代码层面走不通。
+
+未做：未关闭任何 finding、未改历史账本、未改版本号。
