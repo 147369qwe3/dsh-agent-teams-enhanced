@@ -108,14 +108,42 @@ async function command(argv, cwd, env, label, timeoutMs = 900000) {
     writeFileSync(join(report, label + '.stderr.log'), stderr);
     return { ...exit, timedOut, stdout, stderr };
 }
+const registryRetryDelaysMs = [2000, 8000, 20000];
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * A release run must report a product defect, not a registry hiccup. Retry
+ * transport errors, 5xx and 429 with a short backoff; fail immediately on a
+ * definitive answer (404, 401, identity mismatch), because retrying cannot make
+ * a missing version appear. Every retry is logged so a shaky registry stays
+ * visible in the job output instead of being silently smoothed over.
+ */
 async function exactMetadata(name) {
-    const response = await fetch(registry + '/' + encodeURIComponent(name) + '/' + version, { signal: AbortSignal.timeout(60000) });
-    if (!response.ok)
-        throw Error(`Registry lacks coherent target ${name}@${version}: HTTP ${response.status}`);
-    const pkg = await response.json();
-    if (pkg.name !== name || pkg.version !== version)
-        throw Error('Registry identity mismatch: ' + name);
-    return pkg;
+    const url = registry + '/' + encodeURIComponent(name) + '/' + version;
+    for (let attempt = 0; ; attempt += 1) {
+        const retryable = attempt < registryRetryDelaysMs.length;
+        let response;
+        try {
+            response = await fetch(url, { signal: AbortSignal.timeout(60000) });
+        }
+        catch (error) {
+            if (!retryable)
+                throw error;
+            console.error(`Registry request failed for ${name}@${version} (${error.message}); retry ${attempt + 1}/${registryRetryDelaysMs.length}`);
+            await delay(registryRetryDelaysMs[attempt]);
+            continue;
+        }
+        if (response.ok) {
+            const pkg = await response.json();
+            if (pkg.name !== name || pkg.version !== version)
+                throw Error('Registry identity mismatch: ' + name);
+            return pkg;
+        }
+        const transient = response.status >= 500 || response.status === 429;
+        if (!transient || !retryable)
+            throw Error(`Registry lacks coherent target ${name}@${version}: HTTP ${response.status}`);
+        console.error(`Registry returned HTTP ${response.status} for ${name}@${version}; retry ${attempt + 1}/${registryRetryDelaysMs.length}`);
+        await delay(registryRetryDelaysMs[attempt]);
+    }
 }
 async function collectCohort() {
     const packages = new Map(), pending = new Set(['@deepseek-ai/dsh']);

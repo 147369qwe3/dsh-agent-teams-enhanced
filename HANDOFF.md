@@ -17,6 +17,7 @@
 - 完整 Harness（不传 `--scenario`）在 `.23` 产物上 `result.json` `passed: true`，`runs` 11 条逐条通过（含 `stability`、两条 `-cold-restore`、`plugin-manager-install`），报告目录 `%TEMP%\stage4-m3-fullrun-20261211g`；本轮 `stability` 无重发记录。
 - CI：`14d19fc` 的 run `48768686596` 首次让 Ubuntu 与 Windows 两个静态 job 同时变绿，并第一次真正跑进 `Real Harness` 矩阵（17 个宿主版本单元，16 绿；唯一红 `0.2.2-rc.1` / `stability` 只重跑该 job 即全绿 ⇒ 抖动）。修复前发布历史里 8 次 CI 全红。
 - CI（`.23` 本身）：run `48778367389`（`2c6fc66`，attempt 1）一次全绿——两个静态 job、17 个 `Real Harness` 版本单元（含此前抖动的 `windows-latest` / `0.2.2-rc.1`）、`Complete compatibility gate` 全部 `success`。
+- CI（tag 指向的 `5c236a2`）：run `48781498049` attempt 1 红在 `Real Harness (windows-latest, 0.2.1-rc.3)`，`scripts/harness-runtime-verify.mjs:114` 抛 `Registry lacks coherent target @deepseek-ai/dsh-tool-fs@0.2.1-rc.3: HTTP 502`——npm registry 瞬断，同轮其余 20 个 job 全绿，瞬间复查该 URL 也是 200；重跑失败 job（attempt 2）**22 个 job 全绿**。所以这一红是外部基建抖动，不是插件缺陷。
 - `.23` 产物：`%TEMP%\stage4-harness-candidate\local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz`，2,372,155 bytes，SHA-256 `3a05678d6a47812f85d3c352daa3b329e877edee34e9909e983c32550158ef5c`。包内 `release-notes/` 只到 `.22`（产物先冻结、说明后写，包无法携带自身说明），以包外 sha 为准。
 
 现状：
@@ -30,6 +31,8 @@
 - 手工往归档账本追加 `resolved` 属于伪造批准事件，`docs/stage-1-requirements.md:71,125` 明令禁止。
 - `--prefer-online` 不是 `scripts/harness-runtime-verify.mjs` 的参数，传了会直接报 `Unknown or duplicate argument`。单场景复跑用 `--scenario stability`。
 - 旧报告目录 `%TEMP%\stage4-m3-t16-harness-0.2.1-rc.2` 已报废（runtime 里只有 `lib/types`，没有 `bin.js`/`package.json`）；跑测用全新 `--report-dir`，`--runtime-dir` 可以复用（`%TEMP%\stage4-m3-fullrun-20261211\runtime`）。
+- 下载 Actions job 日志不能直接 `curl api.github.com/.../jobs/<id>/logs` 拿正文：它返回 `302` + 一个带签名的临时地址，必须跟跳转（`curl -L` 或 `Accept: application/vnd.github+json` 后再请求 `location`），否则拿到 0 字节，看起来像 job 没日志。
+- 单个 `Real Harness` 单元红在 `Registry lacks coherent target ...: HTTP 502` 时不要急着改代码——那是 npm registry 瞬断，`scripts/harness-runtime-verify.mjs:114` 的 `exactMetadata` 在 `Promise.all` 批量取 16 个包元数据时没有 5xx 重试；重跑失败 job 即可（本次 attempt 2 全绿）。要给未来 CI 加固，可在 `exactMetadata` 里对 5xx 做 2–3 次退避重试。
 - 用 `Get-ChildItem -Recurse` 扫 harness 报告目录会因 session 目录名超 MAX_PATH 刷几十条 `DirIOError`，看起来像真失败；要读就直取 `$report\stability\stderr.log` 这类具体路径，或改用 node。
 - 用 7 位 sha 跟 GitHub API 返回的完整 sha 做 `-eq` 比较永远不匹配（白等 9 分钟）；比就用 `-like '14d19fc*'`。
 - **PowerShell 5.1 别碰中文文件**：`Get-Content`/`Set-Content` 按 ANSI(CP936) 解码再重编，会把 UTF-8 内容变成不可逆乱码（本次把两份归档 summary 弄坏过，只能从 `team.json` 用 `archiveSummaryMarkdown` 重生成）。批量改写一律用 node 脚本；`write` 工具写的是真 UTF-8，可以放心用。
