@@ -57,3 +57,18 @@
 2026-12-11 16:16 已补跑完整运行：候选包 sha256 `3a95cf45c110ecef53417c2df3e45bb4ea9a982cb0e4321ebcb9ee3d28aabc9c` 的 `result.json` 为 `passed: true`，`runs` 11 条全部通过（Windows、Node `v24.16.0`、Harness `0.2.1-rc.2`）；运行条件、逐条清单与未覆盖面见 `docs/stage-4-plan-2026-12-10.md:72`。补跑证明的是**当前候选**在**这一次环境**下 10–11 条可复现；它不改变归档当时声明超出证据这一事实，也不构成这三条 finding 的关闭依据 —— 关闭仍需 `docs/stage-1-requirements.md:71,125` 的合法 review，而新团队无法引用已归档团队的 finding：`lib/qg-create-completion.js:295-300` 要求 `resolves.taskId` 属于本团队任务、`attempt` 与目标一致、finding 出现在本团队 `findingHistory`/`findings` 中，`:314-316` 又限定 withdraw/supersede 只作用于本任务自身历史，因此「新开一个 review 团队去关旧团队 finding」这条路在代码层面走不通。
 
 未做：未关闭任何 finding、未改历史账本、未改版本号。
+
+## 处置决定（2026-12-11）：三条按「已知缺口、有意不关闭」处理
+
+不关闭的理由：关闭必须由**所属团队自己**的一条 `kind=review` 任务完成 —— `lib/qg-findings.js:104-118` 要求 `verdict=pass`、`reviewedTaskId`/`reviewedAttempt` 指向被评审实现、`reviewedArtifacts` 非空、`reviewedGaps` 为空，且 `resolves` 的 id/attempt/revision 逐项对上；而这两个团队已归档，新团队又无法引用其他团队的 finding（路径 A 的机器约束）。因此保持账本原样，把缺口与关闭条件写在这里。
+
+| Finding | 标的 | 为什么算已知 | 关闭需要的条件 |
+| --- | --- | --- | --- |
+| `T8-HARNESS-EXEC-CONDITIONS-001` | `docs/stage-4-plan-2026-12-10.md:70`（当时行号）未把 G1 冻结的 Harness 执行条件写进阶段计划：候选 tarball/构建输入、身份参数生成与传入、唯一 report-dir、候选 SHA-256、完整 `result.json` 留存 | 计划口径本轮已按代码实际改成 10–11 条，`docs/stage-4-plan-2026-12-10.md:72` 现写明运行条件（候选 sha256、身份五项、Node/Host 版本、cohort 295）与未覆盖面；11/11 补跑的报告留在 `%TEMP%\stage4-m3-fullrun-20261211` | 在 `stage4-finalization` 团队上开一条 `kind=review`，`reviewedTaskId` 指向 `t9`（或后续 `t11`）、attempt 一致、带 `reviewedArtifacts`、gaps 为空、`verdict=pass` |
+| `T10-HARNESS-IDENTITY-MATCH-001` | `docs/stage-4-plan-2026-12-10.md:71`（当时行号）未要求从完整 `result.json` 逐条核对 run 记录与本轮候选 artifact 身份、宿主版本及宿主匹配 | 同上；本轮 `result.json` 带 `pluginIdentity`、`artifactSha256`、`cohortCount`，逐条 run 均为候选身份 | 同上（同一团队、同一组绑定） |
+| `M3-T8-COVERAGE-ANOMALY-001` | `docs/stage-4-regression-evidence.md:7,20-29` 漏记 t8 之后的独立复核结果与 coverage 异常 | 缺失的 canonical ledger 声明已由生成器修复（提交 `d753379`），12 份不实声明里 5 份已重出、7 份已加更正注；2026-12-11 补跑给出 11/11 | 在 `stage-4-private-engineering` 团队上开一条 `kind=review` 并满足同一组绑定 |
+
+配套动作（只动文档与归档说明，不动账本）：
+- 两份归档 summary 各自在对应的 `... open` 行后加了一条「⚠ 2026-12-11 处置：按已知缺口记录，不做伪造关闭」。
+- 操作事故并已修复：第一次插入这条注记时，脚本在 PowerShell 5.1 下用 `Get-Content`/`Set-Content` 读写，把 `stage4-finalization` 与 `stage-4-private-engineering` 两份 summary 的中文按 ANSI 解码后重新编码，造成不可逆的乱码。两份文件已用 `lib/archive-summary.js` 的 `archiveSummaryMarkdown(team, archivedAt)` 从各自 `team.json` 重新生成（archivedAt 取原文头部的 `2026-12-10T13:15:21.901Z` 与 `2026-12-10T10:40:02.382Z`），生成后逐行核对：三条 finding 的行号、账本声明行、注记位置与事故前一致，其余 14 份 summary 未受波及（BOM / CRLF / U+FFFD 均为 0）。权威记录 `team.json` 与 `finding-dispositions.jsonl` 全程未被修改。
+- 不往 `finding-dispositions.jsonl` 追加 `resolved`、也不追加 `defer-note`/`risk-acceptance-note`：后者由 `lib/qg-findings.js:56-58` 在评审时写入，且 `:88-119` 仍把它算作未解决，手工补写既不合法也达不到关闭效果。
