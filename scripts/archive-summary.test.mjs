@@ -199,6 +199,24 @@ test('AC-3: the archive summary names the archive id and canonical ledger instea
   assert.ok(text.length <= 24_000)
 })
 
+/**
+ * Real case: `stage4-t8-formal-close` ran a clean quality chain and recorded no
+ * findings, so no `finding-dispositions.jsonl` was ever written — yet its summary
+ * promised one "next to this summary" as authoritative. Anyone auditing that archive
+ * follows the promise and finds nothing, which reads as a deleted ledger.
+ */
+test('archive summary: names no finding ledger when the team recorded none', () => {
+  const text = archiveSummaryMarkdown(teamState([
+    task('t2', 'completed', 'implementation', {
+      attempt: 1,
+      findings: [{ id: 'F1', severity: 'medium', problem: 'carried over', requiredFix: 'fix it' }],
+    }),
+  ]))
+  assert.match(text, /canonical team record: `archive\/d\/team\.json`/u)
+  assert.doesNotMatch(text, /canonical finding ledger/u)
+  assert.doesNotMatch(text, /^## Finding disposition history/mu)
+})
+
 /** Minimal real tool host, the same shape the quality-gate suites use. */
 function runtime(workspace) {
   const definitions = new Map()
