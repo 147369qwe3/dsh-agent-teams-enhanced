@@ -53,6 +53,7 @@ jobs:
         run: |
           pnpm typecheck
           pnpm build
+          pnpm verify:coverage
           pnpm verify
           node --test scripts/harness-runtime-platform.test.mjs
           node --test scripts/fixtures/harness-model-case.test.mjs scripts/fixtures/harness-complex-case.test.mjs scripts/fixtures/harness-benchmark-scope.test.mjs
@@ -102,6 +103,7 @@ jobs:
         run: |
           pnpm typecheck
           pnpm build
+          pnpm verify:coverage
           pnpm verify
           node --test scripts/harness-runtime-platform.test.mjs
           node --test scripts/fixtures/harness-model-case.test.mjs scripts/fixtures/harness-complex-case.test.mjs scripts/fixtures/harness-benchmark-scope.test.mjs

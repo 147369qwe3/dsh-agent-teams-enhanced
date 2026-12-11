@@ -48,8 +48,7 @@ goal-loop 正好补在脚下：我们管"步骤按契约做完"，它管"目标�
 **接入现状（实测）**
 - v0.13.0 的完成拦截器**已经认识我们的工具名** `agent_teams_update_task(status:'completed')`，
   拦截模式开箱即用，几乎零代码
-- 它的派工/收编（staff/collect/dispatch）依赖 `ctx.get('agentTeams')` 服务，我们没暴露 →
-  这些功能目前退化成建议。要打通需在 index.ts 加一个小服务适配器
+- **更新（2026-12-11）**：为避免与宿主同名服务冲突，本插件的只读成员/任务视图改发在私有键 `agentTeamsEnhanced`；原生服务键 `agentTeams` 保留给宿主。本地 goal-loop 构建仍读取 `agentTeams`，尚未改为消费私有视图，也未验证已部署接通。私有视图本身不含 `createTask` / `updateTask` / `spawnTeammate`，因此不能据此声称派工或编队可用。
 - ~~我们之前打的 3 个补丁（INVALID_TOOL_OUTPUT 修复）只在安装副本里，本地仓库是原版——
   重装会丢，**先把补丁移植进本地仓库**~~
   **已核销（2026-12-09）**：这条前提过期了。`D:\dsh开发\dsh-goalloop-agentteams` 的 gen2

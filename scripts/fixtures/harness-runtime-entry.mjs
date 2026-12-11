@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fixtureIdentity, teamFile } from './fixture-identity.mjs';
 const identity = fixtureIdentity();
+const { TEAM_TOOL_NAMES } = await import(new URL('./tool-names.js', import.meta.resolve(identity.packageName)));
+const expectedTeamTools = [...TEAM_TOOL_NAMES].sort();
 export const name = 'runtime-lab-progressive-entry';
 export const inject = ['agents', 'sessions', 'commands', 'systemPrompt', 'tools'];
 export function apply(ctx) {
@@ -28,7 +30,8 @@ export function apply(ctx) {
             agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }));
             await agent.whenIdle();
         };
-        const teamNames = async agent => (await ctx.systemPrompt.assemble({ agent, scope: agent })).tools.map(t => t.name).filter(n => n.startsWith('agent_teams_'));
+        const teamNames = async agent => (await ctx.systemPrompt.assemble({ agent, scope: agent })).tools.map(t => t.name).filter(n => n.startsWith('agent_teams_')).sort();
+        const sameTeamTools = toolNames => toolNames.filter(n => n.startsWith('agent_teams_')).sort();
         const measure = async (agent, role) => {
             const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent });
             const teamTools = assembly.tools.filter(t => t.name.startsWith('agent_teams_'));
@@ -44,7 +47,7 @@ export function apply(ctx) {
             'ENTRY_NO_ACTIVATION: Do not use AgentTeams; answer directly.',
             'ENTRY_NO_ACTIVATION: Translate this quote: "use AgentTeams to research this".',
         ]) await send(ordinary.agent, text);
-        assert.equal((await teamNames(ordinary.agent)).length, 14);
+        assert.deepEqual(await teamNames(ordinary.agent), expectedTeamTools, 'Ordinary turns must retain the identity package AgentTeams tool set');
         assert.equal(existsSync(teamFile(ordinary.cwd, identity, 'runtime-lab')), false);
         const cases = [
             ['natural', 'Use AgentTeams to plan this task.', false],
@@ -69,15 +72,15 @@ export function apply(ctx) {
             assert.equal(staged.members.length, 1);
             assert.ok(staged.members.every(m => !m.id));
             const requests = trace().filter(x => x.event === 'request' && !x.purpose && x.sessionId === agent.id).slice(label === 'natural' ? 30 : 0);
-            assert.equal(requests[0].toolNames.filter(n => n.startsWith('agent_teams_')).length, 14);
+            assert.deepEqual(sameTeamTools(requests[0].toolNames), expectedTeamTools, `${label}: first request changed the runtime AgentTeams tool set`);
             const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent });
             assert.match(assembly.sections.find(s => s.name === identity.usageSection)?.text ?? '', /Tasks carry attempt_id/);
             assert.doesNotMatch(requests[1].lastToolText, /"instructions":/);
             assert.equal(requests[1].called[0], 'agent_teams_create');
             assert.ok(requests.every(request => !request.toolNames.includes('agent_teams_open')));
-            assert.equal(requests[1].toolNames.filter(n => n.startsWith('agent_teams_')).length, 14);
-            if (input.startsWith('/')) assert.match(requests[0].userText, /Inspect existing team state with agent_teams_status/);
-            assert.equal((await teamNames(ordinary.agent)).length, 14);
+            assert.deepEqual(sameTeamTools(requests[1].toolNames), expectedTeamTools, `${label}: subsequent request changed the runtime AgentTeams tool set`);
+            if (command) assert.ok(requests[0].userMessages.some(message => /Inspect existing team state with agent_teams_status when needed/.test(message)), `${label}: command activation directive was not included in the user messages`);
+            assert.deepEqual(await teamNames(ordinary.agent), expectedTeamTools, `${label}: the runtime AgentTeams tool set changed across sessions`);
             await measure(agent, label.startsWith('profile') ? 'captain-profile' : 'captain');
             await send(agent, 'REOPEN_ENTRY: inspect the existing AgentTeams plan.');
             assert.equal(readFileSync(statePath, 'utf8'), before);

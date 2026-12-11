@@ -1,6 +1,7 @@
 /**
- * The `agentTeams` service that other host plugins look up with
- * `ctx.get('agentTeams')`.
+ * The enhanced fork's read-only board service, published under a private
+ * Cordis key so it can coexist with DSH's native `agentTeams` service.
+ * Host plugins that consume this private surface use `ctx.get('agentTeamsEnhanced')`.
  *
  * goal-loop is the first consumer: it reads the board through
  * `tryMembership` / `listTasks` / `listMembers` and used to degrade to advice
@@ -18,12 +19,17 @@
  *
  * @module dsh-agent-teams-enhanced/service
  */
+import type { Context } from '@deepseek-ai/cordis';
 import type { TeamMember, TeamTask } from './types.ts';
+/** Private Cordis service key; deliberately distinct from DSH's native `agentTeams`. */
+export declare const AGENT_TEAMS_SERVICE_KEY = "agentTeamsEnhanced";
 /** What the service needs from the plugin configuration. */
 export interface AgentTeamsServiceConfig {
     /** State directory name relative to the workspace (`.agent-teams-enhanced`). */
     stateDir: string;
 }
+/** Publish this fork's read-only board on its private service key. */
+export declare function provideAgentTeamsService(ctx: Context, config: AgentTeamsServiceConfig): () => void;
 /** `team_task_*`-shaped view of one task, for foreign readers. */
 export interface ServiceTaskView {
     readonly id: string;

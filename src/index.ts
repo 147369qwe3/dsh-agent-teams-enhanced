@@ -48,7 +48,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectArchivedTeamsActivity, collectTeamsActivity } from './snapshot.ts'
 import { findTeamByCaptain, readTeamSync } from './state.ts'
-import { createAgentTeamsService } from './service.ts'
+import { provideAgentTeamsService } from './service.ts'
 import { leadIdentityOfAsync } from './lineage.ts'
 import { formatProfilesForPrompt, type TeamProfileConfig } from './profiles.ts'
 import { parseToolPolicies, type MemberToolPolicy } from './tool-policies.ts'
@@ -315,22 +315,11 @@ export function apply(ctx: Context, config: Config): void {
 
   const agentTeamsRuntime = registerAgentTeamsTools(ctx, resolved)
 
-  // Read-only `agentTeams` service for host plugins (goal-loop reads the board
-  // through it). The surface answers empty when the caller is not in a running
-  // team, so another plugin may simply feel for it. Writes are deliberately
-  // not provided — see src/service.ts.
-  //
-  // The name is not ours to claim. A DSH build that ships its own Agent Teams
-  // service registers `agentTeams` first; Cordis `provide` is exclusive, and
-  // the loser does not lose just the name — its whole fiber is torn down, so
-  // the tool set and the `/agent-teams` command go with it (observed on
-  // 0.2.2-rc.1: `service "agentTeams" has been registered at <TeamService>`).
-  // Offering it only while the name is still free keeps this plugin mountable
-  // next to a native one: every tool above resolves `agentTeamsRuntime`
-  // directly and no command reads this service.
-  if (ctx.get('agentTeams') === undefined) {
-    ctx.provide('agentTeams', createAgentTeamsService({ stateDir: resolved.stateDir }))
-  }
+  // Publish this fork's read-only board on a private key. The host owns the
+  // native `agentTeams` service, whose API and lifecycle are independent of
+  // this optional goal-loop surface; a unique key avoids order-dependent
+  // Cordis registration conflicts. The service disposer belongs to this fiber.
+  provideAgentTeamsService(ctx, { stateDir: resolved.stateDir })
   installTeamCapabilities(ctx, {
     stateDir: resolved.stateDir,
     isPendingMember: agentTeamsRuntime.isPendingMember,

@@ -44,10 +44,14 @@ async function verifyWorkspaceAudit(baseUrl, cookie, captainSessionId) {
     fs.utimesSync(file, old, old);
     const stats = fs.statSync(file), now = Date.now();
     const team = {
-        id: 'audit-336', name: 'audit-336', captainSessionId, createdAt: now, taskSeq: 2, members: [],
+        id: 'audit-336', name: 'audit-336', captainSessionId, createdAt: now, taskSeq: 2,
+        members: [
+            { id: 'audit-author-session', name: 'engineer', role: 'engineer', joinedAt: now, status: 'idle' },
+            { id: 'audit-reviewer-session', name: 'reviewer', role: 'reviewer', joinedAt: now, status: 'idle' },
+        ],
         tasks: [
-            { id: 't1', subject: 'Generate mask', kind: 'implementation', status: 'completed', dependencies: [], createdAt: now, updatedAt: now, attempt: 1, objective: 'Generate mask', inScope: ['audit-336/'], verify: ['generate mask'], acceptance: ['mask exists'], changedPaths: [path], acceptanceResults: [{ criterion: 'mask exists', status: 'passed' }], commandsRun: [{ command: 'generate mask', status: 'passed', exitCode: 0 }] },
-            { id: 't2', subject: 'Review mask', kind: 'review', status: 'completed', dependencies: ['t1'], createdAt: now, updatedAt: now, attempt: 1, verdict: 'pass', reviewedTaskId: 't1', reviewedAttempt: 1, objective: 'Review mask', acceptance: ['no blockers'], reviewedArtifacts: [{ path, present: true, sha256: sha256(bytes), size: bytes.length, mtimeMs: stats.mtimeMs }], reviewedScope: ['audit-336/'] },
+            { id: 't1', subject: 'Generate mask', kind: 'implementation', status: 'completed', dependencies: [], assignee: 'engineer', writeAuthors: ['engineer'], writeAuthorsComplete: true, createdAt: now, updatedAt: now, attempt: 1, objective: 'Generate mask', inScope: ['audit-336/'], verify: ['generate mask'], acceptance: ['mask exists'], changedPaths: [path], acceptanceResults: [{ criterion: 'mask exists', status: 'passed' }], commandsRun: [{ command: 'generate mask', status: 'passed', exitCode: 0 }] },
+            { id: 't2', subject: 'Review mask', kind: 'review', status: 'completed', dependencies: ['t1'], assignee: 'reviewer', createdAt: now, updatedAt: now, attempt: 1, verdict: 'pass', reviewedTaskId: 't1', reviewedAttempt: 1, objective: 'Review mask', acceptance: ['no blockers'], acceptanceResults: [{ criterion: 'no blockers', status: 'passed' }], reviewedArtifacts: [{ path, present: true, sha256: sha256(bytes), size: bytes.length, mtimeMs: stats.mtimeMs }], reviewedScope: ['audit-336/'] },
         ],
     };
     const dir = join(process.cwd(), identity.stateDir, team.id);
