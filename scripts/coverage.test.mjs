@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   COVERAGE_BASELINE_SOURCE_FILES,
   COVERAGE_FLOORS,
@@ -65,5 +67,10 @@ test('coverage run requires a passing test process and a complete report', () =>
 })
 
 test('test paths are normalized to the same POSIX form used by exclusions', () => {
-  assert.equal(relativeTestPath('D:\\dsh开发\\agent-teams-plugin\\scripts\\x.test.mjs'), 'scripts/x.test.mjs')
+  // Derive the root from this file instead of hardcoding a machine-specific
+  // one: relativeTestPath measures against the checkout it is running in, so a
+  // literal D:\...\agent-teams-plugin path passes only on the author's disk and
+  // fails on every CI runner.
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  assert.equal(relativeTestPath(join(root, 'scripts', 'x.test.mjs')), 'scripts/x.test.mjs')
 })

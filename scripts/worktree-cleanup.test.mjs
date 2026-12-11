@@ -230,10 +230,12 @@ test('an unreadable copy root is reported as failed, not as a missing directory'
 // win32LongPath 的三种形态都要对：已带前缀的原样返回、UNC 换成 `\\?\UNC\`、普通
 // 绝对路径补 `\\?\`。写成字符串拼接的话 UNC 前缀会双写 `\\?\` 而整个失效。
 test('win32LongPath prefixes plain, UNC and already-prefixed paths correctly', () => {
-  const plain = resolve(tmpdir(), 'a')
-  assert.equal(win32LongPath(plain), `\\\\?\\${plain}`)
-  assert.equal(win32LongPath(`\\\\?\\${plain}`), `\\\\?\\${plain}`)
+  // Win32 literals on purpose: the function must not lean on the host's path
+  // rules, so this assertion has to pass on a Linux runner too.
+  assert.equal(win32LongPath('C:\\work\\a'), '\\\\?\\C:\\work\\a')
+  assert.equal(win32LongPath('\\\\?\\C:\\work\\a'), '\\\\?\\C:\\work\\a')
   assert.equal(win32LongPath('\\\\server\\share\\x'), '\\\\?\\UNC\\server\\share\\x')
+  assert.equal(win32LongPath('C:/work/a'), '\\\\?\\C:\\work\\a')
 })
 
 // 首次 rm 失败后要能用长路径形态把深尾巴清掉（这正是 0.5-1.6 GB 残留的现场）。
