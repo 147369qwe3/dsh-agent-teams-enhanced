@@ -16,6 +16,7 @@
 - `pnpm verify` 全链 `VERIFY_EXIT=0`（在本轮 `%TEMP%\stage4-verify-20261211g.log`）。
 - 完整 Harness（不传 `--scenario`）在 `.23` 产物上 `result.json` `passed: true`，`runs` 11 条逐条通过（含 `stability`、两条 `-cold-restore`、`plugin-manager-install`），报告目录 `%TEMP%\stage4-m3-fullrun-20261211g`；本轮 `stability` 无重发记录。
 - CI：`14d19fc` 的 run `48768686596` 首次让 Ubuntu 与 Windows 两个静态 job 同时变绿，并第一次真正跑进 `Real Harness` 矩阵（17 个宿主版本单元，16 绿；唯一红 `0.2.2-rc.1` / `stability` 只重跑该 job 即全绿 ⇒ 抖动）。修复前发布历史里 8 次 CI 全红。
+- CI（`.23` 本身）：run `48778367389`（`2c6fc66`，attempt 1）一次全绿——两个静态 job、17 个 `Real Harness` 版本单元（含此前抖动的 `windows-latest` / `0.2.2-rc.1`）、`Complete compatibility gate` 全部 `success`。
 - `.23` 产物：`%TEMP%\stage4-harness-candidate\local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz`，2,372,155 bytes，SHA-256 `3a05678d6a47812f85d3c352daa3b329e877edee34e9909e983c32550158ef5c`。包内 `release-notes/` 只到 `.22`（产物先冻结、说明后写，包无法携带自身说明），以包外 sha 为准。
 
 现状：
