@@ -18,7 +18,8 @@
 - CI：`14d19fc` 的 run `48768686596` 首次让 Ubuntu 与 Windows 两个静态 job 同时变绿，并第一次真正跑进 `Real Harness` 矩阵（17 个宿主版本单元，16 绿；唯一红 `0.2.2-rc.1` / `stability` 只重跑该 job 即全绿 ⇒ 抖动）。修复前发布历史里 8 次 CI 全红。
 - CI（`.23` 本身）：run `48778367389`（`2c6fc66`，attempt 1）一次全绿——两个静态 job、17 个 `Real Harness` 版本单元（含此前抖动的 `windows-latest` / `0.2.2-rc.1`）、`Complete compatibility gate` 全部 `success`。
 - CI（tag 指向的 `5c236a2`）：run `48781498049` attempt 1 红在 `Real Harness (windows-latest, 0.2.1-rc.3)`，`scripts/harness-runtime-verify.mjs:114` 抛 `Registry lacks coherent target @deepseek-ai/dsh-tool-fs@0.2.1-rc.3: HTTP 502`——npm registry 瞬断，同轮其余 20 个 job 全绿，瞬间复查该 URL 也是 200；重跑失败 job（attempt 2）**22 个 job 全绿**。所以这一红是外部基建抖动，不是插件缺陷。
-- CI 加固与第二轮：`84df451 fix(ci): retry transient registry failures when capturing the cohort` 给 `exactMetadata` 加了 3 次退避重试（2s/8s/20s），只重试传输错误 / 5xx / 429，404 与身份不符立即失败，每次重试都打日志。run `48795707281`（`84df451`，attempt 1）**22 个 job 全绿**，与 attempt 2 一起构成「两轮都绿」。该脚本不在 `package.json` 的 `files` 里，不进 tarball。
+- CI 加固与第二轮：`84df451 fix(ci): retry transient registry failures when capturing the cohort` 给 `exactMetadata` 加了 3 次退避重试（2s/8s/20s），只重试传输错误 / 5xx / 429，404 与身份不符立即失败，每次重试都打日志。run `48795707281`（`84df451`，attempt 1）**22 个 job 全绿**。
+- CI（最终 tag 指向的 `669e917`，纯文档改动）：run `48799181887` attempt 1 **22 个 job 全绿**。至此 tag 所在 sha 上连着两次独立全绿（`84df451` 与 `669e917`），达标「两轮都绿」。该脚本不在 `package.json` 的 `files` 里，不进 tarball。
 - `.23` 产物：`%TEMP%\stage4-harness-candidate\local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz`，2,372,155 bytes，SHA-256 `3a05678d6a47812f85d3c352daa3b329e877edee34e9909e983c32550158ef5c`。包内 `release-notes/` 只到 `.22`（产物先冻结、说明后写，包无法携带自身说明），以包外 sha 为准。
 
 现状：
