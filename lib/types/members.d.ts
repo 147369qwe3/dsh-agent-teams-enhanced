@@ -111,12 +111,7 @@ export interface MemberSelectionRuntime {
     /** Make one selection visible while Harness materializes the fresh child. */
     withPending<T>(parentSessionId: string, label: string, selection: MemberLlmSelection, operation: () => Promise<T>, setup?: TeamMember['runtimeSetup']): Promise<T>;
 }
-/**
- * Validate a resolved roster against every provider catalog before any child
- * session is created. Catalogs are advisory when empty (some adapters accept
- * dynamic model ids), but a non-empty catalog is authoritative enough to
- * catch a typo that would otherwise boot a child and fail on its first turn.
- */
+/** Revalidate exact routes before durable approval; catalogs never veto a resolver. */
 export declare function validateMemberLlmSelections(ctx: Context, selections: readonly MemberLlmSelection[], signal?: AbortSignal): Promise<void>;
 export declare function isFallbackFailureCode(code: string): boolean;
 /** Pure state transition used by the request-error handler and TDD tests. */
@@ -209,8 +204,8 @@ export declare function failMemberOpenAttempt(ctx: Context, stateRoot: string, t
  * the target model before a child is created.
  *
  * A configured `memberModel` is a route preference, not a blind model-id
- * override: it is paired with `memberLlmProvider` (or its own `provider/model`
- * form) when configured, and when only a bare model id is configured it is
+ * override: it is paired with the separate `memberLlmProvider` field when
+ * configured, and when only a bare model id is configured it is
  * adopted by the captain's provider only if that provider actually advertises
  * it. Otherwise the catalog decides: exactly one advertising provider wins,
  * none or several produce an actionable error listing them (issue #189). A

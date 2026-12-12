@@ -13,6 +13,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { resolveConfiguredModelOwner, resolveExactRoute } from './model-directory.ts'
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
 // Declaration merge only: makes ctx.subagents visible.
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
@@ -151,32 +152,13 @@ export interface MemberSelectionRuntime {
   ): Promise<T>
 }
 
-/**
- * Validate a resolved roster against every provider catalog before any child
- * session is created. Catalogs are advisory when empty (some adapters accept
- * dynamic model ids), but a non-empty catalog is authoritative enough to
- * catch a typo that would otherwise boot a child and fail on its first turn.
- */
+/** Revalidate exact routes before durable approval; catalogs never veto a resolver. */
 export async function validateMemberLlmSelections(
   ctx: Context,
   selections: readonly MemberLlmSelection[],
   signal?: AbortSignal,
 ): Promise<void> {
-  const catalogs = new Map<string, Awaited<ReturnType<typeof ctx.llm.listModels>>>()
-  for (const selection of selections) {
-    if (signal?.aborted === true) throw signal.reason ?? new Error('member model validation was cancelled')
-    let catalog = catalogs.get(selection.provider)
-    if (catalog === undefined) {
-      catalog = await ctx.llm.listModels(selection.provider)
-      catalogs.set(selection.provider, catalog)
-    }
-    if (catalog.length === 0 || catalog.some((model) => model.id === selection.model)) continue
-    const available = catalog.map((model) => model.id).join(', ')
-    throw new Error(
-      `unknown member model "${selection.model}" for provider "${selection.provider}"`
-      + `${available === '' ? '' : ` (available: ${available})`}`,
-    )
-  }
+  for (const selection of selections) await resolveExactRoute(ctx, selection, signal)
 }
 
 const MEMBER_LABEL_PREFIX = 'agent-teams:'
@@ -484,8 +466,8 @@ function modelSelection(selection: MemberLlmSelection): ModelSelection {
  * the target model before a child is created.
  *
  * A configured `memberModel` is a route preference, not a blind model-id
- * override: it is paired with `memberLlmProvider` (or its own `provider/model`
- * form) when configured, and when only a bare model id is configured it is
+ * override: it is paired with the separate `memberLlmProvider` field when
+ * configured, and when only a bare model id is configured it is
  * adopted by the captain's provider only if that provider actually advertises
  * it. Otherwise the catalog decides: exactly one advertising provider wins,
  * none or several produce an actionable error listing them (issue #189). A
@@ -545,10 +527,10 @@ export async function resolveMemberLlmSelection(
   }
   // Only a bare configured `memberModel` may have its owner resolved from the
   // catalogs. A named provider (explicit or configured) is authoritative — a
-  // model it does not advertise is a hard error, never a silent switch — and a
+  // model is checked by the exact resolver, never silently switched — and a
   // model the caller named keeps that caller's route.
   const provider = composed.derivedProvider
-    ? await resolveMemberModelOwner(ctx, currentProvider, composed.model.value, signal)
+    ? await resolveConfiguredModelOwner(ctx, currentProvider, composed.model.value, signal)
     : composed.provider.value
 
   // Effort ids belong to one exact provider/model capability. Preserve the
@@ -564,18 +546,9 @@ export async function resolveMemberLlmSelection(
     : explicitEffort === 'default'
       ? undefined
       : ReasoningEffortId(explicitEffort)
-  let resolved: Awaited<ReturnType<typeof ctx.llm.resolveCallConfig>>
-  try {
-    resolved = await ctx.llm.resolveCallConfig({
-      provider,
-      model,
-      ...reasoningEffort === undefined
-        ? {}
-        : { reasoningEffort },
-    }, signal)
-  } catch (error: unknown) {
-    throw new Error(describeMemberRouteFailure(provider, model, error), { cause: error })
-  }
+  const { route: resolved } = await resolveExactRoute(ctx, {
+    provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort: String(reasoningEffort) },
+  }, signal)
   return {
     provider: resolved.provider,
     model: resolved.model,
@@ -584,59 +557,6 @@ export async function resolveMemberLlmSelection(
       : { reasoningEffort: String(resolved.reasoningEffort) },
     ...fallback === undefined ? {} : { fallback },
   }
-}
-
-/**
- * Pick the provider that owns a configured bare model id when the captain's
- * provider does not advertise it. Only an unambiguous owner is accepted: zero
- * advertising providers and several advertising providers both fail with the
- * catalog, because guessing between real providers changes which account and
- * quota the user's members run on (issue #189).
- * @returns the resolved provider id.
- */
-async function resolveMemberModelOwner(
-  ctx: Context,
-  captainProvider: string,
-  model: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  // Enumeration is optional: an adapter that cannot list its providers must not
-  // turn a resolvable route into a crash. Such a route keeps the captain's
-  // provider and lets the durable adapter report the real failure.
-  const listProviders = ctx.llm.listProviders
-  if (typeof listProviders !== 'function') return captainProvider
-  const owners: string[] = []
-  for (const provider of listProviders.call(ctx.llm)) {
-    if (signal?.aborted === true) throw signal.reason ?? new Error('member model resolution was cancelled')
-    const catalog = await ctx.llm.listModels(provider.id)
-    if (catalog.length === 0) continue
-    if (catalog.some((candidate) => candidate.id === model)) owners.push(provider.id)
-  }
-  if (owners.includes(captainProvider)) return captainProvider
-  if (owners.length === 1) return owners[0]!
-  if (owners.length === 0) {
-    throw new Error(
-      `no configured provider advertises the member model "${model}".`
-      + ` The captain's provider "${captainProvider}" does not serve it either.`
-      + ' Name the owner explicitly with memberLlmProvider, or pass provider + model to agent_teams_add_member.',
-    )
-  }
-  throw new Error(
-    `the member model "${model}" is advertised by ${owners.length} providers (${owners.join(', ')}),`
-    + ' so its owner is ambiguous. Name it explicitly with memberLlmProvider, or pass provider + model to agent_teams_add_member.',
-  )
-}
-
-/** Turn a raw adapter failure into an actionable, route-naming error. */
-function describeMemberRouteFailure(provider: string, model: string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code: unknown }).code) : ''
-  const hint = code === 'UNKNOWN_MODEL' || code === 'NO_ADAPTER' || code === 'INVALID_CONFIG'
-    ? ` The member route was composed from the captain's session and the plugin configuration;`
-      + ' set memberLlmProvider when the configured member model belongs to a'
-      + " different provider than the captain's session."
-    : ''
-  return `cannot use the member LLM route "${provider}/${model}": ${message}${code === '' ? '' : ` (code ${code})`}.${hint}`
 }
 
 /**

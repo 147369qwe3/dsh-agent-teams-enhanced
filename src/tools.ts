@@ -27,6 +27,7 @@ import { type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
+import { registerListModelsTool } from './tool-list-models.ts'
 import { registerPreflightDiscussTool } from './tool-preflight-discuss.ts'
 import { registerCreateTool } from './tool-create.ts'
 import { registerEditPlanTool } from './tool-edit-plan.ts'
@@ -144,7 +145,11 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           const selection = await resolveMemberLlmSelection(ctx, captain, {
             provider: mutation.provider,
             model: mutation.model,
-            reasoningEffort: trimmedOptional(mutation.reasoningEffort),
+            reasoningEffort: mutation.reasoningEffort == null
+              ? mutation.provider === member.provider && mutation.model === member.model
+                ? member.reasoningEffort ?? 'default'
+                : 'default'
+              : trimmedOptional(mutation.reasoningEffort),
             fallback: member.fallback,
           }, signal)
           member.role = trimmedOptional(mutation.role)
@@ -355,6 +360,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   }
 
   const env = { ctx, config, auditor, scheduler, dispatchMember, updatePlanBatch, updateStagedPlanBatch, updateStagedPlan, approveStagedTeam, continueStagedPlanning, discardStagedTeam } as ToolEnv
+  registerListModelsTool(env)
   registerPreflightDiscussTool(env)
   registerCreateTool(env)
   registerEditPlanTool(env)

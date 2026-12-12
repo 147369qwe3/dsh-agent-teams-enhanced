@@ -26,6 +26,12 @@ async function fixture(t, streamImpl, configOverrides = {}) {
     llm: {
       listProviders: () => providers.map(id => ({ id })),
       listModels: async provider => models[provider] ?? [],
+      async resolveCallConfig(config, signal) {
+        signal?.throwIfAborted()
+        if (!providers.includes(config.provider)) throw Object.assign(new Error('provider unavailable'), { code: 'NO_ADAPTER' })
+        if (!(models[config.provider] ?? []).some(model => model.id === config.model) && !config.model.startsWith('dynamic/')) throw Object.assign(new Error('exact preflight models are unavailable'), { code: 'UNKNOWN_MODEL' })
+        return config
+      },
       async *stream(options) { calls.push(options); yield* streamImpl(options, calls.length) },
     },
     subagents: {

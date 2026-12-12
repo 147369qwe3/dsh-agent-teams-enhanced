@@ -127,7 +127,7 @@ export interface Config {
     /**
      * Default model routes for a preflight discussion, in priority order. When
      * the caller omits every provider/model argument, the first configured routes
-     * that still exist in the live model directory are used without asking the
+     * that still pass exact route validation are used without asking the
      * user again (two routes for dual-model mode, the first one for
      * single-model mode). Explicitly passed routes still require `confirmed: true`.
      */

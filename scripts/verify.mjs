@@ -1434,32 +1434,28 @@ try {
 }
 check('empty explicit reasoning effort is rejected', emptyEffortRejected)
 
-let catalogCalls = 0
+let exactCalls = 0
 await validateMemberLlmSelections({
   llm: {
-    async listModels(provider) {
-      catalogCalls += 1
-      return [{ provider, id: 'known-model', name: 'Known model' }]
-    },
+    async resolveCallConfig(config) { exactCalls += 1; return config },
+    async listModels(provider) { return [{ provider, id: 'known-model', name: 'Known model' }] },
   },
 }, [
   { provider: 'known-provider', model: 'known-model' },
-  { provider: 'known-provider', model: 'known-model' },
+  { provider: 'known-provider', model: 'dynamic/model' },
 ])
-check('approval model preflight caches one catalog lookup per provider', catalogCalls === 1)
+check('approval model preflight accepts dynamic models via exact resolver', exactCalls === 2)
 let unknownCatalogModelRejected = false
 try {
   await validateMemberLlmSelections({
     llm: {
-      async listModels(provider) {
-        return [{ provider, id: 'known-model', name: 'Known model' }]
-      },
+      async resolveCallConfig() { throw Object.assign(new Error('unknown exact model typo-model'), { code: 'UNKNOWN_MODEL' }) },
     },
   }, [{ provider: 'known-provider', model: 'typo-model' }])
 } catch (error) {
-  unknownCatalogModelRejected = /unknown member model.*typo-model/i.test(String(error?.message ?? error))
+  unknownCatalogModelRejected = /typo-model.*UNKNOWN_MODEL|UNKNOWN_MODEL.*typo-model/i.test(String(error?.message ?? error))
 }
-check('approval model preflight rejects an unlisted typo before spawn', unknownCatalogModelRejected)
+check('approval model preflight rejects exact resolver typo before spawn', unknownCatalogModelRejected)
 
 let startSpec
 const spawnMemberRecord = {
