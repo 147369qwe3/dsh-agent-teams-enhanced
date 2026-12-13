@@ -125,7 +125,8 @@ export function verdictScopePatterns(team: TeamState, task: TeamTask): string[] 
     if ((write.changedPaths ?? []).some((path) => normalizeWorkspacePath(path) !== undefined)) continue
     for (const pattern of write.inScope ?? write.deliverables ?? []) declare(pattern)
   }
-  if (patterns.size > 0) return [...patterns]
+  // An explicit verdict contract includes inherited, unchanged artifacts too.
+  // It supplements judged writes; ordering dependencies never supply scope.
   for (const pattern of task.inScope ?? []) declare(pattern)
   if (patterns.size > 0) return [...patterns]
   return (reviewedTargetOf(team, task)?.deliverables ?? [])

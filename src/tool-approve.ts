@@ -36,6 +36,7 @@ export function registerApproveTool(env: ToolEnv): void {
       const captain = requireCaptain(exec)
       const workspace = workspaceOf(captain)
       const team = await requireCaptainTeam(ctx, workspace, config, captain)
+      if (team.controlledRun !== undefined) throw new Error('A continuous goal requires initial approval through the Web plan review button.')
       const approved = await approveStagedTeam(captain, team.id, exec.signal)
       return { status: 'running', team_id: approved.teamId, members: approved.members, tasks: approved.tasks }
     },

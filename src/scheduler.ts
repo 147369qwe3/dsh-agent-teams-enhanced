@@ -44,7 +44,8 @@ import { consultAllowedTools, consultConsumptionOf, consultDispatchGate, consult
 import { clearConsultToolLimit, setConsultToolLimit, consultUsageBaseline, setConsultUsageBaseline, clearConsultUsageBaseline } from './consult-runtime.ts'
 import { sumAssistantUsage, sessionOwnEvents } from './harness-compat.ts'
 import { MEMBER_TOOL_NAMES } from './tool-names.ts'
-import { contractStaleness, isVerdictKind, pendingWriteDependencies, reviewBlocker, taskKindOf, verdictScopePatterns, reviewEligibilityError } from './quality-gates.ts'
+import { contractStaleness, pendingWriteDependencies, reviewBlocker, taskKindOf, reviewEligibilityError } from './quality-gates.ts'
+import { startVerdictBinding } from './tools-guards.ts'
 import { WRITE_KINDS } from './qg-kinds.ts'
 import { digestWorkspacePaths, snapshotWorkspacePaths } from './artifacts.ts'
 import type { ConsultEnvelope, TaskProgressNote, TeamMember, TeamState, TeamMessage, TeamTask } from './types.ts'
@@ -254,6 +255,13 @@ function nextReadyTask(team: TeamState, memberName: string): TeamTask | undefine
     // dependency edge can never complete on its own (F4).
     && pendingWriteDependencies(team.tasks, task).length === 0
     && reviewEligibilityError(team, task, memberName, true) === undefined)
+  const controlled = team.controlledRun
+  if (controlled?.armed && controlled.authorization.executorTarget === memberName) {
+    if (controlled.status !== 'dispatching' || controlled.authorization.limits.deadlineMs <= Date.now() || controlled.round >= controlled.authorization.limits.maxRounds || team.halted || team.escalated || team.findingLedgerError) return undefined
+    const member = team.members.find(m => m.name === memberName), route = controlled.authorization.executorRoute
+    if (member?.provider !== route.provider || member?.model !== route.model || member?.reasoningEffort !== route.reasoningEffort) return undefined
+    return ready.find(task => task.id === controlled.checkpoint.taskId && task.assignee === memberName && controlled.checkpoint.operationId === `${controlled.runId}/${controlled.round}/dispatch/${task.id}`)
+  }
   return ready.find(task => task.assignee === memberName)
     ?? ready.find(task => task.assignee === undefined)
 }
@@ -517,21 +525,17 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           if (WRITE_KINDS.includes(taskKindOf(task))) {
             const scope = task.inScope ?? []
             if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
-            const snapshot = snapshotWorkspacePaths(workspace, scope)
+            const snapshot = snapshotWorkspacePaths(workspace, scope, task.scopeSyntax)
             if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
               throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
             }
             setWriteBaseline(task, snapshot, scope, currentMember.name)
             await writeTeam(stateRoot, fresh)
           }
+          startVerdictBinding(workspace, fresh, task)
           const attemptId = beginTaskAttempt(task, currentMember.name)
-          // A verdict must be able to say which revision was on disk when it
-          // started, so a review that runs while someone else edits the tree
-          // cannot later claim to have judged stable bytes (issue #161).
-          if (isVerdictKind(taskKindOf(task))) {
-            const scope = verdictScopePatterns(fresh, task)
-            if (scope.length > 0) task.verdictStartSnapshot = snapshotWorkspacePaths(workspace, scope)
-          }
+          const run = fresh.controlledRun
+          if (run?.armed && run.status === 'dispatching' && run.authorization.executorTarget === currentMember.name && run.checkpoint.taskId === task.id && run.checkpoint.operationId === `${run.runId}/${run.round}/dispatch/${task.id}`) { run.checkpoint.attemptId = attemptId; run.checkpoint.executorSessionId = currentMember.id }
           // A recovered generation is parked before delivery. This makes each
           // (member, attempt) recovery idempotent even if every status poll
           // sees a disposed handle. Fresh pending work remains unparked so a
@@ -749,15 +753,28 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
       // permanently parked `claimed` task after the captain answers, is
       // interrupted, or the user switches conversations.
       if (status === 'running') return
+      // Controller-owned attempts settle against their exact result before the next round.
+      // Re-check the complete lease under the lock below; an earlier snapshot
+      // may predate cancellation or a new attempt.
       let requeued = false
       await withTeamLock(teamLockKey(stateRoot, located.id), async () => {
         const fresh = await readTeam(stateRoot, located.id)
         if (fresh === undefined || fresh.captainSessionId !== agent.id) return
         for (const task of fresh.tasks) {
           if (task.assignee !== CAPTAIN_KEY
-            || task.status === 'completed'
-            || task.status === 'failed'
-            || task.status === 'cancelled') continue
+            || (task.status !== 'claimed' && task.status !== 'in_progress')) continue
+          // Pending future controller work is not a turn-scoped takeover. Keep
+          // the exact live dispatch even if this idle event raced with the
+          // lease's pre-dispatch read; never hand its write lane to a reviewer.
+          const controlled = fresh.controlledRun
+          if (controlled?.armed && controlled.authorization.executorTarget === 'current_session'
+            && ['dispatching','executing','recovering'].includes(controlled.status)
+            && controlled.authorization.limits.deadlineMs > Date.now()
+            && !fresh.halted && !fresh.escalated && !fresh.findingLedgerError
+            && controlled.checkpoint.operationId === `${controlled.runId}/${controlled.round}/dispatch/${task.id}`
+            && controlled.checkpoint.executorSessionId === agent.id
+            && controlled.checkpoint.taskId === task.id
+            && task.attemptId !== undefined && controlled.checkpoint.attemptId === task.attemptId) continue
           invalidateTaskAttempt(task)
           task.reassigning = false
           requeued = true

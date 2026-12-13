@@ -30,6 +30,15 @@ export interface TeamActivityMember {
 }
 /** One task row of the activity snapshot. */
 export interface TeamActivityTask {
+    readonly contract?: {
+        scopeSyntax?: 'exact-v1';
+        objective?: string;
+        inScope?: string[];
+        outOfScope?: string[];
+        acceptance?: string[];
+        verify?: string[];
+        verifyWrites?: string[];
+    };
     readonly id: string;
     readonly subject: string;
     readonly description?: string;
@@ -65,6 +74,8 @@ export interface TeamActivitySnapshot {
     readonly phase: 'staged' | 'running';
     readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback';
     readonly halted?: boolean;
+    readonly controlledRun?: import('./goal-controller.ts').ControlledRun;
+    readonly runMetrics?: import('./run-metrics.ts').RunMetricsSnapshot;
     readonly members: readonly TeamActivityMember[];
     readonly tasks: readonly TeamActivityTask[];
     readonly messageCount: number;

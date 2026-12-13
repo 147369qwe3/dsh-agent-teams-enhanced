@@ -256,6 +256,8 @@ export interface TaskRerun {
  */
 export type RepairScopeBasis = 'changedPaths' | 'sourceInScope';
 export interface TeamTask {
+    /** Absent on historical contracts; only explicit amendment migrates them. */
+    scopeSyntax?: import('./workflow-types.ts').ScopeSyntax;
     /**
      * Owner-declared tool-policy id this task narrows its owner to. Only a
      * subset of the member's own policy is accepted; absent means no narrowing.
@@ -357,6 +359,8 @@ export interface TeamTask {
      * can tell whether it judged a revision that was changing underneath it.
      */
     verdictStartSnapshot?: ArtifactSnapshot;
+    /** Exact scope frozen with a newly started verdict; absent on legacy attempts. */
+    verdictStartScope?: string[];
     /**
      * Workspace snapshot an auto-generated contract (acceptance / inScope /
      * verify) was derived from. When a cited artifact changes underneath it the
@@ -577,8 +581,34 @@ export interface TeamProfileSnapshot {
     /** Frozen review-loop policy from the creating profile. */
     reviewPolicy?: ReviewPolicy;
 }
+export interface EscalationResolution {
+    version: 1;
+    commandId: string;
+    commandRunSeq: number;
+    commandDoneSeq: number;
+    ownerSessionId: string;
+    at: number;
+    reason: string;
+    decisionDigest: string;
+    sourceFindings: {
+        taskId: string;
+        attempt: number;
+        findingId: string;
+        revision: string;
+    }[];
+    judgedTasks: {
+        taskId: string;
+        attempt: number;
+    }[];
+    findingLedgerHead: number;
+    before: true;
+    after: false;
+}
 /** The full durable team record. */
 export interface TeamState {
+    escalationResolutions?: EscalationResolution[];
+    controlledRun?: import('./goal-controller.ts').ControlledRun;
+    metrics?: import('./run-metrics.ts').MetricsState;
     /** Original team name. */
     name: string;
     /** Sanitized directory id; the team's stable identity. */

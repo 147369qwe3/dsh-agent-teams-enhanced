@@ -3,6 +3,7 @@
  */
 
 import { readArtifactScope } from './artifacts.ts'
+import { classifyScopePath, parseScopeEntry } from './qg-paths.ts'
 import { forkLineageNote, leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
 import { artifactDrift, bindReviewToRevision, isDocumentationPath, isGeneratedPath, isSemanticPath, isVersionMetadataPath, reviewChainDead, verdictScopePatterns } from './quality-gates.ts'
 import { CAPTAIN_KEY, findTeamByCaptain, findTeamByParticipant, readTeam, taskKindOf } from './state.ts'
@@ -51,14 +52,35 @@ export function teamLockKey(stateRoot: string, teamId: string): string {
  * the drift explicitly instead of claiming the current bytes.
  */
 
+export function startVerdictBinding(workspace: string, team: TeamState, task: TeamTask): void {
+  if (!['review', 'requirements', 'verification'].includes(taskKindOf(task))) return
+  const scope = verdictScopePatterns(team, task)
+  if (task.scopeSyntax === 'exact-v1' || task.strictBinding === true) {
+    for (const entry of [...(task.inScope ?? []), ...scope]) {
+      const parsed = parseScopeEntry(entry, task.scopeSyntax ?? 'exact-v1')
+      if (!parsed.valid || parsed.normalized === undefined) throw new Error(`verdict scope invalid: ${entry}`)
+      const classified = classifyScopePath(parsed.normalized || '.', { inScope: scope, outOfScope: task.outOfScope, scopeSyntax: task.scopeSyntax })
+      if (classified.classification !== 'in_scope' || classified.conflict) throw new Error(`verdict scope excluded or conflicting: ${entry}`)
+    }
+  }
+  const read = readArtifactScope(workspace, scope, task.scopeSyntax)
+  if ((task.scopeSyntax === 'exact-v1' || task.strictBinding === true) && (read.gaps.length > 0 || read.artifacts.some(item => item.unreadable))) {
+    throw new Error('verdict scope cannot be completely captured before claim')
+  }
+  task.verdictStartScope = [...scope]
+  task.verdictStartSnapshot = { at: Date.now(), artifacts: read.artifacts, ...(read.gaps.length ? { gaps: read.gaps } : {}) }
+}
+
 export function bindClosingVerdict(workspace: string, team: TeamState, task: TeamTask): void {
   if (task.status !== 'completed') return
   const kind = taskKindOf(task)
   if (kind !== 'review' && kind !== 'requirements' && kind !== 'verification') return
   if ((kind === 'review' || kind === 'requirements') && task.verdict !== 'pass') return
-  const scope = verdictScopePatterns(team, task)
+  const currentScope = verdictScopePatterns(team, task)
+  const scope = task.verdictStartScope ?? currentScope
   if (scope.length === 0) return
-  const read = readArtifactScope(workspace, scope)
+  if (task.verdictStartScope !== undefined && JSON.stringify([...currentScope].sort()) !== JSON.stringify([...scope].sort())) throw new Error('verdict scope changed during the attempt; start a fresh review')
+  const read = readArtifactScope(workspace, scope, task.scopeSyntax ?? team.tasks.find(t => t.id === task.reviewedTaskId)?.scopeSyntax)
   const duringDrift = task.verdictStartSnapshot === undefined
     ? []
     : artifactDrift(task.verdictStartSnapshot.artifacts, read.artifacts)
@@ -83,7 +105,7 @@ export function bindClosingVerdict(workspace: string, team: TeamState, task: Tea
   const bound = bindReviewToRevision(team, task, {
     artifacts: read.artifacts,
     ...degradable ? { semantic } : {},
-    gaps: read.gaps,
+    gaps: [...(task.verdictStartSnapshot?.gaps ?? []), ...read.gaps],
     scope,
     duringDrift,
   })

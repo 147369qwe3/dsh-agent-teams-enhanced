@@ -2,7 +2,11 @@
  * qg-paths: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
+import type { ParsedScopeEntry, ScopeContract, ScopePathResult, ScopeSyntax } from './workflow-types.ts';
 export type PathClassification = 'in_scope' | 'out_of_scope' | 'undeclared' | 'illegal';
+/** Missing syntax deliberately retains the historical literal matcher. */
+export declare function parseScopeEntry(raw: string, syntax?: ScopeSyntax): ParsedScopeEntry;
+export declare function classifyScopePath(path: string, contract: ScopeContract): ScopePathResult;
 export declare function normalizeWorkspacePath(path: string): string | undefined;
 export declare function pathMatchesScope(path: string, pattern: string): boolean;
 /**

@@ -116,6 +116,7 @@ export async function initializeProfileTeam(input: {
       return member
     }),
     tasks: profile.tasks.map((template, index) => ({
+      scopeSyntax: 'exact-v1' as const,
       id: `t${index + 1}`,
       profileSeedId: template.id,
       subject: template.subject,

@@ -8,7 +8,7 @@ import { snapshotWorkspacePaths } from './artifacts.ts'
 import { pendingWriteDependencies, reviewEligibilityError, taskKindOf } from './quality-gates.ts'
 import { WRITE_KINDS } from './qg-kinds.ts'
 import { CAPTAIN_KEY, appendWriteLifecycle, beginTaskAttempt, setWriteBaseline, transitionError, withTeamLock, writeTeam } from './state.ts'
-import { requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
+import { requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, startVerdictBinding, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { memberOpenTask, taskDetails, validateTaskToolPolicyDurably } from './tools-plan.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
@@ -115,13 +115,14 @@ export function registerClaimTaskTool(env: ToolEnv): void {
         if (WRITE_KINDS.includes(taskKindOf(task))) {
           const scope = task.inScope ?? []
           if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
-          const snapshot = snapshotWorkspacePaths(workspaceOf(caller), scope)
+          const snapshot = snapshotWorkspacePaths(workspaceOf(caller), scope, task.scopeSyntax)
           if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
             throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
           }
           setWriteBaseline(task, snapshot, scope, assignee)
           await writeTeam(stateRoot, fresh)
         }
+        startVerdictBinding(workspaceOf(caller), fresh, task)
         const attemptId = beginTaskAttempt(task, assignee)
         await writeTeam(stateRoot, fresh)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, caller.session), 'agent-teams/task-updated', {

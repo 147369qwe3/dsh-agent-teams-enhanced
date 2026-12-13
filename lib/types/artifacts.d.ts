@@ -25,6 +25,7 @@
  * @module dsh-agent-teams/artifacts
  */
 import type { ArtifactDigest, ArtifactScopeGap, ArtifactSnapshot } from './types.ts';
+import type { ScopeSyntax } from './workflow-types.ts';
 /**
  * Upper bound on files expanded from one scope. Verdicts are about a revision
  * and an unbounded walk of a large tree would make every gate close slow, so
@@ -43,9 +44,9 @@ export interface ArtifactScopeRead {
  * changed file identities and changed directory membership instead of handing
  * out a mixture of revisions as complete evidence.
  */
-export declare function readArtifactScopes(workspace: string, scopes: readonly (readonly string[])[]): ArtifactScopeRead[];
+export declare function readArtifactScopes(workspace: string, scopes: readonly (readonly string[])[], syntaxes?: readonly (ScopeSyntax | undefined)[]): ArtifactScopeRead[];
 /** Read one scope without retaining byte identities for the next request. */
-export declare function readArtifactScope(workspace: string, patterns: readonly string[]): ArtifactScopeRead;
+export declare function readArtifactScope(workspace: string, patterns: readonly string[], syntax?: ScopeSyntax): ArtifactScopeRead;
 /**
  * Read the current bytes of workspace-relative paths (directories expand).
  * Illegal and unreadable paths are reported, never silently dropped.
@@ -66,4 +67,4 @@ export declare function expandScopePaths(workspace: string, patterns: readonly s
  * deletion is visible as drift, and any incomplete coverage is carried in
  * `gaps`.
  */
-export declare function snapshotWorkspacePaths(workspace: string, patterns: readonly string[]): ArtifactSnapshot;
+export declare function snapshotWorkspacePaths(workspace: string, patterns: readonly string[], syntax?: ScopeSyntax): ArtifactSnapshot;

@@ -4,7 +4,7 @@
  */
 
 import { appendTeamEvent, captainSessionOf } from './events.ts'
-import { appendWriteLifecycle, assertWritableTeam, normalizeBlankOptionalTaskFields, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
+import { CAPTAIN_KEY, appendWriteLifecycle, assertWritableTeam, normalizeBlankOptionalTaskFields, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
 import { requireToolPolicy } from './tool-policies.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
@@ -139,7 +139,7 @@ export function registerCreateTaskTool(env: ToolEnv): void {
             throw new Error(`dependency "${dependency}" does not exist in team "${fresh.name}"`)
           }
         }
-        if (args.assignee !== undefined) requireMember(fresh, args.assignee)
+        if (args.assignee !== undefined && args.assignee !== CAPTAIN_KEY) requireMember(fresh, args.assignee)
         if (fresh.halted === true) {
           const resumed = resumeTeamState(fresh, args.resumeReason ?? '')
           if (resumed.status !== 'resumed' || resumed.team === undefined) {
@@ -163,6 +163,7 @@ export function registerCreateTaskTool(env: ToolEnv): void {
         // value so create_task and amend_task persist the same representation.
         const rerunCwd = gate.task?.rerunCwd ?? input.rerunCwd
         const task: TeamTask = {
+          scopeSyntax: 'exact-v1',
           id: `t${fresh.taskSeq + 1}`,
           subject: args.subject,
           description: args.description,

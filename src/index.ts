@@ -28,6 +28,9 @@
  * @module dsh-agent-teams-enhanced
  */
 
+import { previewTaskScope } from './scope-preview.ts'
+import { probeModel, cancelModelProbe } from './model-probe.ts'
+import { WorkflowError } from './workflow-types.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -43,6 +46,7 @@ import {
   type ToolsConfig,
 } from './tools.ts'
 import { installAgentTeamsGestureBoundary, registerAgentTeamsCommand } from './command.ts'
+import { registerEscalationResolutionCommand } from './escalation-resolution.ts'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -342,6 +346,7 @@ export function apply(ctx: Context, config: Config): void {
   if (config.slashCommand ?? true) {
     ctx.inject(['commands'], (commandCtx) => {
       registerAgentTeamsCommand(commandCtx, () => config.profiles ?? {})
+      registerEscalationResolutionCommand(commandCtx, resolved.stateDir)
     })
     installAgentTeamsGestureBoundary(ctx, () => config.profiles ?? {})
   }
@@ -359,6 +364,69 @@ export function apply(ctx: Context, config: Config): void {
     if (rawWebServer === undefined || workspaceRegistry === undefined) return
     const webServer = authenticatedWebRoutes(rawWebServer, () => ctx.get('connection') as BrowserRequestGate | undefined, msg => ctx.logger.warn(msg))
     webRegistered = true
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/scope-preview', handler: async (req, res) => {
+      try {
+        if (req.method !== 'POST') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use POST.', 405)
+        const body = await readJsonRequest(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : ''
+        const captain = ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)
+        if (captain === undefined) throw new WorkflowError('OWNER_UNAVAILABLE', 'Captain session is not attached.', 409)
+        const workspace = captain.session.header.cwd ?? process.cwd()
+        const team = await findTeamByCaptain(join(workspace, resolved.stateDir), captain.id, await leadIdentityOfAsync(ctx, captain.session))
+        if (team === undefined || team.id !== body['teamId']) throw new WorkflowError('TEAM_NOT_FOUND', 'Team not found for this captain.', 404)
+        const task = team.tasks.find(t => t.id === body['taskId'])
+        if (body['taskId'] !== undefined && task === undefined) throw new WorkflowError('TASK_NOT_FOUND', 'Task not found.', 404)
+        if (body['expectedRevision'] !== undefined && body['expectedRevision'] !== task?.updatedAt) throw new WorkflowError('STALE_REVISION', 'Task changed; refresh preview.', 409)
+        const list = (name: string): string[] => { const value = body[name]; if (value === undefined) return []; if (!Array.isArray(value) || value.length > 200 || value.some(v => typeof v !== 'string' || v.length > 2048)) throw new WorkflowError('INVALID_SCOPE', `${name} must be a bounded string array.`); return value as string[] }
+        const result = await previewTaskScope(workspace, { scopeSyntax: task?.scopeSyntax ?? (task === undefined ? 'exact-v1' : undefined), inScope: list('inScope'), outOfScope: list('outOfScope'), verifyWrites: list('verifyWrites'), deliverables: list('deliverables'), changedPaths: list('changedPaths') })
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) {
+        const status = error instanceof WorkflowError ? error.status : error instanceof RequestBodyError ? error.status : 400
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { error: 'Invalid scope preview request.', code: 'INVALID_REQUEST' }))
+      }
+    } }), 'agent-teams: scope preview')
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/metrics', handler: async (req, res) => {
+      try {
+        if (req.method !== 'GET') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use GET.', 405)
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        const captain = ctx.agents.get((url.searchParams.get('session') ?? '') as import('@deepseek-ai/dsh-session').SessionId)
+        if (!captain) throw new WorkflowError('OWNER_UNAVAILABLE', 'Captain session is not attached.', 409)
+        const team = await findTeamByCaptain(join(captain.session.header.cwd ?? process.cwd(), resolved.stateDir), captain.id, await leadIdentityOfAsync(ctx, captain.session))
+        if (!team || team.id !== url.searchParams.get('team')) throw new WorkflowError('TEAM_NOT_FOUND', 'Team not found.', 404)
+        const result = await agentTeamsRuntime.metrics.snapshot(captain, team.id, url.searchParams.get('run') ?? undefined)
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) { res.writeHead(error instanceof WorkflowError ? error.status : 400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { code: 'METRICS_UNAVAILABLE', error: 'Metrics could not be read.' })) }
+    } }), 'agent-teams: metrics')
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/controller', handler: async (req, res) => {
+      try {
+        if (req.method !== 'POST') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use POST.', 405)
+        const body = await readJsonRequest(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : ''
+        const captain = ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)
+        if (!captain) throw new WorkflowError('OWNER_UNAVAILABLE', 'Captain session is not attached.', 409)
+        const team = await findTeamByCaptain(join(captain.session.header.cwd ?? process.cwd(), resolved.stateDir), captain.id, await leadIdentityOfAsync(ctx, captain.session))
+        if (!team || team.id !== body['teamId']) throw new WorkflowError('TEAM_NOT_FOUND', 'Team not found.', 404)
+        const action = body['action']
+        if (!['configure','start','pause','resume','stop','status'].includes(String(action))) throw new WorkflowError('INVALID_ACTION', 'Invalid controller action.')
+        const result = await agentTeamsRuntime.controller.action(captain, team.id, { action: action as import('./goal-controller.ts').ControllerAction['action'], requestId: String(body['requestId'] ?? ''), expectedRevision: body['expectedRevision'] as number, config: body['config'] }, true)
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) { res.writeHead(error instanceof WorkflowError ? error.status : 400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { code: 'CONTROLLER_REQUEST_FAILED', error: 'Controller request could not be applied.' })) }
+    } }), 'agent-teams: controller')
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/model-probe', handler: async (req, res) => {
+      try {
+        if (req.method !== 'POST') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use POST.', 405)
+        const body = await readJsonRequest(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : ''
+        if (!ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)) throw new WorkflowError('OWNER_UNAVAILABLE', 'Owner session is not attached.', 409)
+        const requestId = typeof body['requestId'] === 'string' ? body['requestId'] : ''
+        const result = body['action'] === 'cancel' ? cancelModelProbe(ctx, { sessionId }, requestId) : await probeModel(ctx, { sessionId }, { requestId, provider: typeof body['provider'] === 'string' ? body['provider'] : '', model: typeof body['model'] === 'string' ? body['model'] : '', ...(typeof body['reasoningEffort'] === 'string' && body['reasoningEffort'] !== '' ? { reasoningEffort: body['reasoningEffort'] } : {}), confirmed: body['confirmed'] as true })
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) { res.writeHead(error instanceof WorkflowError ? error.status : 400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { code: 'INVALID_REQUEST', error: 'Invalid model probe request.' })) }
+    } }), 'agent-teams: model probe')
 
     // Activity panel data route: the browser floater polls this for team
     // snapshots (disk truth + live subagent activity). Mirrors the Claude
@@ -539,6 +607,8 @@ export function apply(ctx: Context, config: Config): void {
             mutation = {
               action,
               taskId: payload['taskId'],
+              ...typeof payload['expectedRevision'] === 'number' ? { expectedRevision: payload['expectedRevision'] } : {},
+              ...typeof payload['contract'] === 'object' && payload['contract'] !== null ? { contract: payload['contract'] as import('./qg-contract.ts').ContractAmendmentInput } : {},
               subject: payload['subject'],
               dependencies,
               ...typeof payload['description'] === 'string' || payload['description'] === null

@@ -11,7 +11,7 @@ import {
 } from './types.ts'
 
 import { OPEN_STATUSES, WRITE_KINDS, taskKindOf } from './qg-kinds.ts'
-import { inScopeOverlap, isDefaultExcludedPath, looksLikePath, normalizeRerunDir, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
+import { parseScopeEntry, inScopeOverlap, isDefaultExcludedPath, looksLikePath, normalizeRerunDir, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
 import { contractKeyError, nonemptyString, nonemptyStringList } from './qg-shared.ts'
 
 /** Kinds whose contract actually drives a write; only these get the soft checks. */
@@ -27,6 +27,7 @@ export const DEFAULT_REVIEW_OBJECTIVE = 'Review whether the latest implementatio
 const GATE_TEST_CONTRACT = /needs[_ ]revision|拒绝路径|verdict\s*=\s*needs_revision|cannot complete|不能完成|触发拒绝/iu
 
 export interface ContractAmendmentInput {
+  scopeSyntax?: import('./workflow-types.ts').ScopeSyntax
   objective?: string
   acceptance?: string[]
   verify?: string[]
@@ -43,7 +44,7 @@ export interface AmendTaskContractResult {
   revision?: TaskRevision
 }
 
-const AMENDABLE_CONTRACT_FIELDS = ['objective', 'acceptance', 'verify', 'inScope', 'outOfScope', 'verifyWrites', 'rerunCwd'] as const
+const AMENDABLE_CONTRACT_FIELDS = ['objective', 'acceptance', 'verify', 'inScope', 'outOfScope', 'verifyWrites', 'rerunCwd', 'scopeSyntax'] as const
 
 /**
  * Controlled contract amendment (the pure rule; tooling keeps it
@@ -78,8 +79,10 @@ export function amendTaskContract(
   if (!AMENDABLE_CONTRACT_FIELDS.some((field) => input[field] !== undefined)) {
     return { ok: false, error: `amendment requires at least one of: ${AMENDABLE_CONTRACT_FIELDS.join(', ')}` }
   }
+  if (input.scopeSyntax !== undefined && input.scopeSyntax !== 'exact-v1') return { ok: false, error: 'unknown scope syntax' }
   const next: Record<string, unknown> = {}
   const previous: Record<string, unknown> = {}
+  if (input.scopeSyntax !== undefined) { next['scopeSyntax'] = input.scopeSyntax; previous['scopeSyntax'] = task.scopeSyntax }
   if (input.objective !== undefined) {
     if (!nonemptyString(input.objective)) {
       return { ok: false, error: 'amended objective must be a non-empty string' }
@@ -147,6 +150,7 @@ export function amendTaskContract(
     return { ok: false, error: `task ${task.id} already passed review; its contract is frozen` }
   }
   const coherence = validateContractCoherence(team, {
+    scopeSyntax: 'exact-v1',
     kind: taskKindOf(task),
     objective: input.objective ?? task.objective,
     inScope: input.inScope ?? task.inScope,
@@ -218,6 +222,7 @@ export function sanitizeReviewAcceptance(values: readonly string[] | undefined):
 
 export interface ContractCoherenceInput {
   kind?: string
+  scopeSyntax?: import('./workflow-types.ts').ScopeSyntax
   objective?: string
   description?: string
   inScope?: string[]
@@ -284,6 +289,12 @@ export function validateContractCoherence(
   const writes = CONTRACT_WRITE_KINDS.includes(kind)
   const inScope = input.inScope ?? []
   const outOfScope = input.outOfScope ?? []
+  for (const field of ['inScope', 'outOfScope', 'verifyWrites'] as const) {
+    for (const raw of input[field] ?? []) {
+      const entry = parseScopeEntry(raw, input.scopeSyntax)
+      if (!entry.valid) conflicts.push(`${entry.code}: ${raw}; ${entry.suggestions.join(' ')}`)
+    }
+  }
   for (const hit of inScopeOverlap(inScope, outOfScope)) {
     const forbidden = outOfScope.find((pattern) => pattern === hit || pathMatchesScope(hit, pattern) || pathMatchesScope(pattern, hit)) ?? hit
     conflicts.push(hit === forbidden

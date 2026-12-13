@@ -152,6 +152,10 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           && !(args.status === 'cancelled' && canCaptainAbandon(fresh, task, (task.attempt ?? 0) === 0))) {
           throw new Error(`task ${task.id} is owned by member "${task.assignee}"; call agent_teams_reassign_task with assignee="captain" before takeover`)
         }
+        const controlled = fresh.controlledRun
+        if (identity.kind === 'captain' && controlled?.armed && controlled.authorization.executorTarget === 'current_session' && controlled.checkpoint.taskId === task.id && (controlled.checkpoint.attemptId !== task.attemptId || args.attempt_id !== task.attemptId)) {
+          throw new Error('stale controller attempt: the active lease requires the exact attempt_id')
+        }
         if (identity.kind === 'member') {
           if (task.assignee !== identity.name) {
             throw new Error(`task ${task.id} is assigned to "${task.assignee ?? 'nobody'}", not you`)

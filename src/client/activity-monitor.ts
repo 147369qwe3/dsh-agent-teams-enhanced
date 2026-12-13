@@ -1,5 +1,29 @@
 /** Shared, demand-driven state for the AgentTeams browser monitor. */
 
+/** Stable, order-sensitive signature of a task contract as shown in an editor. */
+export function contractSignature(contract: unknown): string {
+  return JSON.stringify(contract ?? {}, null, 2)
+}
+
+/** Signature of a set of local draft fields; `undefined` is normalized to ''. */
+export function draftSignature(fields: readonly (string | undefined)[]): string {
+  return JSON.stringify(fields.map((field) => field ?? ''))
+}
+
+export type RemoteAdoption = 'keep' | 'adopt' | 'conflict'
+
+/**
+ * Decide what to do when the server sends a new snapshot whose signature is
+ * `nextRemote`. A freshly deserialized object with identical content is not a
+ * remote edit, so a textarea the operator is typing into must never be reset by
+ * an ordinary poll; a genuine remote change while the draft is dirty becomes an
+ * explicit conflict instead of a silent overwrite.
+ */
+export function remoteAdoption(dirty: boolean, savedSignature: string, nextRemote: string): RemoteAdoption {
+  if (nextRemote === savedSignature) return 'keep'
+  return dirty ? 'conflict' : 'adopt'
+}
+
 /** One member row of a host snapshot. */
 export interface ActivityMember {
   readonly id: string
@@ -20,6 +44,7 @@ export interface ActivityMember {
 
 /** One task row of a host snapshot. */
 export interface ActivityTask {
+  readonly contract?: { scopeSyntax?: 'exact-v1'; objective?: string; inScope?: string[]; outOfScope?: string[]; acceptance?: string[]; verify?: string[]; verifyWrites?: string[] }
   readonly id: string
   readonly subject: string
   readonly description?: string
@@ -58,6 +83,8 @@ export interface ActivityTeam {
   readonly phase: 'staged' | 'running'
   readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback'
   readonly halted?: boolean
+  readonly controlledRun?: { version: 1; runId: string; status: string; round: number; revision: number; armed: boolean; stopReason?: string; authorization: { goal: string; limits: { maxRounds: number; deadlineMs: number }; controllerRoute: {provider: string; model: string}; executorRoute: {provider: string; model: string}; executorTarget: string } }
+  readonly runMetrics?: { status: string; knownRequests: number; observedRequests: number; usage: {inputTokens: number | null; outputTokens: number | null; totalTokens: number | null}; wallElapsedMs: number | null; activeElapsedMs: number | null; gaps: string[]; priceStatus: string }
   readonly members: readonly ActivityMember[]
   readonly tasks: readonly ActivityTask[]
   readonly messageCount: number

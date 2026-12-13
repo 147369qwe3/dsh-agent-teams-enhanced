@@ -557,6 +557,7 @@ export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscar
   const [stopOpen, setStopOpen] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [stopError, setStopError] = useState('')
+  const [metricsDetail, setMetricsDetail] = useState('')
   const discarded = historic && team.phase === 'staged'
   const stopped = !historic && team.halted === true
   const busyCount = team.members.filter((member) => member.activity === 'working').length
@@ -639,6 +640,9 @@ export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscar
           />
         )}
 
+      {team.controlledRun && <details><summary>{t('workflow.goal')} · {team.controlledRun.status} · {team.controlledRun.round}/{team.controlledRun.authorization.limits.maxRounds}</summary><p>{team.controlledRun.authorization.goal}</p><p>{t('workflow.controller')} {team.controlledRun.authorization.controllerRoute.provider}/{team.controlledRun.authorization.controllerRoute.model} → {t('workflow.executor')} {team.controlledRun.authorization.executorRoute.provider}/{team.controlledRun.authorization.executorRoute.model} ({team.controlledRun.authorization.executorTarget})</p><p>{team.controlledRun.stopReason}</p>{!historic && team.phase === 'running' && (['pause','resume','stop'] as const).map(action => <button type="button" key={action} onClick={() => { void fetch('/plugins/dsh-agent-teams/controller', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:team.captainSessionId,teamId:team.teamId,requestId:crypto.randomUUID(),expectedRevision:team.controlledRun!.revision,action})}).then(async response => {if(!response.ok)throw new Error(JSON.stringify(await response.json()))}).catch(error => setStopError(String(error))) }}>{t(`workflow.${action}`)}</button>)}</details>}
+      <details onToggle={event => { if (!event.currentTarget.open) return; setMetricsDetail(t('workflow.loading')); void fetch(`/plugins/dsh-agent-teams/metrics?session=${encodeURIComponent(team.captainSessionId)}&team=${encodeURIComponent(team.teamId)}`).then(async response => { if(!response.ok)throw new Error(t('workflow.failed')); return response.json() as Promise<unknown> }).then(value=>setMetricsDetail(JSON.stringify(value,null,2))).catch(error=>setMetricsDetail(String(error))) }}><summary>{t('workflow.metrics')} · {team.runMetrics?.status ?? 'unknown'}</summary><p>{t('workflow.pricesUnknown')}</p><pre style={{whiteSpace:'pre-wrap',maxHeight:320,overflow:'auto'}}>{metricsDetail || JSON.stringify(team.runMetrics ?? {status:'unknown'},null,2)}</pre></details>
+      {stopError && <p role="alert">{stopError}</p>}
       <section className={css.delegationSection} aria-label={t('delegation.aria')} data-delegation-map>
         <div className={css.captainNode}>
           <span className={css.captainAvatar}>

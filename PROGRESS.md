@@ -1,58 +1,49 @@
 # 任务目标
-修复 Teams 的模型发现与路由说明，使模型菜单中的身份能被准确识别，按明确的 Teams 用户选择与批准边界使用，失败时说明实际原因。
+实现范围预览、用户主动模型诊断、持久化多轮目标控制器、耗时用量费用复盘，并完成构建、回归及独立验证评审。
 
 # 已完成
-- 基线为 3926b20ff1ebb1dd2195d8018921024d258b0168，分支 fix-model-route-discovery；插件 @local/dsh-agent-teams-enhanced 0.1.30-enhanced.23。
-- t1 requirements 已通过。实际安装 dsh、dsh-llm、dsh-tool-subagent 均为 0.2.2-rc.5，开发依赖为 0.2.1-rc.2。安装目录是指向当前仓库的 Junction，t1 检查源/产物一致；这不证明运行进程已装载本次字节。
-- 原生 list_subagent_models 本会话已能列出 workbuddy 的 hy4flash-free、hy4flash，尚未验证真实调用。not allowed for this Session 只表示原生工具的 Session 选择限制，不证明 Teams provider 不存在。
-- rc.5 的 model-selection-settings 在 agent/created 写策略、投影只读首条；精确 tag blob 为 99c806fa3634cb0cd923ebb036b395d7ff7f3093。master 查询时 commit 741a7ae1a55f760398cf93ae3fd9dbd97cb07e90 的 allowedRoutes() 指南不同，不能套用到本机。
-- t2 已实现只读 agent_teams_list_models 和共享 model-directory：精确身份、目录/能力/请求证据分开；目录外 ID 走 exact resolver；局部目录失败不丢健康项、不据残缺目录猜 owner。
-- 成员创建/profile/inline/add/edit/approve/dispatch 与 preflight 共用精确路由校验；保留 issue #189 优先级。暂存编辑换路由省略 effort 清除旧 effort，只改角色/提示词保留成员 effort。未修改 fallback/恢复事务。
-- 已通过 pnpm typecheck、pnpm build；模型发现行为测试 10 项通过；要求的 preflight/issue-189/member-spawn/capabilities 回归 61 项通过。
-- preflight defaults、activation guard、tool policies 回归通过；node scripts/verify.mjs、lifecycle 默认/modern/delivery 三分支和 pnpm verify:harness-contract 通过。冷恢复 route/effort、fallback、取消和批准失败原子性保留。
-- 新增 scripts/harness-model-directory.mjs 由真实 Cordis ToolRuntime/作用域/执行器消费 lib 工具入口，验证 schema、输出、错误与卸载；外部 adapter 使用可控 fixture，不发真实模型请求。
-- 文档 docs/model-route-discovery.md 已记录契约、用法、版本依据和验证缺口。未安装发布、未改 profile、未重启宿主。
-- 一手历史来源：https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/subagent/tool-subagent/src/model-selection-settings.ts ；https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/docs/upgrade-guide/v0.2.2-rc.3/subagent-model-selection-live-setting/guide.zh.md 。AnySearch/联合搜索失败未被解释为内容不存在。
+- 基线 fix-model-route-discovery / a304b53d551af3828a3c8b2ba411304b63cc4280；插件 0.1.30-enhanced.24；实装宿主 0.2.2-rc.5，仓库开发图 0.2.1-rc.2。
+- t2 四切片、t6 序号修复、t8 六项修复及 t10 finding 分支闭合修复均已有作者证据；t3/t4/t9/t11 的失败、finding 和历史轮次保留。t7 独立验证通过。t8 越界和漏报事实没有被删除或追认为合规。
+- t11 finding F-AMENDED-INHERITED-PATHS-NOT-BOUND 指出三份继承产物未进入评审快照。t12 完成后续需求契约，captain 建立 t13 repair → t14 verification → t15 strictBinding review → t5 integration 的正式依赖。
+- t13 在已批准的 68 项范围内实施：评审显式 inScope 与正式 judged lineage 并集绑定，scheduler/claim/reassign 共用开始快照，结束复核冻结范围，持久化和交付检查继续审计当前字节。普通 ordering sibling 不获得覆盖；changedPaths 保持真实。
+- 新增用户命令 agent-teams-resolve-escalation：真实 command/run、command/done、所属会话和持久化证据共同确认身份；先只读预检，再匹配摘要解除。业务审计追加与 escalated=false 原子提交；重复、并发、过期证据及持久化失败均有专项验证。
+- t13 作者专项 80 pass；四功能行为 34 pass；quality 171 pass/3 Windows skip；typecheck、build、model-directory、consult、web-routes、corrupt-state、events、harness-contract、service、capabilities、git-artifact、diff 检查均 exit 0。其他命令日志见 [results.json](<C:/Users/WMQ/AppData/Local/Temp/dsh-t13-checks-6946701c48aa442d841bffc76039faec/results.json>)。
+- 同一候选 SHA-256 `6711ea1c40ae0756730e81ea03b4417d46778c82edc7d9a3d666f70dc7f4e048` 的 rc.5 [current_session 三轮报告](<C:/Users/WMQ/AppData/Local/Temp/dsh-workflow-rc5-BaYTVv/result.json>)、[指定 executor 四轮报告](<C:/Users/WMQ/AppData/Local/Temp/dsh-workflow-rc5-6QjGIE/result.json>) 均通过：包含修复链、原实现者修复、独立评审、升级标志保留时完成 integration、真实宿主命令与持久化解除、最终交付及篡改拒绝。测试脚本调用真实宿主 registry，未声称实际 GUI 人工点击。
+- 首次新增 integration 场景缺 verify，按门禁失败，报告 [result.json](<C:/Users/WMQ/AppData/Local/Temp/dsh-workflow-rc5-vcVYjO/result.json>) 保留。重复请求专项首次未复用原 run.args 而失败，改正输入后通过；原结果不删除。
 
 # 当前正在做
-截至 2026-12-12，t1→t2→t3→t4→t5 全部完成，团队 Delivery: ok，已归档，无未解决 finding。t3 独立复跑 typecheck、71 项测试和产物核验通过；t4 attempt 2 独立评审通过并绑定 t2 当前 32 个产物；t5 最终 diff --check、产物核验及 10 项模型测试通过。实际成员路由为 xiaojin/gpt-6.1-sol、reasoning high；executionPromptDigest overridden 来自暂存后补充执行提示，不是模型路由漂移。需求阶段历史 artifact identity 警告由后续 t4 的实现产物绑定补足。
-用户随后授权加载、commit 和更新版本。本地版本已升至 0.1.30-enhanced.24，版本文档、测试断言和构建产物同步；重跑 build/typecheck、模型与版本相关 35 项测试、README 检查和 artifact 核验均通过。unlag_refresh（requestId=teams-enhanced-24-model-discovery-20261212）报告插件已换好；当前进程实际调用 agent_teams_list_models 查询 workbuddy/hy4flash-free，返回 validation/resolution=resolved、文本输入、efforts/default_effort=high，request_status=not_tested。插件运行时已加载修复，界面尚需刷新；正在将全部变更提交到当前分支。
+ t13 repair，attempt 9c681d53-89f1-45f4-8d05-fe4bd68eb9f6：收尾文档、核对与开始快照的真实 delta，准备提交完整结构化证据；尚未经过 t14/t15 独立验证评审。
 
 # 下一步
-1. 本次交付以当前分支的本地 Git 提交为准，提交后核对工作区；未要求 push、合并或 registry 发布。
-2. 界面刷新后可使用新入口。Hy4 真实请求、图片输入与 GUI 实际交互仍未验收，不能由目录或 resolver 通过代替。
+1. 核实最终文档、产物 hash、实际 changedPaths 及 17 项合同命令，预计数分钟。
+2. 冻结同 hash 候选交 t14 独立验证和 t15 全范围 strictBinding 评审，由调度器安排。
+3. 后续完成技术 integration；用户解除升级须通过获准加载后的真实命令，当前团队状态保持不变。
 
 # 关键决策与理由
-- provider/model 分字段保存，显示名只展示；hy4flash-free、hy4flash 和 vision provider 不混用，模型 ID 内斜杠不切分。
-- 目录 advisory；resolveCallConfig 校验 effort/default，resolveModelInfo 提供能力；无对应能力时标 unknown/unavailable，不伪造 allowedRoutes。
-- 保留原生 Session 授权与 Teams host 配置/用户选择的范围差异；不补写历史事件、不加第二套 allowlist、不自动发探测请求。
-- 只有配置仅 memberModel 才允许目录推断 owner，部分失败不能声明唯一；显式 route 不受无关目录故障阻断。
-- 保留 preflight opt-in、显式 confirmed、owner defaults 和失败不自动转单模型协议。
-- 未改前端选择器：其现有 pair lookup 和 not-in-current-catalog 文案已符合边界；不额外扩大 UI 改动。
-- 依据两名专家原文分工：backend 实现；reviewer 需求、独立验证和评审，不由作者自评通过。
+- exact-v1 保留精确文件与尾斜杠目录语义；legacy 不被静默迁移。显式评审范围由新评审绑定，不修补旧快照。
+- 宿主命令注册属于用户入口；模型文本、confirmed/user/by 或自造 commandId 不能授予解除权。只有真正成功并持久化的 run/done 才能提交业务审计。
+- 技术 integration、用户解除、最终 delivery 顺序分离，预检只忽略 escalated，其他所有阻断保持有效。
+- 原 finding 四元组、immutable ledger、独立作者及当前字节审计保留；不清理旧失败、不扩大预算、不恢复坏账本。
+- 本轮只写仓库及新临时隔离目录，不部署，不修改现有 profile、宿主、凭证或历史授权。
 
 # 卡点与待确认
-- 无代码交付阻塞；t3/t4/t5 已通过，当前分支工作区保留全部变更。
-- Hy4 真实请求、图片输入、GUI 实际交互及原截图旧会话授权仍未验证；未运行全量 pnpm verify。
-- 已通过现有 unlag_refresh 加载新插件并在当前进程实际调用新工具成功；未重启宿主，界面仍需刷新。
+- 真实 provider 网络请求、GUI 点击和实账费用未验证；脚本 LLM 组合不能证明这些能力。
+- 当前进程未加载新命令或新绑定语义，既有 review 入口仍有旧能力边界；加载需用户另行批准。
+- t14/t15 独立结论和后续集成未完成，总体目标尚未完成。无需用户补充信息。
 
 # 涉及文件
-PROGRESS.md
-src/model-directory.ts
-src/tool-list-models.ts
-src/members.ts
-src/tools.ts
-src/tool-names.ts
-src/tool-preflight-discuss.ts
-src/tool-edit-plan.ts
-src/index.ts
-scripts/model-directory.test.mjs
-scripts/harness-model-directory.mjs
-scripts/preflight-discuss.test.mjs
-scripts/preflight-defaults.test.mjs
-scripts/activation-guard.test.mjs
-scripts/lifecycle-verify.mjs
-scripts/verify.mjs
-package.json
-docs/model-route-discovery.md
-lib/
+- [评审范围](<src/qg-verdict.ts>)
+- [开始与结束绑定](<src/tools-guards.ts>)
+- [调度领取](<src/scheduler.ts>)
+- [成员领取](<src/tool-claim-task.ts>)
+- [队长 takeover](<src/tool-reassign-task.ts>)
+- [交付审计](<src/qg-delivery.ts>)
+- [解除命令](<src/escalation-resolution.ts>)
+- [命令注册](<src/index.ts>)
+- [状态类型](<src/types.ts>)
+- [持久化](<src/state.ts>)
+- [范围反例](<scripts/quality-gates-verdict-scope.test.mjs>)
+- [解除反例](<scripts/escalation-resolution.test.mjs>)
+- [rc.5 场景](<scripts/fixtures/harness-runtime-workflow.mjs>)
+- [工作流说明](<docs/team-workflow-improvements.md>)
+- [进度](<PROGRESS.md>)
