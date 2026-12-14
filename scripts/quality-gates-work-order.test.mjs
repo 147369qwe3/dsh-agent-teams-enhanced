@@ -338,6 +338,8 @@ test('#174: a capped scope is incomplete evidence and never passes as full cover
       writeFileSync(join(root, 'many', `f${String(index).padStart(4, '0')}.js`), `export const n = ${index}\n`)
     }
     const read = artifacts.readArtifactScope(root, ['many/'])
+    assert.equal(read.artifacts.length, artifacts.MAX_EXPANDED_ARTIFACTS)
+    assert.ok(read.gaps.some((gap) => /cap|partial/iu.test(gap.reason)), 'over-cap scope did not record an incomplete-evidence gap')
     const state = teamWithReview([])
     const review = {
       ...state.tasks[1],
@@ -396,10 +398,11 @@ test('#174/#161: the production audit carries current gaps, and an over-cap scop
 }, async () => {
   const root = workspace()
   try {
-    // The reviewed scope held 199 of its 200-file cap when the verdict closed;
-    // later rounds grow it past the cap, with the new files sorting last.
+    // The reviewed scope holds one file below the current cap when the verdict
+    // closes; later rounds grow it past the cap, with new files sorting last.
     mkdirSync(join(root, 'many'), { recursive: true })
-    for (let index = 0; index < 199; index += 1) {
+    const reviewCount = artifacts.MAX_EXPANDED_ARTIFACTS - 1
+    for (let index = 0; index < reviewCount; index += 1) {
       writeFileSync(join(root, 'many', `f${String(index).padStart(4, '0')}.js`), `export const n = ${index}\n`)
     }
     const atReview = artifacts.readArtifactScope(root, ['many/'])
@@ -413,7 +416,7 @@ test('#174/#161: the production audit carries current gaps, and an over-cap scop
       reviewedScope: ['many/'],
     }
     const reviewed = { ...state, taskSeq: 2, tasks: [state.tasks[0], review] }
-    for (let index = 199; index < 225; index += 1) {
+    for (let index = reviewCount; index < artifacts.MAX_EXPANDED_ARTIFACTS + 25; index += 1) {
       writeFileSync(join(root, 'many', `f${String(index).padStart(4, '0')}.js`), `export const n = ${index}\n`)
     }
     const { auditTeamWorkspace } = await import('../lib/workspace-audit.js')

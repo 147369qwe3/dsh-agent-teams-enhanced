@@ -311,6 +311,14 @@ export function assignmentPrompt(
   const protocol = ticket.profileProtocol?.trim() || '(none)'
   const executionPrompt = ticket.executionPrompt?.trim()
   const kind = ticket.kind?.trim() || 'work'
+  const checklist = kind === 'review'
+    ? 'Review checklist: inspect correctness, readability, architecture, security, and performance; cite concrete paths/lines, observable consequences, and required fixes; remain read-only.'
+    : kind === 'verification'
+      ? 'Verification checklist: run each declared check; record exact command, exit code, observed result, coverage, and limits; distinguish passed, failed, and skipped; do not claim skipped checks passed.'
+      : kind === 'integration'
+        ? 'Integration checklist: synthesize dependency, verification, and review evidence; report branch, changes, commands, and unresolved limits; distinguish static paths from bytes loaded by a running process; list actions not performed.'
+        : ''
+  const checklistSection = checklist === '' ? '' : `\nChecklist for ${kind}: ${checklist}\n`
   const staleWorkOrder = workOrderWarnings.length === 0
     ? ''
     : `\nBefore you edit anything: this auto-generated work order was derived from a workspace that has since changed.\n${workOrderWarnings.map((warning) => `- ${warning}`).join('\n')}\nRe-read the cited files first, locate the code by content anchor rather than by any position, and report a blocker instead of editing a target that no longer exists.\n`
@@ -366,7 +374,7 @@ Completed dependency results:
 ${formatDependencyOutputs(ticket.dependencyOutputs)}
 
 Task: ${ticket.taskId}${seed} — ${ticket.subject}${description}
-${staleWorkOrder}${contract === '' ? '' : `\nContract:\n${contract}\n`}
+${checklistSection}${staleWorkOrder}${contract === '' ? '' : `\nContract:\n${contract}\n`}
 ${structuredCompletion}
 Attempt: ${ticket.attempt}
 Attempt id: ${ticket.attemptId}
