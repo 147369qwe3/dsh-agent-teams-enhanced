@@ -4,6 +4,8 @@
 
 # 已完成
 
+- 三处投递缺陷 + stall 口径修正已提交并在提交态下验证绿（2026-12-16 16:17）：`7032de4 fix(delivery,status): …`、`9de7c78 docs(release-notes): guidance 是 steer-only`。`pnpm verify` 输出末尾 `Git artifacts match source and build settings.`，`EXIT=0`；`member-delivery-recovery.test.mjs` + `stall-report.test.mjs` 18/18；`scripts/lifecycle-verify.mjs` 输出 `all lifecycle checks passed`。
+- 结论收敛（推翻早前一条自我判断）：guidance **不能**用 queue 回退。`scripts/lifecycle-verify.mjs:1571` 的 blocking 检查守的就是"一条消息不许替已终结的 attempt 起一轮"；改成 steer-only + 把拒绝原文写进 `member.lastDispatchFailure` 后该检查转绿。此前那次 FAIL 的实测是 `deliveries=26/26 unread=1 status=failed`，原因是 queue 回退真的把消息投递了（`deliveredAt` 有值、无 `discardedAt`）。
 - 发布形态已同步到 `0.1.30-enhanced.25`（2026-12-16 15:28）：`package.json` 版本、`README.md` 14 处、`README_ZH.md` 13 处引用与 tgz 名全部对齐，新增 `release-notes/v0.1.30-enhanced.25.md`；`node scripts/readme-version.mjs` 输出 `README version references match 0.1.30-enhanced.25`。
 - 两条被版本号钉死的测试改成取值/形状断言：`scripts/release-metadata.test.mjs` 从 `package.json` 读 `version`，`scripts/distribution-identity.test.mjs` 断言 `-enhanced.<N>` 形状。此前每抬一次版本都会让这两条必然失败，属于测试绑定了必然变化的值。
 - 源码提交：`f5a3599 chore(release): 0.1.30-enhanced.25`（版本、persona briefs、scheduler-selection、投递三修、stall 报告、lib 产物）、`438de05 test+docs(release): 版本断言改成形状/取值，README 与发布说明同步 .25`。完整 `pnpm verify` 在两次提交后各退出 0（末尾 `Git artifacts match source and build settings.`，含 `stall-report`、`member-delivery-recovery`、README 版本检查）。
