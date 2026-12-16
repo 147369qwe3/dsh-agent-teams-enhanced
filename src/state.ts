@@ -14,6 +14,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
+import { validateControlledRun } from './workflow-types.ts'
+import { validMetricsState } from './run-metrics.ts'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -500,7 +502,7 @@ export async function reconcileFindingLedger(stateRoot: string, team: TeamState,
   const newEvents: FindingHistoryEvent[] = []
   for (const task of team.tasks) {
     const history = task.findingHistory ?? (task.findingHistory = [])
-    if (task.findings?.length && !history.some(event => (event.action === 'observed' || event.action === 'withdrawn' || event.action === 'superseded') && event.attempt === task.attempt)) {
+    if (task.findings?.length && !history.some(event => (event.action === 'observed' || event.action === 'withdrawn' || event.action === 'superseded' || event.action === 'resolved') && event.attempt === task.attempt)) {
       return `finding task ${task.id} has current findings without a recorded immutable observation; refusing to synthesize legacy provenance`
     }
     for (const finding of task.findings ?? []) {
@@ -603,6 +605,14 @@ interface TeamWriteCommit {
  */
 export async function writeTeam(stateRoot: string, state: TeamState, commit?: TeamWriteCommit): Promise<void> {
   if (state.findingLedgerError !== undefined) throw new Error(`finding ledger integrity error: ${state.findingLedgerError}`)
+  if (!validEscalationResolutions(state.escalationResolutions)) throw new Error('invalid escalation resolution audit')
+  let priorState: TeamState | undefined
+  try { priorState = JSON.parse(await readFile(join(stateRoot, state.id, 'team.json'), 'utf8')) as TeamState } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  const priorResolutions = priorState?.escalationResolutions ?? []
+  const nextResolutions = state.escalationResolutions ?? []
+  if (nextResolutions.length < priorResolutions.length || JSON.stringify(nextResolutions.slice(0, priorResolutions.length)) !== JSON.stringify(priorResolutions)) throw new Error('escalation resolution audit is append-only')
+  const additions = nextResolutions.slice(priorResolutions.length)
+  if (additions.length > 1 || additions.length === 1 && (priorState?.escalated !== true || state.escalated !== false) || priorState?.escalated === true && state.escalated === false && additions.length !== 1) throw new Error('escalation resolution and flag must commit atomically')
   const ledgerError = await reconcileFindingLedger(stateRoot, state, true)
   if (ledgerError !== undefined) throw new Error(`finding ledger integrity error: ${ledgerError}`)
   await atomicWriteText(join(stateRoot, state.id, 'team.json'), JSON.stringify(state, null, 2), commit)
@@ -1736,9 +1746,24 @@ function describeFindingDefect(finding: unknown): string | undefined {
   }
   return undefined
 }
+function validEscalationResolutions(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!Array.isArray(value)) return false
+  const ids = new Set<string>()
+  return value.every(item => {
+    if (!isRecord(item) || item['version'] !== 1 || !nonemptyString(item['commandId']) || ids.has(item['commandId']) || !nonemptyString(item['ownerSessionId']) || !nonemptyString(item['reason']) || (item['reason'] as string).length > 2000 || !isFiniteNumber(item['at']) || !Number.isSafeInteger(item['commandRunSeq']) || (item['commandRunSeq'] as number) < 0 || !Number.isSafeInteger(item['commandDoneSeq']) || (item['commandDoneSeq'] as number) <= (item['commandRunSeq'] as number) || typeof item['decisionDigest'] !== 'string' || !/^[a-f0-9]{64}$/u.test(item['decisionDigest']) || !Number.isSafeInteger(item['findingLedgerHead']) || (item['findingLedgerHead'] as number) < 0 || item['before'] !== true || item['after'] !== false) return false
+    ids.add(item['commandId'])
+    const taskRef = (ref: unknown): boolean => isRecord(ref) && nonemptyString(ref['taskId']) && Number.isSafeInteger(ref['attempt']) && (ref['attempt'] as number) >= 0
+    return Array.isArray(item['judgedTasks']) && item['judgedTasks'].length > 0 && item['judgedTasks'].every(taskRef)
+      && Array.isArray(item['sourceFindings']) && item['sourceFindings'].every(ref => taskRef(ref) && isRecord(ref) && nonemptyString(ref['findingId']) && typeof ref['revision'] === 'string' && /^[a-f0-9]{64}$/u.test(ref['revision']))
+  })
+}
+
 export function isTeamTask(value: unknown): value is TeamTask {
   if (!isRecord(value)) return false
   return typeof value['id'] === 'string'
+    && (value['scopeSyntax'] === undefined || value['scopeSyntax'] === 'exact-v1')
+    && (value['verdictStartScope'] === undefined || Array.isArray(value['verdictStartScope']) && value['verdictStartScope'].every(item => typeof item === 'string' && item.trim() !== ''))
     && isOptionalString(value['profileSeedId'])
     && (value['profileSeedId'] === undefined || value['profileSeedId'].trim() !== '')
     && typeof value['subject'] === 'string'
@@ -1778,6 +1803,8 @@ function isTeamState(value: unknown, expectedId: string): value is TeamState {
     && typeof value['name'] === 'string'
     && value['name'].trim() !== ''
     && isOptionalString(value['description'])
+    && (value['controlledRun'] === undefined || validateControlledRun(value['controlledRun']))
+    && (value['metrics'] === undefined || validMetricsState(value['metrics']))
     && (value['profile'] === undefined || isTeamProfileSnapshot(value['profile']))
     && typeof value['captainSessionId'] === 'string'
     && value['captainSessionId'] !== ''
@@ -1797,6 +1824,7 @@ function isTeamState(value: unknown, expectedId: string): value is TeamState {
     && (value['haltedAt'] === undefined || isFiniteNumber(value['haltedAt']))
     && (value['reviewPolicy'] === undefined || isReviewPolicy(value['reviewPolicy']))
     && (value['escalated'] === undefined || typeof value['escalated'] === 'boolean')
+    && validEscalationResolutions(value['escalationResolutions'])
     && (value['rerunChecks'] === undefined || typeof value['rerunChecks'] === 'boolean')
     && (value['rerunCwd'] === undefined || (typeof value['rerunCwd'] === 'string' && value['rerunCwd'].trim() !== ''))
     && (value['rerunTimeoutMs'] === undefined || isRerunTimeout(value['rerunTimeoutMs']))

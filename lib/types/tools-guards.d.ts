@@ -22,6 +22,7 @@ export declare function teamLockKey(stateRoot: string, teamId: string): string;
  * the gate was being formed. A verdict that ran over a moving workspace binds
  * the drift explicitly instead of claiming the current bytes.
  */
+export declare function startVerdictBinding(workspace: string, team: TeamState, task: TeamTask): void;
 export declare function bindClosingVerdict(workspace: string, team: TeamState, task: TeamTask): void;
 /** Process-local lock key enforcing one active team per captain session. */
 export declare function captainLockKey(stateRoot: string, captainId: string): string;

@@ -19,7 +19,9 @@ import type { UsePanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
 // provider/model/effort metadata without mutating the captain's own selection.
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { ActivitySurface, WorkspaceActivity, createWorkspaceBridge, TEAM_TAB_ID, TEAM_TAB_KIND } from './WorkspaceActivity.tsx'
+import { createActivityRpcFetch, createApproveStagedPlan } from './activity-rpc.ts'
 import { TeamChatEntry, TeamTurnCard } from './TeamChatEntry.tsx'
 import { createWorkspaceState } from './workspace-state.ts'
 import { AgentTeamsCard, type AgentTeamsCardInjected } from './AgentTeamsCard.tsx'
@@ -37,7 +39,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /** Required services: conversation nodes, slots, sessions navigation, and locale. */
-export const inject = ['uiConversation', 'slots', 'sessions', 'locale', 'modelDirectories', 'layout']
+export const inject = ['uiConversation', 'slots', 'sessions', 'locale', 'modelDirectories', 'layout', 'connection']
 
 /** The host supplies this hook for the lifetime of a 0.1.5 root slot. */
 interface PanelNavigationProps {
@@ -56,6 +58,8 @@ function HiddenAgentTeamsCommand(): null {
  * monitor via a window event — the recovery path for an old session.
  */
 export function apply(ctx: ClientContext): void {
+  const fetchActivity = createActivityRpcFetch((ctx.get('connection') as ConnectionHandle).rpc)
+  const approveStagedPlan = createApproveStagedPlan((ctx.get('connection') as ConnectionHandle).rpc)
   const bridge = createWorkspaceBridge()
   const state = createWorkspaceState()
   ctx.effect(
@@ -80,6 +84,8 @@ export function apply(ctx: ClientContext): void {
       modelDirectories={ctx.modelDirectories}
       openMember={openMember}
       t={t}
+      fetchActivity={fetchActivity}
+      approveStagedPlan={approveStagedPlan}
     />
     )
   }
@@ -104,7 +110,7 @@ export function apply(ctx: ClientContext): void {
       const dispose = native.slots.register({
         name: 'sidebar.right.pane.tab', key: TEAM_TAB_ID,
         locale: AGENT_TEAMS_LOCALE_NAMESPACE,
-        inject: () => ({ state, modelDirectories: native.modelDirectories, openMember }),
+        inject: () => ({ state, modelDirectories: native.modelDirectories, openMember, fetchActivity, approveStagedPlan }),
       }, WorkspaceActivity)
       bridge.set(native.sidebarRight)
       return () => { bridge.set(undefined); dispose() }

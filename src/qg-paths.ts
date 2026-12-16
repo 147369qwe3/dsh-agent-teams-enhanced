@@ -3,7 +3,34 @@
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
 
+import type { ParsedScopeEntry, ScopeContract, ScopePathResult, ScopeSyntax } from './workflow-types.ts'
+
 export type PathClassification = 'in_scope' | 'out_of_scope' | 'undeclared' | 'illegal'
+
+/** Missing syntax deliberately retains the historical literal matcher. */
+export function parseScopeEntry(raw: string, syntax?: ScopeSyntax): ParsedScopeEntry {
+  const text = typeof raw === 'string' ? raw.trim().replaceAll('\\', '/') : ''
+  const normalized = normalizeWorkspacePath(text)
+  const directory = text.endsWith('/') || text === '.'
+  if (syntax === 'exact-v1' && /[*?\[\]{}]/u.test(text)) {
+    const prefix = text.split(/[*?\[\]{}]/u)[0]?.replace(/\/+$/u, '') ?? ''
+    return { raw, kind: 'invalid', valid: false, code: 'SCOPE_GLOB_UNSUPPORTED', suggestions: prefix && normalizeWorkspacePath(prefix) !== undefined ? [`${prefix}/`, 'List exact file paths.'] : ['Use ./ or list exact file paths.'] }
+  }
+  if (normalized === undefined || text === '' || (syntax === 'exact-v1' && /[\u0000-\u001f\u007f]/u.test(raw))) {
+    return { raw, kind: 'invalid', valid: false, code: 'SCOPE_PATH_INVALID', suggestions: ['Use a workspace-relative file or a directory with a trailing slash.'] }
+  }
+  return { raw, normalized, kind: directory ? 'directory' : 'file', valid: true, suggestions: [] }
+}
+
+export function classifyScopePath(path: string, contract: ScopeContract): ScopePathResult {
+  if (normalizeWorkspacePath(path) === undefined || /[\u0000-\u001f\u007f]/u.test(path)) return { path, classification: 'illegal', remediation: 'Use a workspace-relative path without parent traversal or control characters.' }
+  const matches = (entry: string): boolean => parseScopeEntry(entry, contract.scopeSyntax).valid && pathMatchesScope(path, entry)
+  const matchedIn = contract.inScope?.find(matches)
+  const matchedOut = contract.outOfScope?.find(matches)
+  const defaultExclusion = defaultExclusionReason(path)
+  const classification = defaultExclusion !== undefined || matchedOut !== undefined ? 'out_of_scope' : matchedIn !== undefined ? 'in_scope' : 'undeclared'
+  return { path, classification, ...(matchedIn === undefined ? {} : { matchedIn }), ...(matchedOut === undefined ? {} : { matchedOut }), ...(defaultExclusion === undefined ? {} : { defaultExclusion }), ...(matchedIn !== undefined && matchedOut !== undefined ? { conflict: true } : {}), remediation: defaultExclusion !== undefined ? 'Default exclusions cannot be widened by a task contract.' : matchedOut !== undefined ? 'Remove the forbidden change or explicitly revise the contract before execution.' : matchedIn !== undefined ? 'Covered by the current contract; completion still audits current bytes.' : 'Declare the exact file or a trailing-slash directory before execution.' }
+}
 
 export function normalizeWorkspacePath(path: string): string | undefined {
   if (typeof path !== 'string') return undefined

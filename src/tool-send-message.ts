@@ -128,7 +128,7 @@ export function registerSendMessageTool(env: ToolEnv): void {
       let delivered: 'wake' | 'mailbox' = 'mailbox'
       if (captain !== undefined) {
         const text = mailboxPrompt(prepared.fresh.id, prepared.recipient.name, [prepared.message])
-        const accepted = await dispatchMember(captain, prepared.fresh.id, prepared.recipient.name, text, exec.signal, 'steer', prepared.message.attemptId)
+        const accepted = await dispatchMember(captain, prepared.fresh.id, prepared.recipient.name, text, exec.signal, 'steer', prepared.message.attemptId, 'guidance')
         delivered = accepted ? 'wake' : 'mailbox'
         if (accepted) {
           await withTeamLock(teamLockKey(stateRoot, prepared.fresh.id), () => (

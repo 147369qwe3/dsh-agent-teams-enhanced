@@ -6,6 +6,7 @@ import { type TaskRevision, type TeamState, type TeamTask } from './types.ts';
 export declare const DEFAULT_REVIEW_ACCEPTANCE: readonly ["The latest implementation meets the user goal", "No unresolved blocker or high findings"];
 export declare const DEFAULT_REVIEW_OBJECTIVE = "Review whether the latest implementation satisfies the user goal";
 export interface ContractAmendmentInput {
+    scopeSyntax?: import('./workflow-types.ts').ScopeSyntax;
     objective?: string;
     acceptance?: string[];
     verify?: string[];
@@ -40,6 +41,7 @@ export declare function sanitizeReviewObjective(value: string | undefined, fallb
 export declare function sanitizeReviewAcceptance(values: readonly string[] | undefined): string[];
 export interface ContractCoherenceInput {
     kind?: string;
+    scopeSyntax?: import('./workflow-types.ts').ScopeSyntax;
     objective?: string;
     description?: string;
     inScope?: string[];

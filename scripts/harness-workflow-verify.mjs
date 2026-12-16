@@ -1,0 +1,41 @@
+/** Offline rc.5 product composition. Never installs into a user profile. */
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
+import { compareInstalled } from './harness-runtime-artifact.mjs';
+const args=process.argv.slice(2), option=n=>{const i=args.indexOf(n);return i<0?undefined:args[i+1]};
+const source=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const report=option('--report-dir')?resolve(option('--report-dir')):fs.mkdtempSync(join(tmpdir(),'dsh-workflow-rc5-'));
+if(option('--report-dir'))fs.mkdirSync(report); // Never reuse an earlier report.
+const exe=option('--desktop-exe')??'D:\\dsh\\DeepSeek Harness.exe';
+const installedRoot=join(dirname(exe),'resources','app.asar','dsh');
+const runtime=join(report,'runtime'), home=join(runtime,'home'), profile=join(home,'profiles','headless'), workspace=join(report,'workspace');
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const json=(p,v)=>fs.writeFileSync(p,JSON.stringify(v,null,2)+'\n');
+const cleanEnv=()=>Object.fromEntries(['PATH','Path','SystemRoot','WINDIR','TEMP','TMP','COMSPEC','PATHEXT','USERPROFILE','LOCALAPPDATA','APPDATA','PROGRAMFILES','ProgramFiles'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+const env={...cleanEnv(),ELECTRON_RUN_AS_NODE:'1',DSH_HOME:home,DSH_TELEMETRY_DISABLED:'1',DSH_PERMISSION_MODE:'danger-full-access',LAB_TRACE:join(report,'trace.jsonl'),LAB_PACKAGE:'@local/dsh-agent-teams-enhanced',LAB_EXECUTOR_TARGET:option('--executor-target')??'current_session'};
+function run(label,bin,argv,options={}){const r=spawnSync(bin,argv,{cwd:source,env:cleanEnv(),encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024,...options});fs.writeFileSync(join(report,label+'.stdout.txt'),r.stdout??'');fs.writeFileSync(join(report,label+'.stderr.txt'),r.stderr??'');if(r.status!==0)throw Error(label+' failed: '+(r.error?.message??r.stderr??r.status));return r}
+function unpack(artifact,destination){const tar=gunzipSync(fs.readFileSync(artifact));let pending;for(let o=0;o+512<=tar.length;){const h=tar.subarray(o,o+512);if(h.every(b=>!b))break;const txt=b=>b.toString('utf8').split('\0')[0];const size=parseInt(txt(h.subarray(124,136)).trim()||'0',8),type=String.fromCharCode(h[156]||48),body=tar.subarray(o+512,o+512+size);if(!Number.isSafeInteger(size)||size<0||o+512+size>tar.length)throw Error('Invalid archive size');o+=512+Math.ceil(size/512)*512;if(type==='x'){const found=body.toString('utf8').split('\n').find(l=>/^\d+ path=/.test(l));if(found)pending=found.replace(/^\d+ path=/,'');continue}if(type==='L'){pending=txt(body);continue}const raw=pending??[txt(h.subarray(345,500)),txt(h.subarray(0,100))].filter(Boolean).join('/');pending=undefined;if(!raw.startsWith('package/')||raw.includes('\\')||raw.includes('\0')||raw.split('/').some(v=>v==='..')||/^[A-Za-z]:/.test(raw))throw Error('Unsafe archive path');if(type==='5')continue;if(type!=='0')throw Error('Archive links/devices are forbidden');const relative=raw.slice(8);if(!relative||relative.startsWith('/')||relative.split('/').some(v=>!v||v==='..'))throw Error('Unsafe archive entry');const file=join(destination,relative);fs.mkdirSync(dirname(file),{recursive:true});fs.writeFileSync(file,body)}}
+try{
+ if(!fs.existsSync(exe))throw Error('rc.5 Electron carrier not found; pass --desktop-exe.');
+ let artifact=option('--artifact')?resolve(option('--artifact')):undefined;
+ if(!artifact){const nodeDir=dirname(process.execPath),npm=join(nodeDir,'node_modules','npm','bin','npm-cli.js');if(!fs.existsSync(npm))throw Error('Local npm CLI required for offline pack');run('pack',process.execPath,[npm,'pack','--ignore-scripts','--offline','--pack-destination',report]);const packed=fs.readdirSync(report).filter(n=>n.endsWith('.tgz'));if(packed.length!==1)throw Error('Pack did not produce one frozen artifact');artifact=join(report,packed[0])}
+ const artifactHash=sha(fs.readFileSync(artifact));
+ // ASAR-aware copying uses the same Electron ABI as the bundled native modules.
+ const prepare=join(report,'prepare.mjs');fs.writeFileSync(prepare,`import fs from 'node:fs';import path from 'node:path';import{createHash}from'node:crypto';const root=${JSON.stringify(installedRoot)},dest=${JSON.stringify(runtime)};const hash=b=>createHash('sha256').update(b).digest('hex');let files=0,bytes=0;function copy(s,d){const st=fs.lstatSync(s);if(st.isSymbolicLink())throw Error('Runtime link requires explicit review: '+s);if(st.isDirectory()){fs.mkdirSync(d,{recursive:true});for(const n of fs.readdirSync(s))copy(path.join(s,n),path.join(d,n))}else if(st.isFile()){const b=fs.readFileSync(s);fs.writeFileSync(d,b);files++;bytes+=b.length}}copy(root,dest);const packages=[];for(const n of fs.readdirSync(path.join(dest,'node_modules','@deepseek-ai'))){if(!n.startsWith('dsh'))continue;const p=path.join(dest,'node_modules','@deepseek-ai',n,'package.json'),b=fs.readFileSync(p),j=JSON.parse(b);if(j.version!=='0.2.2-rc.5')throw Error('Mixed DSH version: '+j.name+' '+j.version);packages.push({name:j.name,version:j.version,path:p,sha256:hash(b)})}fs.writeFileSync(${JSON.stringify(join(report,'runtime-graph.json'))},JSON.stringify({source:root,runtime:dest,node:process.version,electron:process.versions.electron,files,bytes,packages},null,2));`);
+ run('prepare',exe,['--expose-internals',prepare],{env:{...cleanEnv(),ELECTRON_RUN_AS_NODE:'1'}});
+ const plugin=join(runtime,'node_modules','@local','dsh-agent-teams-enhanced');unpack(artifact,plugin);const comparison=compareInstalled(artifact,plugin);if(!comparison.passed)throw Error('Candidate bytes differ: '+JSON.stringify(comparison));
+ fs.mkdirSync(profile,{recursive:true});fs.mkdirSync(workspace,{recursive:true});
+ // The profile sits below the isolated runtime, so every bare import resolves there.
+ json(join(profile,'package.json'),{name:'workflow-product-fixture',version:'0.0.0',private:true,type:'module',dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-headless','@local/dsh-agent-teams-enhanced'],patchReload:'startup'}}});
+ for(const [s,d]of[['harness-runtime-workflow.mjs','fixture-workflow.mjs'],['harness-runtime-workflow-llm.mjs','fixture-llm.mjs']])fs.copyFileSync(join(source,'scripts','fixtures',s),join(profile,d));
+ fs.writeFileSync(join(profile,'cordis.patch.yml'),`- id: llm-deepseek\n  disabled: true\n- id: llm-pi-ai\n  disabled: true\n- id: headless-runner\n  disabled: true\n- id: credentials\n  disabled: false\n- id: agent-default-model\n  config:\n    provider: workflow-lab\n    model: original\n- insert:\n    - id: workflow-lab-llm\n      name: ./fixture-llm.mjs\n    - id: workflow-lab-driver\n      name: ./fixture-workflow.mjs\n    - id: runtime-lab-webserver\n      name: '@deepseek-ai/dsh-host-webserver'\n      config:\n        host: 127.0.0.1\n        port: 0\n    - id: runtime-lab-connection\n      name: '@deepseek-ai/dsh-client-connection'\n    - id: runtime-lab-workspace\n      name: '@deepseek-ai/dsh-workspace'\n`);
+ const result=run('product',exe,['--expose-internals',join(runtime,'node_modules','@deepseek-ai','dsh','lib','bin.js'),'--profile','headless','Run the authorized isolated workflow fixture.'],{cwd:workspace,env,timeout:180000});
+ const trace=fs.readFileSync(env.LAB_TRACE,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);const done=trace.find(x=>x.event==='workflow-passed');if(!done||!result.stdout.includes('WORKFLOW_PRODUCT_OK'))throw Error('Real product completion marker missing');
+ if(sha(fs.readFileSync(artifact))!==artifactHash||!compareInstalled(artifact,plugin).passed)throw Error('Artifact changed during verification');
+ json(join(report,'result.json'),{passed:true,artifact,artifactHash,plugin,report,runtimeGraphSha256:sha(fs.readFileSync(join(report,'runtime-graph.json'))),evidence:done,boundary:'Deterministic scripted LLM; real CLI, Loader, Agent, tools, FS and audit. No real-provider availability or price claim.'});console.log('WORKFLOW_PRODUCT_OK '+report);
+}catch(error){json(join(report,'result.json'),{passed:false,error:String(error),report});console.error(String(error)+'\nReport: '+report);process.exitCode=1}

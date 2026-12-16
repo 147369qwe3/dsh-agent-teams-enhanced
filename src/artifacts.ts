@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Workspace byte identity: the only module in this plugin that reads artifact
  * bytes off disk.
  *
@@ -30,6 +30,8 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, readdirSync, realp
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { isDefaultExcludedPath, normalizeWorkspacePath } from './quality-gates.ts'
 import type { ArtifactDigest, ArtifactScopeGap, ArtifactSnapshot } from './types.ts'
+import { parseScopeEntry } from './qg-paths.ts'
+import type { ScopeSyntax } from './workflow-types.ts'
 
 /**
  * Directory segments never walked when a scope pattern names a directory:
@@ -45,7 +47,7 @@ const SKIPPED_SEGMENTS = new Set(['.git', '.dsh', '.agent-teams', 'node_modules'
  * the walk stops here — and says so with a gap, because a silently truncated
  * list would let a change outside the list pass as "unchanged".
  */
-export const MAX_EXPANDED_ARTIFACTS = 200
+export const MAX_EXPANDED_ARTIFACTS = 500
 
 /** Result of reading a declared scope: what was read, and what could not be. */
 export interface ArtifactScopeRead {
@@ -300,6 +302,7 @@ function readScope(
   patterns: readonly string[],
   inspect: (normalized: string) => PathOutcome,
   observe: (prefix: string, signature: string) => void,
+  syntax?: ScopeSyntax,
 ): ArtifactScopeRead {
   const workspaceRoot = workspaceRootOf(workspace)
   const gaps: ArtifactScopeGap[] = []
@@ -318,6 +321,8 @@ function readScope(
   for (const raw of patterns) {
     if (typeof raw !== 'string') continue
     const trimmed = raw.trim()
+    const parsed = parseScopeEntry(raw, syntax)
+    if (!parsed.valid) { gap(trimmed, `${parsed.code}: ${parsed.suggestions.join(' ')}`); continue }
     const posix = trimmed.replaceAll('\\', '/')
     const directory = posix.endsWith('/') || posix === '.'
     const normalized = normalizeWorkspacePath(raw)
@@ -362,8 +367,11 @@ function readScope(
       continue
     }
     if (outcome.kind === 'directory') {
-      // An explicitly named directory is expanded instead of being reported as
-      // unreadable: `src/lib` and `src/lib/` must behave the same.
+      if (syntax === 'exact-v1') {
+        gap(normalized, `exact_directory_requires_slash: use ${normalized}/ to include its children`)
+        continue
+      }
+      // Legacy contracts retain their recorded historical expansion.
       walkDirectory({ workspace, workspaceRoot, pattern: normalized, prefix: normalized, push, gap: (reason) => gap(normalized, reason), full, observe })
       continue
     }
@@ -382,7 +390,7 @@ function readScope(
  * changed file identities and changed directory membership instead of handing
  * out a mixture of revisions as complete evidence.
  */
-export function readArtifactScopes(workspace: string, scopes: readonly (readonly string[])[]): ArtifactScopeRead[] {
+export function readArtifactScopes(workspace: string, scopes: readonly (readonly string[])[], syntaxes: readonly (ScopeSyntax | undefined)[] = []): ArtifactScopeRead[] {
   const root = workspaceRootOf(workspace)
   const paths = new Map<string, PathOutcome>()
   const directories = new Map<string, string>()
@@ -400,7 +408,7 @@ export function readArtifactScopes(workspace: string, scopes: readonly (readonly
     if (prior !== undefined && prior !== signature) changedDirectories.add(prefix)
     directories.set(prefix, signature)
   }
-  const reads = scopes.map(patterns => readScope(workspace, patterns, inspect, observe))
+  const reads = scopes.map((patterns, index) => readScope(workspace, patterns, inspect, observe, syntaxes[index]))
   const changed = new Map<string, string>()
   for (const [path, outcome] of paths) {
     try {
@@ -440,8 +448,8 @@ export function readArtifactScopes(workspace: string, scopes: readonly (readonly
 }
 
 /** Read one scope without retaining byte identities for the next request. */
-export function readArtifactScope(workspace: string, patterns: readonly string[]): ArtifactScopeRead {
-  return readArtifactScopes(workspace, [patterns])[0] as ArtifactScopeRead
+export function readArtifactScope(workspace: string, patterns: readonly string[], syntax?: ScopeSyntax): ArtifactScopeRead {
+  return readArtifactScopes(workspace, [patterns], [syntax])[0] as ArtifactScopeRead
 }
 
 /**
@@ -480,8 +488,8 @@ export function expandScopePaths(workspace: string, patterns: readonly string[])
  * deletion is visible as drift, and any incomplete coverage is carried in
  * `gaps`.
  */
-export function snapshotWorkspacePaths(workspace: string, patterns: readonly string[]): ArtifactSnapshot {
+export function snapshotWorkspacePaths(workspace: string, patterns: readonly string[], syntax?: ScopeSyntax): ArtifactSnapshot {
   const at = Date.now()
-  const { artifacts, gaps } = readArtifactScope(workspace, patterns)
+  const { artifacts, gaps } = readArtifactScope(workspace, patterns, syntax)
   return { at, artifacts, ...gaps.length === 0 ? {} : { gaps } }
 }

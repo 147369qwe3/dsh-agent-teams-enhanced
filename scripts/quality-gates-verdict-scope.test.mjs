@@ -1,10 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, mkdir, writeFile, unlink } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { ToolRuntime } from '@deepseek-ai/dsh-tools'
+import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { auditTeamWorkspace } from '../lib/workspace-audit.js'
+import { MAX_EXPANDED_ARTIFACTS } from '../lib/artifacts.js'
+import { canDeclareDelivery } from '../lib/quality-gates.js'
+import { startVerdictBinding } from '../lib/tools-guards.js'
+import { registerClaimTaskTool } from '../lib/tool-claim-task.js'
+import { registerUpdateTaskTool } from '../lib/tool-update-task.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bindReviewToRevision, evaluateQualityCompletion, qualityGateSummary, verdictScopePatterns } from '../lib/quality-gates.js'
-import { createTeamDir } from '../lib/state.js'
+import { createTeamDir, readTeam } from '../lib/state.js'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 
 const verdicts = ['pass', 'needs_revision', 'reject']
@@ -228,4 +240,59 @@ test('verdict binding: the full record stays intact while the semantic subset dr
   const strict = bindReviewToRevision(team, team.tasks[1], { artifacts, semantic: [] })
   assert.deepEqual(strict.reviewedArtifacts.map(item => item.path), ['src/a.ts', 'package.json'])
   assert.equal(strict.reviewedSemanticArtifacts, undefined)
+})
+
+const inheritedPaths = ['lib/client/activity-monitor.js', 'lib/types/qg-findings.d.ts', 'lib/types/qg-review-chain.d.ts']
+const reqTools = createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))
+const { createScope } = await import(pathToFileURL(reqTools.resolve('@deepseek-ai/dsh-scope')).href)
+
+async function inheritedRuntime() {
+  const workspace = await mkdtemp(join(tmpdir(), 'inherited-binding-')), root = join(workspace, '.agent-teams'), host = new Context()
+  const prompt = host.plugin(SystemPrompt, { includeHarnessIdentity: false }); await prompt.await()
+  const tools = host.plugin(ToolRuntime, { mode: 'native' }); await tools.await()
+  for (const path of ['a.js', ...inheritedPaths]) { await mkdir(dirname(join(workspace, path)), { recursive: true }); await writeFile(join(workspace, path), 'export const fixture = 1\n') }
+  const write = { id: 'i', subject: 'write', kind: 'implementation', status: 'completed', dependencies: [], assignee: 'writer', writeAuthors: ['writer'], writeAuthorsComplete: true, attempt: 1, createdAt: 1, updatedAt: 2, objective: 'write', acceptance: ['done'], verify: ['node --check a.js'], acceptanceResults: [{ criterion: 'done', status: 'passed' }], commandsRun: [{ command: 'node --check a.js', status: 'passed', exitCode: 0 }], inScope: ['a.js'], changedPaths: ['a.js'] }
+  const repair = { ...write, id: 'p', kind: 'repair', sourceTaskId: 'i', dependencies: ['i'], createdAt: 3, updatedAt: 4, scopeSyntax: 'exact-v1', inScope: ['a.js', ...inheritedPaths] }
+  const review = { id: 'r', subject: 'review inherited artifacts', kind: 'review', status: 'pending', dependencies: ['p'], reviewedTaskId: 'p', assignee: 'checker', attempt: 0, createdAt: 5, updatedAt: 5, objective: 'Review full explicit scope', acceptance: ['good'], strictBinding: true, scopeSyntax: 'exact-v1', inScope: ['a.js', ...inheritedPaths] }
+  await createTeamDir(root, { id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 1, taskSeq: 3, members: [{ id: 'checker', name: 'checker', status: 'idle', joinedAt: 1 }, { id: 'writer', name: 'writer', status: 'idle', joinedAt: 1 }], tasks: [write, repair, review] })
+  let owner; const checker = { id: 'checker', session: { header: { cwd: workspace, version: 4, seedLength: 0 }, append() {}, requestHeader() { return { config: { provider: 'fake', model: 'fake' } } } } }
+  const plugin = host.plugin({ inject: ['tools'], apply(ctx) { owner = ctx; const view = { tools: ctx.tools, effect: setup => ctx.effect(setup), on: () => () => {}, agents: { get: id => id === checker.id ? checker : undefined, list: () => [] }, logger: { debug() {}, warn() {} } }; const env = { ctx: view, config: { stateDir: '.agent-teams', profiles: {}, toolPolicies: {} }, scheduler: { kickTeam: async () => {} } }; registerClaimTaskTool(env); registerUpdateTaskTool(env) } }); await plugin.await()
+  const scope = createScope(owner, checker); checker.ctx = scope.ctx
+  const call = (name, args) => host.tools.execute({ name: 'agent_teams_' + name, arguments: args, callId: 'scope-' + Math.random(), agent: checker, signal: new AbortController().signal })
+  return { workspace, root, call, read: () => readTeam(root, 'd'), close: async () => { scope.dispose(); await plugin.dispose(); await tools.dispose(); await prompt.dispose(); await rm(workspace, { recursive: true, force: true }) } }
+}
+
+for (const path of inheritedPaths) for (const mutation of ['modify', 'delete']) for (const phase of ['during', 'after']) {
+  test(`explicit inherited bytes: ${phase} ${mutation} ${path} blocks delivery through real ToolRuntime and reload`, async () => {
+    const f = await inheritedRuntime()
+    try {
+      const claim = await f.call('claim_task', { task_id: 'r' }); assert.equal(claim.isError, false, JSON.stringify(claim))
+      let team = await f.read(); const task = team.tasks[2], attempt = task.attemptId
+      assert.deepEqual(task.verdictStartScope, ['a.js', ...inheritedPaths]); assert.deepEqual(task.verdictStartSnapshot.artifacts.map(x => x.path), ['a.js', ...inheritedPaths])
+      const change = () => mutation === 'delete' ? unlink(join(f.workspace, path)) : writeFile(join(f.workspace, path), 'export const fixture = 2\n')
+      assert.equal((await f.call('update_task', { task_id: 'r', attempt_id: attempt, status: 'in_progress' })).isError, false)
+      if (phase === 'during') await change()
+      const completed = await f.call('update_task', { task_id: 'r', attempt_id: attempt, status: 'completed', verdict: 'pass', acceptanceResults: [{ criterion: 'good', status: 'passed' }] })
+      assert.equal(completed.isError, false, JSON.stringify(completed))
+      team = await f.read(); assert.deepEqual(team.tasks[2].reviewedScope, ['a.js', ...inheritedPaths]); assert.ok(team.tasks[2].reviewedArtifacts.some(x => x.path === path))
+      if (phase === 'after') { assert.equal(canDeclareDelivery(team, auditTeamWorkspace(f.workspace, team)).ok, true); await change() }
+      const saved = await f.read(); const delivery = canDeclareDelivery(saved, auditTeamWorkspace(f.workspace, saved)); assert.equal(delivery.ok, false, JSON.stringify(delivery)); assert.match(delivery.blockers.join('\n'), new RegExp(path.replaceAll('.', '\\.')))
+      assert.deepEqual(saved.tasks[1].changedPaths, ['a.js'], 'unchanged inherited files must not be fabricated as repair delta')
+    } finally { await f.close() }
+  })
+}
+
+test('explicit scope preserves no sibling inference and refuses exclusions, globs and the enumeration cap', async () => {
+  const f = await inheritedRuntime()
+  try {
+    const team = await f.read(); const review = team.tasks[2]
+    team.tasks.push({ ...team.tasks[0], id: 's', changedPaths: ['sibling.js'] }); review.dependencies.push('s')
+    assert.equal(verdictScopePatterns(team, review).includes('sibling.js'), false)
+    for (const forbidden of ['.env', 'secrets/', '../escape', 'lib/**']) assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, inScope: [forbidden], outOfScope: [] }), /scope/)
+    assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, outOfScope: [inheritedPaths[0]] }), /conflicting/)
+  // One file past the declared ceiling: a scope the audit cannot capture whole
+  // must refuse, not bind a verdict to a partial list.
+  await mkdir(join(f.workspace, 'many')); for (let i = 0; i < MAX_EXPANDED_ARTIFACTS + 1; i++) await writeFile(join(f.workspace, 'many', `${i}.js`), 'x')
+    assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, inScope: ['many/'] }), /completely captured/)
+  } finally { await f.close() }
 })

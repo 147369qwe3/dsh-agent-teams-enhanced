@@ -5,6 +5,7 @@
 import { type AcceptanceResult, type CommandResult, type ReviewFinding, type ReviewVerdict, type TaskKind, type TaskStatus, type TeamState, type TeamTask } from './types.ts';
 export interface CreateTaskInput {
     subject: string;
+    scopeSyntax?: import('./workflow-types.ts').ScopeSyntax;
     description?: string;
     dependencies?: string[];
     assignee?: string;

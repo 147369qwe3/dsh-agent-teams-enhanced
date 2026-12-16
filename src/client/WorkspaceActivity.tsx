@@ -33,7 +33,7 @@ export function ActivitySurface({ bridge, state, ...props }: ActivityPanelProps 
   return sidebar === undefined ? <ActivityPanel {...props} /> : <WorkspaceMonitor {...props} sidebar={sidebar} state={state} />
 }
 
-function WorkspaceMonitor({ sessionsList, sidebar, state }: ActivityPanelProps & {
+function WorkspaceMonitor({ sessionsList, sidebar, state, fetchActivity }: ActivityPanelProps & {
   sidebar: ISidebarRight
   state: WorkspaceActivityState
 }) {
@@ -47,6 +47,7 @@ function WorkspaceMonitor({ sessionsList, sidebar, state }: ActivityPanelProps &
     state.status(current, 'loading')
     const controller = startActivityPolling(currentTargets, {
       discoverySessionId: current,
+      fetchState: fetchActivity,
       getPublishedRows: getPublishedActivityRows,
       onStatus(status) {
         state.status(current, status)
@@ -82,9 +83,11 @@ export type WorkspaceActivityProps = PropsRuntime<'sidebar.right.pane.tab'> & Pr
   state: WorkspaceActivityState
   modelDirectories: ActivityPanelProps['modelDirectories']
   openMember: ActivityPanelProps['openMember']
+  fetchActivity: NonNullable<ActivityPanelProps['fetchActivity']>
+  approveStagedPlan: NonNullable<ActivityPanelProps['approveStagedPlan']>
 }
 
-export function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirectories, openMember }: WorkspaceActivityProps) {
+export function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirectories, openMember, fetchActivity, approveStagedPlan }: WorkspaceActivityProps) {
   const { tab } = useTabInfo()
   const snapshots = useSyncExternalStore(subscribeActivitySnapshots, getActivitySnapshotsSnapshot)
   const local = useSyncExternalStore(state.subscribe, state.getSnapshot)
@@ -108,7 +111,7 @@ export function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirect
   // Explicit reconnect is bounded and cleaned up; ordinary polling is owned by the monitor.
   useEffect(() => {
     if (retry === 0 || !tab.visible) return
-    const controller = startActivityPolling([], { discoverySessionId: sessionId, onStatus: value => state.status(sessionId, value) })
+    const controller = startActivityPolling([], { discoverySessionId: sessionId, fetchState: fetchActivity, onStatus: value => state.status(sessionId, value) })
     void controller.firstTick.finally(() => { controller.stop() })
     return () => { controller.stop() }
   }, [retry, sessionId, state, tab.visible])
@@ -137,7 +140,7 @@ export function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirect
         </section> : <>
           <TeamSection key={`${sessionId}:${selected.teamId}`} team={selected} workspace historic={history}
             modelDirectory={selected.phase === 'staged' ? modelDirectories.directoryFor(sessionId) : undefined}
-            onContinuePlanning={backToChat} onDiscarded={backToChat} onNavigate={openMember} t={t} />
+            onContinuePlanning={backToChat} onDiscarded={backToChat} approveStagedPlan={approveStagedPlan} onNavigate={openMember} t={t} />
         </>}
       </div>
     </div>

@@ -8,11 +8,12 @@
  * @module dsh-agent-teams/tools
  */
 
+import { amendTaskContract } from './qg-contract.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { agentTeamsSource, observedSessionFormatVersion } from './harness-compat.ts'
 import { sessionLeadsTeamAsync } from './lineage.ts'
 import { installMailboxAdmission } from './mailbox.ts'
-import { deliverToMember, installMemberDelegationGuard, installMemberSelectionRuntime, installRetiredMemberGuard, resolveMemberLlmSelection, spawnMember, validateMemberLlmSelections } from './members.ts'
+import { deliverMemberWakeDetailed, deliverToMember, installMemberDelegationGuard, installMemberSelectionRuntime, installRetiredMemberGuard, resolveMemberLlmSelection, spawnMember, validateMemberLlmSelections } from './members.ts'
 import { installTeamScheduler } from './scheduler.ts'
 import { CAPTAIN_KEY, archiveTeamDir, readTeam, recordRetiredMemberIds, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
 import { requireFreshCaptainTeam, requireMember, requireStagedTeam, requireTask, stateRootOf, teamLockKey, trimmedOptional, workspaceOf } from './tools-guards.ts'
@@ -27,6 +28,14 @@ import { type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
+import { registerListModelsTool } from './tool-list-models.ts'
+import { registerModelDiagnostics } from './model-diagnostics.ts'
+import { approveController, installGoalController } from './goal-controller.ts'
+import { registerControllerTool } from './command-execution.ts'
+import { installRunMetrics } from './run-metrics-runtime.ts'
+import { newMetricsState } from './run-metrics.ts'
+import { validSessionSequence } from './workflow-types.ts'
+import { registerRunMetricsTool } from './tool-run-metrics.ts'
 import { registerPreflightDiscussTool } from './tool-preflight-discuss.ts'
 import { registerCreateTool } from './tool-create.ts'
 import { registerEditPlanTool } from './tool-edit-plan.ts'
@@ -61,7 +70,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   const scheduler = installTeamScheduler(ctx, { stateDir: config.stateDir, executionPrompt: config.executionPrompt, dispatch: dispatchMember })
 
 
-  async function dispatchMember(captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string): Promise<boolean> {
+  async function dispatchMember(captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string, style: 'dispatch' | 'guidance' = 'dispatch'): Promise<boolean> {
     const root = stateRootOf(workspaceOf(captain), config)
     // Record why a member never started. The scheduler treats a failed dispatch as
     // "not now" and retries, so without this the captain only ever sees an
@@ -71,8 +80,14 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         await withTeamLock(teamLockKey(root, teamId), async () => {
           const fresh = await requireFreshCaptainTeam(ctx, root, teamId, captain.id)
           const failed = fresh.members.find(item => item.name === memberName && item.status !== 'removed')
-          if (failed === undefined || failed.id !== '') return
-          failed.spawnError = reason
+          if (failed === undefined) return
+          // Two different failures, two different fields: a member that never
+          // got a session reports who never started it, while a member that has
+          // one reports why its dispatch was refused. Collapsing both into
+          // `spawnError` (skipping it whenever an id existed) is what hid every
+          // disposed-session refusal.
+          if (failed.id === '') failed.spawnError = reason
+          else failed.lastDispatchFailure = { at: Date.now(), reason }
           await writeTeam(root, fresh)
         })
       } catch (error: unknown) {
@@ -85,9 +100,72 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         const team = await readTeam(root, teamId)
         if (team === undefined || !(await sessionLeadsTeamAsync(ctx, team, captain.id)) || team.halted === true || team.phase === 'staged') return false
         const member = team.members.find(item => item.name === memberName && item.status !== 'removed')
-        if (member === undefined || member.stopping === true || team.tasks.some(task => task.reassigning === true && task.assignee === memberName)) return false
-        if (attemptId !== undefined && !team.tasks.some(task => task.attemptId === attemptId && task.assignee === memberName && (task.status === 'claimed' || task.status === 'in_progress'))) return false
-        if (member.id !== '') return deliverToMember(ctx, captain, member.id, text, signal, mode)
+        if (member === undefined) {
+          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" — it is not an active member of team "${teamId}"`)
+          return false
+        }
+        if (member.stopping === true || team.tasks.some(task => task.reassigning === true && task.assignee === memberName)) {
+          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" — its current activity is being retired`)
+          return false
+        }
+        if (attemptId !== undefined && !team.tasks.some(task => task.attemptId === attemptId && task.assignee === memberName && (task.status === 'claimed' || task.status === 'in_progress'))) {
+          // The capability moved on (a newer attempt was opened, or the task was
+          // revoked). Silent refusal here looked exactly like a dead session, so
+          // name the superseded attempt instead of leaving the caller guessing.
+          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" for attempt ${attemptId} — it is no longer that member's open attempt`)
+          return false
+        }
+        if (member.id !== '') {
+          if (attemptId) {
+            const agent = ctx.agents.get(member.id as Agent['id'])
+            if (agent) {
+              team.metrics ??= newMetricsState()
+              const seq = agent.session.seq
+              if (!validSessionSequence(seq)) {
+                if (!team.metrics.gaps.includes('session_sequence_unavailable')) team.metrics.gaps.push('session_sequence_unavailable')
+              } else if (!team.metrics.cursors.some(c => c.sessionId === member.id && c.attemptId === attemptId)) {
+                const task = team.tasks.find(t => t.attemptId === attemptId)
+                team.metrics.cursors.push({sessionId:member.id,afterSeq:seq,lastSeq:seq,runId:team.controlledRun?.runId,taskId:task?.id,attemptId,phase:['review','verification'].includes(task?.kind??'')?'reviewer':'executor',route:{provider:member.provider??'',model:member.model??'',reasoningEffort:member.reasoningEffort},startedAt:Date.now()})
+              }
+              await writeTeam(root,team)
+            }
+          }
+          // Guidance (a captain's message to an existing member) must never
+          // start a turn on its own: a settled or failed attempt has to stay
+          // untouched, and its mailbox record is the only copy. Only a task
+          // dispatch may convert itself into a fresh turn.
+          if (style === 'guidance') return deliverToMember(ctx, captain, member.id, text, signal, mode)
+          const wake = await deliverMemberWakeDetailed(ctx, captain, member.id, text, signal, mode)
+          if (wake.result === 'delivered') {
+            // A delivery that finally lands clears the stale refusal; otherwise
+            // status keeps describing a failure that already healed.
+            if (member.lastDispatchFailure !== undefined) {
+              delete member.lastDispatchFailure
+              await writeTeam(root, team)
+            }
+            return true
+          }
+          // A transient refusal (busy, rate limited, provider blip) is exactly the
+          // case the parked-capability recovery exists for: leave the attempt open
+          // and let a later kick retry it.
+          if (wake.result === 'retry') {
+            member.lastDispatchFailure = { at: Date.now(), reason: wake.reason === '' ? 'the member session refused a turn' : wake.reason }
+            await writeTeam(root, team)
+            return false
+          }
+          // The durable child accepts no turn at all: it was retired, disposed
+          // by the host after its turn settled, or is not continuable. Retrying
+          // that session on every kick is what left a running team silently
+          // pending forever — the rejection only ever reached a log line, so the
+          // captain saw `unspawned` with no reason and the task never started.
+          // Retire the id and start a fresh session in the same locked step, so
+          // the member is wakeable again by the very dispatch that found it dead.
+          const staleSessionId = member.id
+          member.id = ''
+          await recordRetiredMemberIds(root, [staleSessionId])
+          await writeTeam(root, team)
+          ctx.logger.warn(`agent-teams: member "${memberName}" session ${staleSessionId} no longer accepts a turn; starting a fresh session`)
+        }
         const selection = await resolveMemberLlmSelection(ctx, captain, {
           provider: member.provider, model: member.model, reasoningEffort: member.reasoningEffort, fallback: member.fallback,
         }, signal)
@@ -106,7 +184,13 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         }
         await spawnMember(ctx, memberRuntime(config), memberSelections, selection, captain, team, member, config.stateDir, signal, spawnText, member.toolFilter, memberRelaxableDeny(config, member), spawnCwd)
         orphan = { ...member }
+        if (attemptId) {
+          team.metrics ??= newMetricsState()
+          const task = team.tasks.find(t => t.attemptId === attemptId)
+          team.metrics.cursors.push({sessionId:member.id,afterSeq:0,lastSeq:0,runId:team.controlledRun?.runId,taskId:task?.id,attemptId,phase:['review','verification'].includes(task?.kind??'')?'reviewer':'executor',route:{provider:member.provider??'',model:member.model??'',reasoningEffort:member.reasoningEffort},startedAt:Date.now()})
+        }
         delete member.spawnError
+        delete member.lastDispatchFailure
         await writeTeam(root, team)
         orphan = undefined
         return true
@@ -144,7 +228,11 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           const selection = await resolveMemberLlmSelection(ctx, captain, {
             provider: mutation.provider,
             model: mutation.model,
-            reasoningEffort: trimmedOptional(mutation.reasoningEffort),
+            reasoningEffort: mutation.reasoningEffort == null
+              ? mutation.provider === member.provider && mutation.model === member.model
+                ? member.reasoningEffort ?? 'default'
+                : 'default'
+              : trimmedOptional(mutation.reasoningEffort),
             fallback: member.fallback,
           }, signal)
           member.role = trimmedOptional(mutation.role)
@@ -166,6 +254,12 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             throw new Error(`task "${task.id}" has already started and cannot be edited`)
           }
           if (!staged && mutation.assignee === CAPTAIN_KEY) throw new Error('use reassign_task for captain takeover')
+          if (mutation.expectedRevision !== undefined && mutation.expectedRevision !== task.updatedAt) throw Object.assign(new Error('stale task revision'), { status: 409 })
+          if (mutation.contract !== undefined) {
+            const amended = amendTaskContract(fresh, task, mutation.contract, CAPTAIN_KEY, 'Explicit staged contract edit')
+            if (!amended.ok || amended.task === undefined) throw new Error(amended.error ?? 'invalid contract')
+            Object.assign(task, amended.task)
+          }
           const subject = mutation.subject.trim()
           if (subject === '') throw new Error('task subject must not be empty')
           task.subject = subject
@@ -191,6 +285,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           fresh.taskSeq += 1
           const now = Date.now()
           fresh.tasks.push({
+            scopeSyntax: 'exact-v1',
             id: `t${fresh.taskSeq}`,
             subject,
             description: trimmedOptional(mutation.description),
@@ -265,6 +360,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         member.reasoningEffort = selection.reasoningEffort
       }
       await validateMemberLlmSelections(ctx, selections, runSignal)
+      approveController(fresh)
       fresh.phase = 'running'
       delete fresh.planReviewState
       fresh.approvedAt = Date.now()
@@ -279,6 +375,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       // the UI report that an already-running team failed to approve.
       ctx.logger.warn(`agent-teams: post-approval kick failed for "${teamId}": ${String(error)}`)
     }
+    controller.track(captain, teamId)
     return approved
   }
 
@@ -355,6 +452,13 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   }
 
   const env = { ctx, config, auditor, scheduler, dispatchMember, updatePlanBatch, updateStagedPlanBatch, updateStagedPlan, approveStagedTeam, continueStagedPlanning, discardStagedTeam } as ToolEnv
+  const metrics = installRunMetrics(ctx, config)
+  env.metrics = metrics
+  registerRunMetricsTool(env, metrics)
+  const controller = installGoalController(env)
+  registerControllerTool(env, controller)
+  registerListModelsTool(env)
+  registerModelDiagnostics(env)
   registerPreflightDiscussTool(env)
   registerCreateTool(env)
   registerEditPlanTool(env)
@@ -381,6 +485,8 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   env.memberSelections = memberSelections
 
   const runtime: AgentTeamsRuntime = {
+    controller,
+    metrics,
     isPendingMember: memberSelections.isPendingMember,
     updateStagedPlan,
     updateStagedPlanBatch,

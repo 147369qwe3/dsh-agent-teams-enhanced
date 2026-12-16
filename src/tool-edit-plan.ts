@@ -85,7 +85,10 @@ export function registerEditPlanTool(env: ToolEnv): void {
             role: operation.role ?? member.role,
             provider: operation.provider?.trim() || member.provider || '',
             model: operation.model?.trim() || member.model || '',
-            reasoningEffort: operation.reasoning_effort ?? member.reasoningEffort,
+            reasoningEffort: operation.reasoning_effort
+              ?? ((operation.provider === undefined || operation.provider.trim() === member.provider)
+                && (operation.model === undefined || operation.model.trim() === member.model)
+                ? member.reasoningEffort ?? 'default' : 'default'),
             executionPrompt: operation.execution_prompt ?? member.executionPrompt,
             // Omitted means "keep the current policy": a route/prompt revision
             // must not silently change what the member may do.

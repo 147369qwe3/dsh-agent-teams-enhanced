@@ -44,9 +44,11 @@ import { consultAllowedTools, consultConsumptionOf, consultDispatchGate, consult
 import { clearConsultToolLimit, setConsultToolLimit, consultUsageBaseline, setConsultUsageBaseline, clearConsultUsageBaseline } from './consult-runtime.ts'
 import { sumAssistantUsage, sessionOwnEvents } from './harness-compat.ts'
 import { MEMBER_TOOL_NAMES } from './tool-names.ts'
-import { contractStaleness, isVerdictKind, pendingWriteDependencies, reviewBlocker, taskKindOf, verdictScopePatterns, reviewEligibilityError } from './quality-gates.ts'
+import { contractStaleness, pendingWriteDependencies, reviewBlocker, taskKindOf, reviewEligibilityError } from './quality-gates.ts'
+import { startVerdictBinding } from './tools-guards.ts'
 import { WRITE_KINDS } from './qg-kinds.ts'
 import { digestWorkspacePaths, snapshotWorkspacePaths } from './artifacts.ts'
+import { selectNextReadyTask, selectOwnedOpenTask } from './scheduler-selection.ts'
 import type { ConsultEnvelope, TaskProgressNote, TeamMember, TeamState, TeamMessage, TeamTask } from './types.ts'
 
 /** Per-dependency output cap in the assignment prompt. */
@@ -217,11 +219,6 @@ function isMemberAvailable(ctx: Context, member: TeamMember): boolean {
   return live === undefined || live.status === 'idle'
 }
 
-function ownedOpenTask(tasks: readonly TeamTask[], memberName: string): TeamTask | undefined {
-  return tasks.find(task => task.assignee === memberName
-    && (task.status === 'claimed' || task.status === 'in_progress'))
-}
-
 /**
  * Why this member has nothing to run, naming the task that is stuck.
  *
@@ -245,17 +242,6 @@ function blockedReason(team: TeamState, memberName: string): string | undefined 
     if (eligibility !== undefined) return `${task.id}: ${eligibility}`
   }
   return undefined
-}
-
-function nextReadyTask(team: TeamState, memberName: string): TeamTask | undefined {
-  const ready = team.tasks.filter(task => task.status === 'pending'
-    && task.reassigning !== true
-    // A failed write a completed repair already replaced is history; the raw
-    // dependency edge can never complete on its own (F4).
-    && pendingWriteDependencies(team.tasks, task).length === 0
-    && reviewEligibilityError(team, task, memberName, true) === undefined)
-  return ready.find(task => task.assignee === memberName)
-    ?? ready.find(task => task.assignee === undefined)
 }
 
 /**
@@ -303,6 +289,14 @@ export function assignmentPrompt(
   const protocol = ticket.profileProtocol?.trim() || '(none)'
   const executionPrompt = ticket.executionPrompt?.trim()
   const kind = ticket.kind?.trim() || 'work'
+  const checklist = kind === 'review'
+    ? 'Review checklist: inspect correctness, readability, architecture, security, and performance; cite concrete paths/lines, observable consequences, and required fixes; remain read-only.'
+    : kind === 'verification'
+      ? 'Verification checklist: run each declared check; record exact command, exit code, observed result, coverage, and limits; distinguish passed, failed, and skipped; do not claim skipped checks passed.'
+      : kind === 'integration'
+        ? 'Integration checklist: synthesize dependency, verification, and review evidence; report branch, changes, commands, and unresolved limits; distinguish static paths from bytes loaded by a running process; list actions not performed.'
+        : ''
+  const checklistSection = checklist === '' ? '' : `\nChecklist for ${kind}: ${checklist}\n`
   const staleWorkOrder = workOrderWarnings.length === 0
     ? ''
     : `\nBefore you edit anything: this auto-generated work order was derived from a workspace that has since changed.\n${workOrderWarnings.map((warning) => `- ${warning}`).join('\n')}\nRe-read the cited files first, locate the code by content anchor rather than by any position, and report a blocker instead of editing a target that no longer exists.\n`
@@ -358,7 +352,7 @@ Completed dependency results:
 ${formatDependencyOutputs(ticket.dependencyOutputs)}
 
 Task: ${ticket.taskId}${seed} — ${ticket.subject}${description}
-${staleWorkOrder}${contract === '' ? '' : `\nContract:\n${contract}\n`}
+${checklistSection}${staleWorkOrder}${contract === '' ? '' : `\nContract:\n${contract}\n`}
 ${structuredCompletion}
 Attempt: ${ticket.attempt}
 Attempt id: ${ticket.attemptId}
@@ -461,7 +455,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           if (fresh === undefined || fresh.halted === true || fresh.phase === 'staged') return undefined
           const currentMember = fresh.members.find(candidate => candidate.name === memberName && candidate.status !== 'removed')
           if (currentMember === undefined || !isMemberAvailable(ctx, currentMember)) return undefined
-          const owned = ownedOpenTask(fresh.tasks, currentMember.name)
+          const owned = selectOwnedOpenTask(fresh.tasks, currentMember.name)
           // An idle edge observed by this scheduler parks the exact open
           // capability. Harness may dispose its AgentHandle after settlement,
           // so registry absence is not evidence that the owner was lost. Keep
@@ -471,7 +465,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           const recoverOwned = owned !== undefined
             && (owned.attemptId === undefined || owned.attemptId !== parkedAttemptId)
           const task = recoverOwned ? owned : owned === undefined
-            ? nextReadyTask(fresh, currentMember.name)
+            ? selectNextReadyTask(fresh, currentMember.name)
             : undefined
           if (task === undefined) {
             if (currentMember.status !== 'idle') {
@@ -517,21 +511,17 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           if (WRITE_KINDS.includes(taskKindOf(task))) {
             const scope = task.inScope ?? []
             if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
-            const snapshot = snapshotWorkspacePaths(workspace, scope)
+            const snapshot = snapshotWorkspacePaths(workspace, scope, task.scopeSyntax)
             if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
               throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
             }
             setWriteBaseline(task, snapshot, scope, currentMember.name)
             await writeTeam(stateRoot, fresh)
           }
+          startVerdictBinding(workspace, fresh, task)
           const attemptId = beginTaskAttempt(task, currentMember.name)
-          // A verdict must be able to say which revision was on disk when it
-          // started, so a review that runs while someone else edits the tree
-          // cannot later claim to have judged stable bytes (issue #161).
-          if (isVerdictKind(taskKindOf(task))) {
-            const scope = verdictScopePatterns(fresh, task)
-            if (scope.length > 0) task.verdictStartSnapshot = snapshotWorkspacePaths(workspace, scope)
-          }
+          const run = fresh.controlledRun
+          if (run?.armed && run.status === 'dispatching' && run.authorization.executorTarget === currentMember.name && run.checkpoint.taskId === task.id && run.checkpoint.operationId === `${run.runId}/${run.round}/dispatch/${task.id}`) { run.checkpoint.attemptId = attemptId; run.checkpoint.executorSessionId = currentMember.id }
           // A recovered generation is parked before delivery. This makes each
           // (member, attempt) recovery idempotent even if every status poll
           // sees a disposed handle. Fresh pending work remains unparked so a
@@ -685,7 +675,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
       if (fresh === undefined || fresh.halted === true || fresh.phase === 'staged') return undefined
       const current = fresh.members.find(candidate => candidate.id === agent.id && candidate.status !== 'removed')
       if (current === undefined || current.status !== 'idle' || current.stopping === true) return undefined
-      const owned = ownedOpenTask(fresh.tasks, current.name)
+      const owned = selectOwnedOpenTask(fresh.tasks, current.name)
       if (owned?.attemptId === undefined) return undefined
       // Only the attempt this process parked is worth a notice. A member that
       // was re-dispatched or reassigned has a different capability and must not
@@ -749,15 +739,28 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
       // permanently parked `claimed` task after the captain answers, is
       // interrupted, or the user switches conversations.
       if (status === 'running') return
+      // Controller-owned attempts settle against their exact result before the next round.
+      // Re-check the complete lease under the lock below; an earlier snapshot
+      // may predate cancellation or a new attempt.
       let requeued = false
       await withTeamLock(teamLockKey(stateRoot, located.id), async () => {
         const fresh = await readTeam(stateRoot, located.id)
         if (fresh === undefined || fresh.captainSessionId !== agent.id) return
         for (const task of fresh.tasks) {
           if (task.assignee !== CAPTAIN_KEY
-            || task.status === 'completed'
-            || task.status === 'failed'
-            || task.status === 'cancelled') continue
+            || (task.status !== 'claimed' && task.status !== 'in_progress')) continue
+          // Pending future controller work is not a turn-scoped takeover. Keep
+          // the exact live dispatch even if this idle event raced with the
+          // lease's pre-dispatch read; never hand its write lane to a reviewer.
+          const controlled = fresh.controlledRun
+          if (controlled?.armed && controlled.authorization.executorTarget === 'current_session'
+            && ['dispatching','executing','recovering'].includes(controlled.status)
+            && controlled.authorization.limits.deadlineMs > Date.now()
+            && !fresh.halted && !fresh.escalated && !fresh.findingLedgerError
+            && controlled.checkpoint.operationId === `${controlled.runId}/${controlled.round}/dispatch/${task.id}`
+            && controlled.checkpoint.executorSessionId === agent.id
+            && controlled.checkpoint.taskId === task.id
+            && task.attemptId !== undefined && controlled.checkpoint.attemptId === task.attemptId) continue
           invalidateTaskAttempt(task)
           task.reassigning = false
           requeued = true
@@ -780,7 +783,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
       const next = status === 'running' ? 'working' : 'idle'
       let dirty = false
       if (next === 'idle') {
-        const owned = ownedOpenTask(fresh.tasks, current.name)
+        const owned = selectOwnedOpenTask(fresh.tasks, current.name)
         if (owned?.attemptId === undefined) parkedAttempts.delete(agent.id)
         else parkedAttempts.set(agent.id, owned.attemptId)
         // The boundary dies with the attempt that declared it: once no live

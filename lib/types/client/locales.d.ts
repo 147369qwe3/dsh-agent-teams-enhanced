@@ -3,6 +3,28 @@
 export declare const AGENT_TEAMS_LOCALE_NAMESPACE = "agentTeams";
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export declare const zh: {
+    'workflow.goal': string;
+    'workflow.controller': string;
+    'workflow.executor': string;
+    'workflow.pause': string;
+    'workflow.resume': string;
+    'workflow.stop': string;
+    'workflow.metrics': string;
+    'workflow.pricesUnknown': string;
+    'workflow.loading': string;
+    'workflow.failed': string;
+    'probe.testing': string;
+    'probe.failed': string;
+    'probe.test': string;
+    'probe.cancel': string;
+    'controller.currentSession': string;
+    'controller.configure': string;
+    'controller.configHint': string;
+    'controller.save': string;
+    'controller.saved': string;
+    'controller.contract': string;
+    'scope.preview': string;
+    'scope.empty': string;
     'workspace.dependencies': string;
     'workspace.title': string;
     'workspace.guide': string;
@@ -191,6 +213,9 @@ export declare const zh: {
     'plan.discarding': string;
     'plan.pendingEdits': string;
     'plan.saved': string;
+    'plan.conflict': string;
+    'plan.conflictKeep': string;
+    'plan.conflictTake': string;
     'plan.failed': string;
     'team.stats.members': string;
     'team.stats.completed': string;
@@ -228,6 +253,28 @@ export declare const zh: {
 export type AgentTeamsLocaleKey = keyof typeof zh;
 /** English dictionary, checked complete against the Chinese source key set. */
 export declare const en: {
+    'workflow.goal': string;
+    'workflow.controller': string;
+    'workflow.executor': string;
+    'workflow.pause': string;
+    'workflow.resume': string;
+    'workflow.stop': string;
+    'workflow.metrics': string;
+    'workflow.pricesUnknown': string;
+    'workflow.loading': string;
+    'workflow.failed': string;
+    'probe.testing': string;
+    'probe.failed': string;
+    'probe.test': string;
+    'probe.cancel': string;
+    'controller.currentSession': string;
+    'controller.configure': string;
+    'controller.configHint': string;
+    'controller.save': string;
+    'controller.saved': string;
+    'controller.contract': string;
+    'scope.preview': string;
+    'scope.empty': string;
     'workspace.dependencies': string;
     'workspace.title': string;
     'workspace.guide': string;
@@ -416,6 +463,9 @@ export declare const en: {
     'plan.discarding': string;
     'plan.pendingEdits': string;
     'plan.saved': string;
+    'plan.conflict': string;
+    'plan.conflictKeep': string;
+    'plan.conflictTake': string;
     'plan.failed': string;
     'team.stats.members': string;
     'team.stats.completed': string;

@@ -13,6 +13,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { memberActivity } from './members.ts'
 import { canDeclareDelivery, describeQualityLoop, verdictAuditNotes } from './quality-gates.ts'
+import { metricsSnapshot } from './run-metrics.ts'
 import { workspaceAuditor } from './workspace-audit-service.ts'
 import {
   CAPTAIN_KEY, listArchivedTeamIds, readArchivedTeam, readUnreadMailbox, readTeam,
@@ -43,6 +44,7 @@ export interface TeamActivityMember {
 
 /** One task row of the activity snapshot. */
 export interface TeamActivityTask {
+  readonly contract?: { scopeSyntax?: 'exact-v1'; objective?: string; inScope?: string[]; outOfScope?: string[]; acceptance?: string[]; verify?: string[]; verifyWrites?: string[] }
   readonly id: string
   readonly subject: string
   readonly description?: string
@@ -80,6 +82,8 @@ export interface TeamActivitySnapshot {
   readonly phase: 'staged' | 'running'
   readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback'
   readonly halted?: boolean
+  readonly controlledRun?: import('./goal-controller.ts').ControlledRun
+  readonly runMetrics?: import('./run-metrics.ts').RunMetricsSnapshot
   readonly members: readonly TeamActivityMember[]
   readonly tasks: readonly TeamActivityTask[]
   readonly messageCount: number
@@ -207,6 +211,8 @@ export async function assembleTeamSnapshot(
       ? { planReviewState: state.planReviewState ?? 'awaiting_review' as const }
       : {},
     ...state.halted === true ? { halted: true } : {},
+    ...state.controlledRun === undefined ? {} : { controlledRun: state.controlledRun },
+    ...state.metrics === undefined ? {} : { runMetrics: metricsSnapshot(state, state.controlledRun?.runId) },
     ...audit === undefined ? {} : {
       loopState: loop.state,
       deliverable: loop.deliverable,
@@ -216,6 +222,7 @@ export async function assembleTeamSnapshot(
     tasks: tasks.map((task) => ({
       id: task.id,
       subject: task.subject,
+      contract: { scopeSyntax: task.scopeSyntax, objective: task.objective, inScope: task.inScope, outOfScope: task.outOfScope, acceptance: task.acceptance, verify: task.verify, verifyWrites: task.verifyWrites },
       ...includePlanText ? { description: task.description ?? '' } : {},
       status: task.status,
       state: taskVisualState(task.status, task.dependencies, tasks),

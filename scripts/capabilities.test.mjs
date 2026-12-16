@@ -47,9 +47,111 @@ async function mountCodeRuntime(host, workspace) {
 const { createScope } = await import(pathToFileURL(requireTools.resolve('@deepseek-ai/dsh-scope')).href)
 
 function assertCaptainProtocol(system) {
+  // Check each new semantic clause independently so deleting one cannot be masked by a neighboring sentence.
+  const preflight = system.match(/\n11\. ([\s\S]*?)(?=\n12\.)/u)?.[1]
+  assert.ok(preflight, 'missing protocol rule 11')
+  for (const trigger of [
+    /Interview only if you cannot identify the audience/u,
+    /success is only “make it better,”/u,
+    /an unknown constraint could invalidate the result/u,
+    /the request has two reasonable readings with different outcomes/u,
+  ]) assert.match(preflight, trigger)
+  assert.match(preflight, /If nothing is uncertain and done is observable, create with that understanding in the description/u)
+
+  const contractFields = preflight.match(/Write a 5–8-line description under four fields: ([^.]+)\./u)?.[1]
+  assert.ok(contractFields, 'missing four-field contract')
+  for (const field of [/who uses it/u, /observable done/u, /hard constraints/u, /remaining guesses and the cost of a wrong guess/u]) {
+    assert.match(contractFields, field)
+  }
+
+  const closing = system.match(/\n13\. ([\s\S]*?)(?=\n14\.)/u)?.[1]
+  assert.ok(closing, 'missing protocol rule 13')
+  for (const detail of [
+    /Open the captain’s final message with 3–5 actionable lines/u,
+    /where the result is/u,
+    /what should be seen/u,
+    /what would be wrong and when to return/u,
+    /what this round did not do/u,
+    /Put details below/u,
+  ]) assert.match(closing, detail)
+
   // 文案以现行增强版协议为准（preflight / supersedes / Closing 均为本产品有意增强）。
-  for (const rule of [/create with the user's goal and approval="required"/, /attempt_id/, /never approve in that planning turn/i, /Never approve your own implementation/, /depend on a failed task/, /Resume only on a later explicit user request/, /supersedes on create_task/, /Closing line/]) assert.match(system, rule)
+  for (const rule of [
+    /create with the user's goal and approval="required"/,
+    /attempt_id/,
+    /never approve in that planning turn/i,
+    /Never approve your own implementation/,
+    /depend on a failed task/,
+    /Resume only on a later explicit user request/,
+    /supersedes on create_task/,
+    /Closing line/,
+    /Before creating a team .* analyze who will use the result, what observable outcome means done, hard constraints, and what remains uncertain/u,
+    /Interview only if you cannot identify the audience/u,
+    /success is only “make it better,”/u,
+    /an unknown constraint could invalidate the result/u,
+    /the request has two reasonable readings with different outcomes/u,
+    /If nothing is uncertain and done is observable, create with that understanding in the description/u,
+    /Ask one question at a time with 2–4 choices and your guess/u,
+    /Set no fixed question budget; stop when .*predict the answer.*cannot change your action.*user says enough/u,
+    /If three consecutive answers change nothing/u,
+    /Write a 5–8-line description under four fields: who uses it/u,
+    /observable done/u,
+    /hard constraints/u,
+    /remaining guesses and the cost of a wrong guess/u,
+    /review—check correctness.*Verification—run declared checks.*Integration—synthesize/u,
+    /Open the captain’s final message with 3–5 actionable lines: where the result is/u,
+    /what should be seen/u,
+    /what would be wrong and when to return/u,
+    /what this round did not do/u,
+    /Put details below/u,
+    /If the user says the result is wrong, first attribute .*state the evidence/u,
+    /Record the attribution and rerun boundary/u,
+  ]) assert.match(system, rule)
+  assert.doesNotMatch(system, /at most 5 questions|≤5 questions/u)
 }
+
+function assertCaptainProtocolClauseSensitivity(system) {
+  const removeFromRule = (ruleNumber, clauses) => {
+    const rule = system.match(new RegExp(`\\n${ruleNumber}\\. ([\\s\\S]*?)(?=\\n${ruleNumber + 1}\\.)`, 'u'))?.[1]
+    assert.ok(rule, `missing protocol rule ${ruleNumber}`)
+    for (const clause of clauses) {
+      assert.ok(rule.includes(clause), `fixture lacks clause: ${clause}`)
+      const changedRule = rule.replace(clause, '')
+      assert.throws(() => assertCaptainProtocol(system.replace(rule, changedRule)), undefined, `removing “${clause}” must fail protocol assertions`)
+    }
+  }
+
+  removeFromRule(11, [
+    'Interview only if you cannot identify the audience',
+    'success is only “make it better,”',
+    'an unknown constraint could invalidate the result',
+    'the request has two reasonable readings with different outcomes',
+    'If nothing is uncertain and done is observable, create with that understanding in the description',
+  ])
+  const preflight = system.match(/\n11\. ([\s\S]*?)(?=\n12\.)/u)[1]
+  const contract = preflight.match(/Write a 5–8-line description under four fields: ([^.]+)\./u)[1]
+  const fields = contract.split('; ')
+  assert.equal(fields.length, 4)
+  for (const field of fields) {
+    const withoutField = fields.filter(item => item !== field).join('; ')
+    const changedRule = preflight.replace(contract, withoutField)
+    assert.throws(() => assertCaptainProtocol(system.replace(preflight, changedRule)), undefined, `removing contract field “${field}” must fail protocol assertions`)
+  }
+  removeFromRule(13, [
+    'Open the captain’s final message with 3–5 actionable lines',
+    'where the result is',
+    'what should be seen',
+    'what would be wrong and when to return',
+    'what this round did not do',
+    'Put details below',
+  ])
+}
+
+test('captain protocol assertions detect deletion of each required clause', () => {
+  const system = usageSectionText(TEAM_TOOL_NAMES.join(', '))
+  assertCaptainProtocol(system)
+  assertCaptainProtocolClauseSensitivity(system)
+})
 
 test('stable tool presentation uses real scoped registry and prompt assembly', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-capabilities-'))
@@ -181,6 +283,7 @@ test('stable tool presentation uses real scoped registry and prompt assembly', a
       pendingMembers.delete('child')
       assert.deepEqual((await names(member)).sort(), [...MEMBER_TOOL_NAMES].sort())
       assert.equal(renderPrompt(await assemble(member)), TEAM_MEMBER_PROMPT)
+      assert.match(TEAM_MEMBER_PROMPT, /If your task description names a checklist, read it before starting and apply its items in order/u)
       assert.equal(host.tools.get('agent_teams_open', member), undefined)
       assert.equal(host.tools.get('agent_teams_approve', member), undefined)
       assert.ok(Buffer.byteLength(TEAM_MEMBER_PROMPT) < 600)

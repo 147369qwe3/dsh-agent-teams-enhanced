@@ -56,7 +56,14 @@ export class WorkspaceAuditService {
   private sequence = 0
   private closed = false
 
-  constructor(private readonly options: WorkspaceAuditOptions = {}) {}
+  private readonly options: WorkspaceAuditOptions
+
+  // Field + assignment instead of a parameter property: Node's strip-only
+  // TypeScript loader rejects `constructor(private readonly ...)`, and the
+  // scripts/ tests import these sources directly.
+  constructor(options: WorkspaceAuditOptions = {}) {
+    this.options = options
+  }
 
   audit(workspace: string, team: TeamState, stateRoot = join(workspace, '.agent-teams')): Promise<DeliveryAudit> {
     if (this.closed) return Promise.resolve(incomplete('workspace audit service was disposed; retry after reload'))

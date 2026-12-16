@@ -8,7 +8,7 @@ import { snapshotWorkspacePaths } from './artifacts.ts'
 import { WRITE_KINDS, taskKindOf } from './qg-kinds.ts'
 import { pendingWriteDependencies, reviewEligibilityError } from './quality-gates.ts'
 import { CAPTAIN_KEY, beginTaskAttempt, discardMailboxMessages, invalidateTaskAttempt, latestProgressNote, readTeam, readUnreadMailbox, setWriteBaseline, withTeamLock, writeTeam } from './state.ts'
-import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
+import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMember, requireTask, startVerdictBinding, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent, memberOperationParent, stopTeamMemberActivations } from './tools-lifecycle.ts'
 import { captainOpenTask, memberOpenTask, validateTaskToolPolicyDurably } from './tools-plan.ts'
 import { TERMINAL_TASK_STATUSES } from './types.ts'
@@ -74,7 +74,13 @@ export function registerReassignTaskTool(env: ToolEnv): void {
       }],
     },
     async execute(args, exec) {
-      const captain = requireCaptain(exec)
+      return reassignTaskApplication(env, requireCaptain(exec), args, exec.signal)
+    },
+  }))
+}
+
+export async function reassignTaskApplication(env: ToolEnv, captain: import('@deepseek-ai/dsh-agent').Agent, args: { task_id: string; assignee: string; reason?: string; handoff?: { done?: string; remaining?: string; pitfalls?: string } }, signal: AbortSignal) {
+      const { config, ctx, scheduler } = env
       const workspace = workspaceOf(captain)
       const stateRoot = stateRootOf(workspace, config)
       const team = await requireCaptainTeam(ctx, workspace, config, captain)
@@ -161,7 +167,7 @@ export function registerReassignTaskTool(env: ToolEnv): void {
       let quiescenceError: unknown
       if (revoked.previousMember !== undefined) {
         try {
-          await stopTeamMemberActivations(ctx, await memberOperationParent(ctx, team, captain), [revoked.previousMember], exec.signal)
+          await stopTeamMemberActivations(ctx, await memberOperationParent(ctx, team, captain), [revoked.previousMember], signal)
         } catch (error: unknown) {
           quiescenceError = error
         }
@@ -183,14 +189,26 @@ export function registerReassignTaskTool(env: ToolEnv): void {
           if (WRITE_KINDS.includes(taskKindOf(task))) {
             const scope = task.inScope ?? []
             if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
-            const snapshot = snapshotWorkspacePaths(workspace, scope)
+            const snapshot = snapshotWorkspacePaths(workspace, scope, task.scopeSyntax)
             if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
               throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
             }
             setWriteBaseline(task, snapshot, scope, CAPTAIN_KEY)
             await writeTeam(stateRoot, fresh)
           }
+          startVerdictBinding(workspace, fresh, task)
           beginTaskAttempt(task, CAPTAIN_KEY)
+          // Bind the controller lease in the same commit as the new attempt,
+          // before an unrelated idle event can observe a half-created dispatch.
+          const run = fresh.controlledRun
+          if (run?.armed && run.status === 'dispatching'
+            && run.authorization.executorTarget === 'current_session'
+            && run.checkpoint.taskId === task.id
+            && run.checkpoint.operationId === `${run.runId}/${run.round}/dispatch/${task.id}`
+            && run.authorization.limits.deadlineMs > Date.now()) {
+            run.checkpoint.attemptId = task.attemptId
+            run.checkpoint.executorSessionId = captain.id
+          }
           // The captain is already in the turn that requested takeover; there
           // is no later member claim handshake to move claimed -> in_progress.
           task.status = 'in_progress'
@@ -230,6 +248,4 @@ export function registerReassignTaskTool(env: ToolEnv): void {
           ...progressNote.attemptId === undefined ? {} : { attempt_id: progressNote.attemptId },
         } },
       }
-    },
-  }))
 }

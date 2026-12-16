@@ -61,6 +61,8 @@ export type StagedPlanMutation = {
 } | {
     action: 'update_task';
     taskId: string;
+    expectedRevision?: number;
+    contract?: import('./qg-contract.ts').ContractAmendmentInput;
     subject: string;
     description?: string | null;
     assignee?: string | null;
@@ -85,6 +87,8 @@ export type StagedPlanMutation = {
 };
 /** Runtime bridge shared by model-facing tools and the Web staging surface. */
 export interface AgentTeamsRuntime {
+    controller: ReturnType<typeof import('./goal-controller.ts').installGoalController>;
+    metrics: ReturnType<typeof import('./run-metrics-runtime.ts').installRunMetrics>;
     isPendingMember(agent: Agent): boolean;
     updateStagedPlan(captain: Agent, teamId: string, mutation: StagedPlanMutation, signal?: AbortSignal): Promise<TeamState>;
     updateStagedPlanBatch(captain: Agent, teamId: string, mutations: readonly StagedPlanMutation[], signal?: AbortSignal): Promise<TeamState>;
@@ -108,7 +112,7 @@ export interface ToolEnv {
     config: ToolsConfig;
     auditor: ReturnType<typeof workspaceAuditor>;
     scheduler: ReturnType<typeof installTeamScheduler>;
-    dispatchMember: (captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string) => Promise<boolean>;
+    dispatchMember: (captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string, style?: 'dispatch' | 'guidance') => Promise<boolean>;
     updatePlanBatch: (captain: Agent, teamId: string, mutations: readonly StagedPlanMutation[], signal?: AbortSignal, allowPendingEdits?: boolean) => Promise<TeamState>;
     updateStagedPlanBatch: AgentTeamsRuntime['updateStagedPlanBatch'];
     updateStagedPlan: AgentTeamsRuntime['updateStagedPlan'];
@@ -117,4 +121,5 @@ export interface ToolEnv {
     discardStagedTeam: AgentTeamsRuntime['discardStagedTeam'];
     /** 晚绑定：registerAgentTeamsTools 在全部工具注册完成后才赋值。 */
     memberSelections: ReturnType<typeof installMemberSelectionRuntime>;
+    metrics?: ReturnType<typeof import('./run-metrics-runtime.ts').installRunMetrics>;
 }

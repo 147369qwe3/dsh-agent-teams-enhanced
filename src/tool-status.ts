@@ -14,6 +14,7 @@ import { CAPTAIN_KEY, acknowledgeMailbox, buildCoverageMatrix, canDeclareDeliver
 import { participantIdentityOf, requireCaptain, requireFreshParticipant, requireParticipantTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { memberOperationParent } from './tools-lifecycle.ts'
 import { renderStatus } from './tools-profile.ts'
+import { describeStalls } from './stall-report.ts'
 import { type TeamMessage, type TeamTask } from './types.ts'
 import { findingRecords } from './qg-findings.ts'
 import { deliveryReport, reviewCoverageIssue } from './qg-delivery.ts'
@@ -106,6 +107,9 @@ export function registerStatusTool(env: ToolEnv): void {
           activity: member.id !== '' ? (activity.get(member.id) ?? 'unknown') : 'unspawned',
           ...team.isolation !== 'worktree' ? {} : { worktree: memberUsesWorktree(team, member) ? 'copy' : 'main' },
           ...member.spawnError === undefined ? {} : { spawn_error: member.spawnError },
+          ...member.lastDispatchFailure === undefined
+            ? {}
+            : { dispatch_failure: { at: member.lastDispatchFailure.at, reason: member.lastDispatchFailure.reason } },
         }))
       // A refusal never reaches team.json, so the last one per task comes from
       // the durable audit file. Newest wins: later attempts describe the task
@@ -276,6 +280,19 @@ export function registerStatusTool(env: ToolEnv): void {
       // the gate state, and say plainly that a delivery over ungated work was
       // never evidence-checked, so "Delivery: ok" cannot be read as "verified".
       const quality: Record<string, JsonValue> = { ...qualityGateSummary(team) }
+      // A team can report phase=running while nothing runs: a disposed member
+      // session, a captain-owned task nobody can claim, or a ready task that was
+      // simply never dispatched. Three incidents in two days produced the same
+      // panel and three different causes, so the reasons are computed here and
+      // printed, not left to be inferred from pending rows.
+      const stall = describeStalls(team, CAPTAIN_KEY)
+      if (stall.stalled) {
+        // The panel said "running" while nothing ran; say it in the warnings a
+        // captain reads first, not only in a nested field.
+        for (const diagnostic of stall.diagnostics.filter(item => item.kind === 'stalled')) {
+          delivery.warnings.push(`stalled: ${diagnostic.task} is ready but cannot start — ${diagnostic.reason}`)
+        }
+      }
       if (team.tasks.length > 0 && quality.gated_tasks === 0) {
         delivery.warnings.push('no gated task: every task is kind=work, so nothing bound evidence and this delivery was not evidence-checked')
       }
@@ -313,6 +330,9 @@ export function registerStatusTool(env: ToolEnv): void {
         loop_summary: loop.summary,
         deliverable: loop.deliverable,
         quality,
+        // Typed interface → JsonValue needs an explicit structural copy, same as
+        // delivery_report and the cancelled-write audit above.
+        stall: JSON.parse(JSON.stringify(stall)) as JsonValue,
         coverage,
         delivery,
         // Typed interface → JsonValue needs an explicit structural copy (same

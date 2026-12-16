@@ -1,4 +1,4 @@
-/**
+﻿/**
  * qg-create-completion: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
@@ -18,6 +18,7 @@ import {
 import { OPEN_STATUSES, WRITE_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
 import {
   classifyChangedPath,
+  classifyScopePath,
   defaultExclusionReason,
   inScopeOverlap,
   normalizeRerunDir,
@@ -41,6 +42,7 @@ const DEFAULT_RULE_LABEL: Record<DefaultExclusionRule, string> = {
 
 export interface CreateTaskInput {
   subject: string
+  scopeSyntax?: import('./workflow-types.ts').ScopeSyntax
   description?: string
   dependencies?: string[]
   assignee?: string
@@ -193,7 +195,7 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
   // out-of-scope paths. Check the whole shape at creation, for every kind — an
   // auto-generated work order is exactly as expensive to discover the conflict
   // in as a hand-written one (iteration-trial t5).
-  const coherence = validateContractCoherence(team, input)
+  const coherence = validateContractCoherence(team, { ...input, scopeSyntax: input.scopeSyntax ?? 'exact-v1' })
   if (coherence.conflicts.length > 0) {
     return { ok: false, error: `contract is internally inconsistent: ${coherence.conflicts.join('; ')}` }
   }
@@ -431,7 +433,7 @@ export function evaluateQualityCompletion(
       const inScope = task.inScope ?? []
       const outOfScope = task.outOfScope ?? []
       for (const path of changed) {
-        const classification = classifyChangedPath(path, inScope, outOfScope)
+        const classification = classifyScopePath(path, { inScope, outOfScope, scopeSyntax: task.scopeSyntax }).classification
         if (classification === 'in_scope') continue
         // #177: the refusals below are distinct on purpose. Which list the
         // author should touch — and whether they can touch it at all — differs

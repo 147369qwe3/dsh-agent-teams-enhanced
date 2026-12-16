@@ -28,6 +28,9 @@
  * @module dsh-agent-teams-enhanced
  */
 
+import { previewTaskScope } from './scope-preview.ts'
+import { probeModel, cancelModelProbe } from './model-probe.ts'
+import { WorkflowError } from './workflow-types.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -35,6 +38,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
+import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-client-connection'
 import {
   haltTeamWork,
   stagedPlanApprovedContext,
@@ -43,7 +48,9 @@ import {
   type ToolsConfig,
 } from './tools.ts'
 import { installAgentTeamsGestureBoundary, registerAgentTeamsCommand } from './command.ts'
+import { registerEscalationResolutionCommand } from './escalation-resolution.ts'
 import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectArchivedTeamsActivity, collectTeamsActivity } from './snapshot.ts'
@@ -161,7 +168,7 @@ export interface Config {
   /**
    * Default model routes for a preflight discussion, in priority order. When
    * the caller omits every provider/model argument, the first configured routes
-   * that still exist in the live model directory are used without asking the
+   * that still pass exact route validation are used without asking the
    * user again (two routes for dual-model mode, the first one for
    * single-model mode). Explicitly passed routes still require `confirmed: true`.
    */
@@ -251,7 +258,7 @@ export const Config: z<Config> = z.object({
 export function usageSectionText(toolNames: string, profilesText = ''): string {
   return `AgentTeams captain protocol:
 1. Inspect current team state when needed, using agent_teams_status. Continue existing work without duplicating its roster/tasks. Create only when no current team exists. For high-intensity work (3+ files, implementation plus independent review, repository audit, externally sourced research, or 15+ steps), recommend preflight discussion and explicitly offer the user a choice; do not start it automatically without their opt-in. A user may also request preflight explicitly. When chosen, run agent_teams_preflight_discuss and obtain explicit approval of the exact returned clean plan before creating with approval="required"; do not silently change that plan. For other tasks, create with the user's goal and approval="required"; automatic approval requires an explicit request to run immediately. Staged plans never spawn or schedule work.
-2. Add each needed role once; members inherit your model route unless another is requested/needed. A requested profile goes to create({profile}); it supplies its roster. Seed profiles also supply tasks; captain-planning profiles require your DAG. Do not duplicate either. A member may also select one owner-declared tool policy by id (tool_policy on add_member, a plan member, or a profile member): it is the only way to change which global tools that member sees and may invoke, and you can never pass raw allow/deny lists. When the user names a member model by a display label, resolve it through the host's authorized-model listing (list_subagent_models) and state the provider plus the exact model id before creating or reassigning the member: two providers can expose the same model id, and a label shown in a picker is not an id.
+2. Add each needed role once; members inherit your model route unless another is requested/needed. A requested profile goes to create({profile}); it supplies its roster. Seed profiles also supply tasks; captain-planning profiles require your DAG. Do not duplicate either. A member may also select one owner-declared tool policy by id (tool_policy on add_member, a plan member, or a profile member): it is the only way to change which global tools that member sees and may invoke, and you can never pass raw allow/deny lists. When the user names a member model by a display label, resolve it through the Teams host directory (agent_teams_list_models) and state the provider plus the exact model id before creating or reassigning the member: two providers can expose the same model id, and a label shown in a picker is not an id. Catalog visibility, exact capability resolution and real requests are separate evidence. Native list_subagent_models Session authorization only applies to that native tool; never interpret its refusal as a missing Teams provider or change a route to bypass it.
 3. Build the complete smallest useful DAG while staged. For an ordinary research/audit plan, pass the roster and dependency graph together in create({plan:{members,tasks}}) to avoid repeated setup rounds. Every task needs a subject; pass kind and assignee explicitly when the plan specifies them. Titles, descriptions and member roles do not set these fields. Dependencies represent prerequisites. Structure the DAG in phases (setup → blocking foundations → independently testable slices → polish); parallel tasks must touch disjoint files; every task names exact paths; verify the first slice alone before stacking more. Give every required contributor a task or explicit message. Present the plan and end your turn for review; never approve in that planning turn. Approve only after a later explicit user approval or the Web action.
 4. Respect Web approve/return/discard control messages. On return, ask what to change before editing; after the answer, use one atomic agent_teams_edit_plan batch (edit downstream references before removals), summarize and await review again. Never inspect or edit .agent-teams-enhanced state files or plugin source code to revise plans. Discard does not authorize a replacement.
 5. The scheduler dispatches ready tasks after approval. Delegate; do not duplicate slow work or send messages merely to start a stage. Handle reports/user work, then yield when waiting is all that remains: reports wake you automatically. Use status after a delivery or user request, never busy-poll or wait for unassigned members. On worktree-isolation teams, members work in independent git copies: land each member's branch with agent_teams_land (dependencies before dependents); only a merge whose verification re-runs pass in the main workspace counts as landed, and downstream members must refresh their copies after each land. A member created with worktree:false stays in the shared main workspace instead (read-only or shared-state work): land does not apply to it, and status reports worktree:"main".
@@ -260,6 +267,10 @@ export function usageSectionText(toolNames: string, profilesText = ''): string {
 8. Quality kinds are the default for work that changes files: when the team's output is code, config or documents someone will rely on, plan requirements → implementation → verification → review → integration. Reserve kind=work for reading, analysis, coordination and prose no gate can bind; skip quality kinds only when the user asked for a quick, unverified result. A task that judges another task is kind=review with reviewedTaskId; a task that re-checks the change is kind=verification. A team whose tasks are all kind=work is never evidence-checked, and agent_teams_status says so — do not report such a team as verified. Plan the entire DAG while staged, including implementation before requirements finishes and integration depending on review round 1. Failed review automatically adds repair + next review and rewires pending downstream gates. Do not recreate this loop, omit integration or depend on a failed task. Review acceptance judges the latest implementation. Do not put smoke-test scripts into task instructions.
 9. Halted means the user stopped work (including the captain turn). Resume only on a later explicit user request with a reason, via agent_teams_resume or create_task({resume:true,resumeReason}); creating tasks alone never resumes. Escalated means the review loop hit its limit, not a halt. Deployment requires explicit user confirmation.
 10. Wait for all required tasks to be terminal and members idle/ready, present results, then delete/archive unless the user wants to continue. Never discard unfinished work without authorization. When agent_teams_status reports a Closing line, that is the archive reminder: report and archive in that same turn instead of leaving a finished team open. If the plan changes mid-flight, cancel a never-started task with edit_plan and record what the replacement supersedes (supersedes on create_task); a bare cancel-then-recreate loses the trail.
+11. Before creating a team for any user request or your own intensity judgment, analyze who will use the result, what observable outcome means done, hard constraints, and what remains uncertain. If nothing is uncertain and done is observable, create with that understanding in the description and say you will stop if it is wrong. Interview only if you cannot identify the audience, success is only “make it better,” an unknown constraint could invalidate the result, or the request has two reasonable readings with different outcomes. Ask one question at a time with 2–4 choices and your guess. Set no fixed question budget; stop when you can predict the answer, the answer cannot change your action, or the user says enough. If three consecutive answers change nothing, stop and record remaining guesses in the contract. Write a 5–8-line description under four fields: who uses it; observable done; hard constraints; remaining guesses and the cost of a wrong guess. If the user says “no questions, just do it,” restate assumptions about audience, done, and constraints and seek one confirmation; this confirms requirements only, never substitutes for approval of the exact staged plan.
+12. In task descriptions, include compact checklist guidance inline for the matching kind: review—check correctness, readability, architecture, security, and performance; cite concrete locations, consequences, and required fixes, and stay read-only. Verification—run declared checks and record commands, exit codes, observed results, coverage, and limits; never imply skipped checks passed. Integration—synthesize dependency, verification, and review evidence; report branch/change scope and provenance limits, distinguish static paths from runtime-loaded bytes, and list actions not performed. Do not inject an unrelated checklist for other kinds; never rely on a separate brief path.
+13. Open the captain’s final message with 3–5 actionable lines: where the result is, what should be seen, what would be wrong and when to return, and what this round did not do. Summarize member reports instead of pasting them. Put details below; do not lead with code or test output or say “done/optimized/improved” without a concrete result.
+14. If the user says the result is wrong, first attribute the failure to requirements, implementation, or verification and state the evidence; choose only the slice to rerun, not the whole team, and add the missing clause to the contract before rerunning. Record the attribution and rerun boundary in the team description or a message.
 Tools: ${toolNames}${profilesText === '' ? '' : `\n\n${profilesText}`}`
 }
 
@@ -342,6 +353,7 @@ export function apply(ctx: Context, config: Config): void {
   if (config.slashCommand ?? true) {
     ctx.inject(['commands'], (commandCtx) => {
       registerAgentTeamsCommand(commandCtx, () => config.profiles ?? {})
+      registerEscalationResolutionCommand(commandCtx, resolved.stateDir)
     })
     installAgentTeamsGestureBoundary(ctx, () => config.profiles ?? {})
   }
@@ -352,13 +364,135 @@ export function apply(ctx: Context, config: Config): void {
   // routes lazily: try now, then on each service binding event. In a webless
   // profile the plugin stays tool-only and never blocks boot.
   let webRegistered = false
+  let activityRpcRegistered = false
   const registerWebSurface = (): void => {
-    if (webRegistered) return
     const rawWebServer = (ctx.get(WEB_SERVER_KEYS[0]) ?? ctx.get(WEB_SERVER_KEYS[1])) as WebRouteHost | undefined
     const workspaceRegistry = (ctx.get(WORKSPACE_KEYS[0]) ?? ctx.get(WORKSPACE_KEYS[1])) as WorkspaceRegistry | undefined
     if (rawWebServer === undefined || workspaceRegistry === undefined) return
     const webServer = authenticatedWebRoutes(rawWebServer, () => ctx.get('connection') as BrowserRequestGate | undefined, msg => ctx.logger.warn(msg))
+
+    // The desktop/browser activity surface uses the owner-authenticated
+    // Connection RPC channel. Keep the legacy HTTP route below for older
+    // clients, but do not make the current UI depend on an anonymous URL.
+    const connection = ctx.get('connection') as HostConnectionHandle | undefined
+    if (connection !== undefined && !activityRpcRegistered) {
+      activityRpcRegistered = true
+      ctx.effect(() => connection.rpc.handle('/agent-teams', async (endpoint, payload) => {
+        const request = payload !== null && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+        if (endpoint === 'approve') {
+          const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : ''
+          const teamId = typeof request.teamId === 'string' ? request.teamId.trim() : ''
+          if (sessionId === '' || teamId === '') {
+            return { ok: false, error: { code: 'BAD_REQUEST', message: 'sessionId and teamId are required', details: {} } }
+          }
+          const captain = ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)
+          if (captain === undefined) {
+            return { ok: false, error: { code: 'CONFLICT', message: 'captain session is not attached', details: {} } }
+          }
+          const workspace = captain.session.header.cwd ?? process.cwd()
+          const stateRoot = join(workspace, resolved.stateDir)
+          const team = await findTeamByCaptain(stateRoot, captain.id, await leadIdentityOfAsync(ctx, captain.session))
+          if (team === undefined || team.id !== teamId) {
+            return { ok: false, error: { code: 'NOT_FOUND', message: 'team not found for this captain', details: {} } }
+          }
+          try {
+            const approved = await agentTeamsRuntime.approveStagedTeam(captain, teamId)
+            try {
+              captain.steer(createUserMessage({
+                content: [{ type: 'text', text: stagedPlanApprovedContext(team.name) }],
+                source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(captain)),
+              }))
+            } catch (error) {
+              ctx.logger.warn(`agent-teams: approval notification failed for ${teamId}: ${String(error)}`)
+            }
+            return { ok: true, value: { ok: true, phase: 'running', ...approved } }
+          } catch (error) {
+            return { ok: false, error: { code: 'CONFLICT', message: error instanceof Error ? error.message : 'plan approval failed', details: {} } }
+          }
+        }
+        if (endpoint !== 'activity') return { ok: false, error: { code: 'NOT_FOUND', message: 'Unknown activity endpoint.', details: {} } }
+        const sessionId = typeof request.session === 'string' ? request.session.trim() : ''
+        const captainSessionId = sessionId || undefined
+        const roots = workspaceRegistry.list().map(workspace => ({
+          workspace: workspace.title,
+          workspacePath: workspace.path,
+          stateRoot: join(workspace.path, resolved.stateDir),
+        }))
+        const snapshots = request.archived === true
+          ? await collectArchivedTeamsActivity(ctx, roots, captainSessionId)
+          : await collectTeamsActivity(ctx, roots, captainSessionId, request.summary === true)
+        const body = JSON.stringify({ teams: snapshots })
+        const etag = `"${createHash('sha256').update(body).digest('base64url')}"`
+        return request.ifNoneMatch === `W/${etag}` || request.ifNoneMatch === etag
+          ? { ok: true, value: { teams: [], etag, notModified: true } }
+          : { ok: true, value: { teams: snapshots, etag } }
+      }), 'agent-teams: authenticated activity RPC')
+    }
+    if (webRegistered) return
     webRegistered = true
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/scope-preview', handler: async (req, res) => {
+      try {
+        if (req.method !== 'POST') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use POST.', 405)
+        const body = await readJsonRequest(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : ''
+        const captain = ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)
+        if (captain === undefined) throw new WorkflowError('OWNER_UNAVAILABLE', 'Captain session is not attached.', 409)
+        const workspace = captain.session.header.cwd ?? process.cwd()
+        const team = await findTeamByCaptain(join(workspace, resolved.stateDir), captain.id, await leadIdentityOfAsync(ctx, captain.session))
+        if (team === undefined || team.id !== body['teamId']) throw new WorkflowError('TEAM_NOT_FOUND', 'Team not found for this captain.', 404)
+        const task = team.tasks.find(t => t.id === body['taskId'])
+        if (body['taskId'] !== undefined && task === undefined) throw new WorkflowError('TASK_NOT_FOUND', 'Task not found.', 404)
+        if (body['expectedRevision'] !== undefined && body['expectedRevision'] !== task?.updatedAt) throw new WorkflowError('STALE_REVISION', 'Task changed; refresh preview.', 409)
+        const list = (name: string): string[] => { const value = body[name]; if (value === undefined) return []; if (!Array.isArray(value) || value.length > 200 || value.some(v => typeof v !== 'string' || v.length > 2048)) throw new WorkflowError('INVALID_SCOPE', `${name} must be a bounded string array.`); return value as string[] }
+        const result = await previewTaskScope(workspace, { scopeSyntax: task?.scopeSyntax ?? (task === undefined ? 'exact-v1' : undefined), inScope: list('inScope'), outOfScope: list('outOfScope'), verifyWrites: list('verifyWrites'), deliverables: list('deliverables'), changedPaths: list('changedPaths') })
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) {
+        const status = error instanceof WorkflowError ? error.status : error instanceof RequestBodyError ? error.status : 400
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { error: 'Invalid scope preview request.', code: 'INVALID_REQUEST' }))
+      }
+    } }), 'agent-teams: scope preview')
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/metrics', handler: async (req, res) => {
+      try {
+        if (req.method !== 'GET') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use GET.', 405)
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        const captain = ctx.agents.get((url.searchParams.get('session') ?? '') as import('@deepseek-ai/dsh-session').SessionId)
+        if (!captain) throw new WorkflowError('OWNER_UNAVAILABLE', 'Captain session is not attached.', 409)
+        const team = await findTeamByCaptain(join(captain.session.header.cwd ?? process.cwd(), resolved.stateDir), captain.id, await leadIdentityOfAsync(ctx, captain.session))
+        if (!team || team.id !== url.searchParams.get('team')) throw new WorkflowError('TEAM_NOT_FOUND', 'Team not found.', 404)
+        const result = await agentTeamsRuntime.metrics.snapshot(captain, team.id, url.searchParams.get('run') ?? undefined)
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) { res.writeHead(error instanceof WorkflowError ? error.status : 400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { code: 'METRICS_UNAVAILABLE', error: 'Metrics could not be read.' })) }
+    } }), 'agent-teams: metrics')
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/controller', handler: async (req, res) => {
+      try {
+        if (req.method !== 'POST') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use POST.', 405)
+        const body = await readJsonRequest(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : ''
+        const captain = ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)
+        if (!captain) throw new WorkflowError('OWNER_UNAVAILABLE', 'Captain session is not attached.', 409)
+        const team = await findTeamByCaptain(join(captain.session.header.cwd ?? process.cwd(), resolved.stateDir), captain.id, await leadIdentityOfAsync(ctx, captain.session))
+        if (!team || team.id !== body['teamId']) throw new WorkflowError('TEAM_NOT_FOUND', 'Team not found.', 404)
+        const action = body['action']
+        if (!['configure','start','pause','resume','stop','status'].includes(String(action))) throw new WorkflowError('INVALID_ACTION', 'Invalid controller action.')
+        const result = await agentTeamsRuntime.controller.action(captain, team.id, { action: action as import('./goal-controller.ts').ControllerAction['action'], requestId: String(body['requestId'] ?? ''), expectedRevision: body['expectedRevision'] as number, config: body['config'] }, true)
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) { res.writeHead(error instanceof WorkflowError ? error.status : 400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { code: 'CONTROLLER_REQUEST_FAILED', error: 'Controller request could not be applied.' })) }
+    } }), 'agent-teams: controller')
+
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/model-probe', handler: async (req, res) => {
+      try {
+        if (req.method !== 'POST') throw new WorkflowError('METHOD_NOT_ALLOWED', 'Use POST.', 405)
+        const body = await readJsonRequest(req)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : ''
+        if (!ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)) throw new WorkflowError('OWNER_UNAVAILABLE', 'Owner session is not attached.', 409)
+        const requestId = typeof body['requestId'] === 'string' ? body['requestId'] : ''
+        const result = body['action'] === 'cancel' ? cancelModelProbe(ctx, { sessionId }, requestId) : await probeModel(ctx, { sessionId }, { requestId, provider: typeof body['provider'] === 'string' ? body['provider'] : '', model: typeof body['model'] === 'string' ? body['model'] : '', ...(typeof body['reasoningEffort'] === 'string' && body['reasoningEffort'] !== '' ? { reasoningEffort: body['reasoningEffort'] } : {}), confirmed: body['confirmed'] as true })
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
+      } catch (error) { res.writeHead(error instanceof WorkflowError ? error.status : 400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(error instanceof WorkflowError ? error.toJSON() : { code: 'INVALID_REQUEST', error: 'Invalid model probe request.' })) }
+    } }), 'agent-teams: model probe')
 
     // Activity panel data route: the browser floater polls this for team
     // snapshots (disk truth + live subagent activity). Mirrors the Claude
@@ -539,6 +673,8 @@ export function apply(ctx: Context, config: Config): void {
             mutation = {
               action,
               taskId: payload['taskId'],
+              ...typeof payload['expectedRevision'] === 'number' ? { expectedRevision: payload['expectedRevision'] } : {},
+              ...typeof payload['contract'] === 'object' && payload['contract'] !== null ? { contract: payload['contract'] as import('./qg-contract.ts').ContractAmendmentInput } : {},
               subject: payload['subject'],
               dependencies,
               ...typeof payload['description'] === 'string' || payload['description'] === null
@@ -594,7 +730,10 @@ export function apply(ctx: Context, config: Config): void {
     'action-reporting-v2.png', 'action-celebrating-v2.png',
     'action-sleeping-v2.png', 'action-sending-v2.png',
   ])
-    ctx.effect(() => webServer.register({
+    // Static image elements cannot attach the Connection token. Register only
+    // this allowlisted, non-sensitive asset route on the raw server; all
+    // workspace data and mutation routes remain behind authenticatedWebRoutes.
+    ctx.effect(() => rawWebServer.register({
       kind: 'prefix',
       path: '/plugins/dsh-agent-teams/assets',
     handler: async (req, res) => {
@@ -631,7 +770,8 @@ export function apply(ctx: Context, config: Config): void {
   registerWebSurface()
   ctx.on('internal/service', (name) => {
     if (WEB_SERVER_KEYS.includes(name as (typeof WEB_SERVER_KEYS)[number])
-      || WORKSPACE_KEYS.includes(name as (typeof WORKSPACE_KEYS)[number])) {
+      || WORKSPACE_KEYS.includes(name as (typeof WORKSPACE_KEYS)[number])
+      || name === 'connection') {
       registerWebSurface()
     }
   })

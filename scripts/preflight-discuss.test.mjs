@@ -30,6 +30,12 @@ async function fixture(t, streamImpl, configOverrides = {}) {
     llm: {
       listProviders: () => providers.map(id => ({ id })),
       listModels: async provider => models[provider] ?? [],
+      async resolveCallConfig(config, signal) {
+        signal?.throwIfAborted()
+        if (!providers.includes(config.provider)) throw Object.assign(new Error('provider unavailable'), { code: 'NO_ADAPTER' })
+        if (!(models[config.provider] ?? []).some(model => model.id === config.model) && !config.model.startsWith('dynamic/')) throw Object.assign(new Error('exact preflight models are unavailable'), { code: 'UNKNOWN_MODEL' })
+        return config
+      },
       async *stream(options) { calls.push(options); yield* streamImpl(options, calls.length) },
     },
     subagents: {
@@ -60,7 +66,7 @@ async function fixture(t, streamImpl, configOverrides = {}) {
   agents.set(captain.id, captain)
   const executeWith = (args, signal = new AbortController().signal) => definitions.get('agent_teams_preflight_discuss').execute(args, { agent: captain, signal })
   const execute = (args) => executeWith(args)
-  return { workspace, definitions, calls, sessions, dispatches, captain, execute, executeWith, scheduler }
+  return { workspace, definitions, calls, sessions, dispatches, captain, execute, executeWith, scheduler, ctx }
 }
 
 const chunk = text => ({ type: 'text-delta', text })
@@ -508,3 +514,40 @@ test('V3 unapproved draft also survives restart and still blocks automatic creat
   assert.equal(created.phase, 'running', 'abandoning the durable draft must clear the preflight gate across restart')
 })
 
+
+
+test('confirmed dynamic route survives a nonempty catalog and unrelated catalog failure', async t => {
+  const f = await fixture(t, async function* () { yield chunk('dynamic plan') })
+  f.ctx.llm.listModels = async provider => { if (provider === 'beta') throw new Error('beta catalog failed'); return [{ id: 'a1' }] }
+  const result = await f.execute({ goal: 'dynamic route', provider_a: 'alpha', model_a: 'dynamic/not-listed', single_model: true, confirmed: true })
+  assert.equal(result.status, 'awaiting_plan_approval')
+  assert.ok(f.calls.every(call => call.provider === 'alpha' && call.model === 'dynamic/not-listed'))
+  await assertNoTeamOrSpawn(f)
+})
+
+test('confirmation directory reports partial failure without losing healthy models', async t => {
+  const f = await fixture(t, async function* () { throw new Error('must not call') })
+  f.ctx.llm.listModels = async provider => { if (provider === 'beta') throw new Error('beta catalog failed'); return [{ id: 'a1' }] }
+  const result = await f.execute({ goal: 'choose route' })
+  assert.match(result.next_step, /alpha: a1/u)
+  assert.match(result.next_step, /beta.*catalog error/u)
+  assert.equal(f.calls.length, 0)
+})
+
+test('abort during exact resolution is not swallowed and starts no stream', async t => {
+  const f = await fixture(t, async function* () { throw new Error('must not call') })
+  const controller = new AbortController()
+  f.ctx.llm.resolveCallConfig = async () => { controller.abort(new Error('abort exact')); throw new Error('adapter lookup stopped') }
+  await assert.rejects(f.executeWith({ goal: 'abort route', ...routeArgs }, controller.signal), /abort exact/u)
+  assert.equal(f.calls.length, 0)
+  await assertNoTeamOrSpawn(f)
+})
+
+test('real request failures retain exact route and provider code', async t => {
+  const f = await fixture(t, async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { code: 'QUOTA', message: 'account exhausted' } } } }, { preflightAttempts: 1 })
+  const result = await f.execute({ goal: 'request failure', provider_a: 'alpha', model_a: 'a1', single_model: true, confirmed: true })
+  assert.equal(result.status, 'discussion_failed')
+  assert.match(result.next_step, /alpha.*a1.*QUOTA/u)
+  assert.equal(f.calls.length, 1)
+  await assertNoTeamOrSpawn(f)
+})

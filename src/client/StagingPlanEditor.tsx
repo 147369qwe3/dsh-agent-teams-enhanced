@@ -6,11 +6,12 @@
  * @module dsh-agent-teams/client/staging-plan
  */
 
-import { useCallback, useEffect, useId, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import type { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ActivityMember, ActivityTask, ActivityTeam } from './activity-monitor.ts'
 import type { AgentTeamsTranslate } from './locales.ts'
+import { contractSignature, draftSignature, remoteAdoption } from './activity-monitor.ts'
 import css from './ActivityPanel.module.css'
 
 const PLAN_URL = '/plugins/dsh-agent-teams/plan'
@@ -39,7 +40,11 @@ function useDismissSuccess(
   }, [feedback, setFeedback])
 }
 
-async function mutatePlan(payload: Record<string, unknown>): Promise<void> {
+async function mutatePlan(payload: Record<string, unknown>, approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>): Promise<void> {
+  if (payload.action === 'approve' && approveStagedPlan !== undefined) {
+    await approveStagedPlan(String(payload.sessionId ?? ''), String(payload.teamId ?? ''))
+    return
+  }
   const response = await fetch(PLAN_URL, {
     method: 'POST',
     cache: 'no-store',
@@ -362,6 +367,12 @@ function StagedMemberEditor({ team, member, modelDirectory, onPendingChange, t }
   const [model, setModel] = useState(member.model ?? '')
   const [reasoningEffort, setReasoningEffort] = useState(member.reasoningEffort ?? '')
   const [executionPrompt, setExecutionPrompt] = useState(member.executionPrompt ?? '')
+  const [probeStatus, setProbeStatus] = useState('')
+  const [probeId, setProbeId] = useState<string>()
+  const testRoute = async (): Promise<void> => {
+    const requestId = crypto.randomUUID(); setProbeId(requestId); setProbeStatus(t('probe.testing'))
+    try { const response = await fetch('/plugins/dsh-agent-teams/model-probe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: team.captainSessionId, requestId, provider, model, reasoningEffort: reasoningEffort || undefined, confirmed: true }) }); const value: unknown = await response.json(); setProbeStatus(JSON.stringify(value, null, 2)) } catch { setProbeStatus(t('probe.failed')) } finally { setProbeId(undefined) }
+  }
   const remoteSignature = JSON.stringify([
     member.role,
     member.provider ?? '',
@@ -460,6 +471,9 @@ function StagedMemberEditor({ team, member, modelDirectory, onPendingChange, t }
               onChange={(selection) => { void persist(selection) }}
               t={t}
             />
+            <button type="button" disabled={probeId !== undefined || !provider || !model} onClick={() => { void testRoute() }}>{t('probe.test')}</button>
+            {probeId && <button type="button" onClick={() => { void fetch('/plugins/dsh-agent-teams/model-probe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: team.captainSessionId, action: 'cancel', requestId: probeId }) }) }}>{t('probe.cancel')}</button>}
+            {probeStatus && <pre aria-live="polite">{probeStatus}</pre>}
             <label>{t('plan.member.prompt')}<textarea name="executionPrompt" value={executionPrompt} onChange={(event) => { setExecutionPrompt(event.currentTarget.value); markEdited() }} rows={3} /></label>
           </fieldset>
           <span className={css.planActions}>
@@ -487,14 +501,33 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
   const [description, setDescription] = useState(task.description ?? '')
   const [assignee, setAssignee] = useState(task.assignee)
   const [dependencies, setDependencies] = useState(taskDependencies)
-  const remoteSignature = JSON.stringify([task.subject, task.description ?? '', task.assignee, taskDependencies])
+  const [contractText, setContractText] = useState(JSON.stringify(task.contract ?? {}, null, 2))
+  const [scopePreview, setScopePreview] = useState('')
+  useEffect(() => {
+    const abort = new AbortController()
+    let current = true
+    const timer = window.setTimeout(() => {
+      let contract: Record<string, unknown>
+      try { contract = JSON.parse(contractText) as Record<string, unknown> } catch { setScopePreview('Invalid contract JSON / 合同 JSON 无效'); return }
+      setScopePreview('Loading / 加载中…')
+      void fetch('/plugins/dsh-agent-teams/scope-preview', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: abort.signal, body: JSON.stringify({ ...contract, sessionId: team.captainSessionId, teamId: team.teamId, taskId: task.id, expectedRevision: task.updatedAt }) }).then(async r => { const value: unknown = await r.json(); if (current) setScopePreview(JSON.stringify(value, null, 2)) }).catch(e => { if (current && !abort.signal.aborted) setScopePreview(String(e)) })
+    }, 250)
+    return () => { current = false; window.clearTimeout(timer); abort.abort() }
+  }, [contractText, task.id, task.updatedAt, team.captainSessionId, team.teamId])
+  // Remote changes are detected by *content signature*, never object identity:
+  // the activity panel hands a freshly deserialized object on every poll, and an
+  // identical contract must not reset a textarea the operator is typing into.
+  const remoteSignature = draftSignature([task.subject, task.description, task.assignee, taskDependencies, contractSignature(task.contract)])
   const [savedSignature, setSavedSignature] = useState(remoteSignature)
+  const [conflict, setConflict] = useState(false)
   const [busy, setBusy] = useState(false)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const [feedback, setFeedback] = useState<PlanFeedback>()
   useDismissSuccess(feedback, setFeedback)
-  const signature = JSON.stringify([subject, description, assignee, dependencies])
+  const signature = draftSignature([subject, description, assignee, dependencies, contractText])
   const dirty = signature !== savedSignature
+  const savedRef = useRef(savedSignature)
+  savedRef.current = savedSignature
 
   useEffect(() => {
     onPendingChange(`task:${task.id}`, dirty || busy)
@@ -502,12 +535,19 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
   }, [busy, dirty, onPendingChange, task.id])
 
   useEffect(() => {
+    const decision = remoteAdoption(signature !== savedRef.current, savedRef.current, remoteSignature)
+    if (decision === 'keep') return
+    if (decision === 'conflict') { setConflict(true); return }
     setSubject(task.subject)
     setDescription(task.description ?? '')
     setAssignee(task.assignee)
     setDependencies(taskDependencies)
+    setContractText(JSON.stringify(task.contract ?? {}, null, 2))
     setSavedSignature(remoteSignature)
-  }, [task.subject, task.description, task.assignee, taskDependencies, remoteSignature])
+    setConflict(false)
+    // `signature`/`task` intentionally excluded: this runs only when the remote
+    // signature changes, and reads the latest local draft through savedRef.
+  }, [remoteSignature])
 
   const markEdited = (): void => {
     setFeedback(undefined)
@@ -527,8 +567,11 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
         description,
         assignee,
         dependencies: dependencies.split(',').map((item) => item.trim()).filter(Boolean),
+        expectedRevision: task.updatedAt,
+        ...(() => { try { return { contract: JSON.parse(contractText) as unknown } } catch { throw new Error('Invalid contract JSON / 合同 JSON 无效') } })(),
       })
       setSavedSignature(signature)
+      setConflict(false)
       setFeedback({ tone: 'success', message: t('plan.saved') })
     } catch (error: unknown) {
       setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })
@@ -580,6 +623,7 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
               <label>{t('plan.task.assignee')}
                 <select name="assignee" value={assignee} onChange={(event) => { setAssignee(event.currentTarget.value); markEdited() }}>
                   <option value="">{t('plan.task.unassigned')}</option>
+                  <option value="captain">{t('controller.currentSession')}</option>
                   {team.members.map((member) => <option key={member.name} value={member.name}>{member.name}</option>)}
                 </select>
               </label>
@@ -589,6 +633,9 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
                 <small>{t('plan.task.dependenciesHint')}</small>
               </label>
             </span>
+            <label>{t('controller.contract')}<textarea name="contract" rows={10} value={contractText} onChange={event => { setContractText(event.currentTarget.value); markEdited() }} /></label>
+            <details><summary>{t('scope.preview')}</summary><pre aria-live="polite">{scopePreview || t('scope.empty')}</pre></details>
+            {conflict && <span className={css.planConfirm} role="alert"><span>{t('plan.conflict')}</span><button type="button" onClick={() => { setConflict(false) }}>{t('plan.conflictKeep')}</button><button type="button" onClick={() => { setSubject(task.subject); setDescription(task.description ?? ''); setAssignee(task.assignee); setDependencies(taskDependencies); setContractText(JSON.stringify(task.contract ?? {}, null, 2)); setSavedSignature(remoteSignature); setConflict(false) }}>{t('plan.conflictTake')}</button></span>}
           </fieldset>
           {confirmingRemove && (
             <span className={css.planConfirm} role="alert">
@@ -608,11 +655,22 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
   )
 }
 
-export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, t }: {
+function ControllerEditor({team,t,onPendingChange}:{team:ActivityTeam;t:AgentTeamsTranslate;onPendingChange:EditorPendingChange}) {
+  const [text,setText]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [feedback,setFeedback]=useState<PlanFeedback>()
+  const template=()=>JSON.stringify({goal:team.description||team.name,scope:[...new Set(team.tasks.flatMap(task=>task.contract?.inScope??[]))],acceptance:[...new Set(team.tasks.flatMap(task=>task.contract?.acceptance??[]))],verify:[...new Set(team.tasks.flatMap(task=>task.contract?.verify??[]))],nonGoals:[],routeAllowlist:[{provider:'',model:''}],controllerRoute:{provider:'',model:''},executorRoute:{provider:'',model:''},executorTarget:'current_session',reviewer:team.members[0]?.name??'',limits:{maxRounds:8,maxRepairs:2,maxReplans:2,transientRetries:1,deadlineMs:Date.now()+3600000}},null,2)
+  useEffect(()=>()=>onPendingChange('controller',false),[onPendingChange])
+  const save=async()=>{setBusy(true);setFeedback(undefined);try{const response=await fetch('/plugins/dsh-agent-teams/controller',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:team.captainSessionId,teamId:team.teamId,requestId:crypto.randomUUID(),expectedRevision:team.controlledRun?.revision,action:'configure',config:JSON.parse(text)})});const result=await response.json();if(!response.ok)throw new Error(typeof result.error==='string'?result.error:`HTTP ${response.status}`);onPendingChange('controller',false);setText('');setFeedback({tone:'success',message:t('controller.saved')})}catch(error){setFeedback({tone:'error',message:errorMessage(error)})}finally{setBusy(false)}}
+  return <details className={css.planSection}><summary>{t('controller.configure')}</summary><p>{t('controller.configHint')}</p>{team.controlledRun&&<pre>{JSON.stringify(team.controlledRun.authorization,null,2)}</pre>}<button type="button" disabled={busy} onClick={()=>{setText(template());onPendingChange('controller',true)}}>{t('controller.configure')}</button>{text!==''&&<><textarea aria-label={t('controller.configure')} rows={18} value={text} disabled={busy} onChange={event=>{setText(event.currentTarget.value);onPendingChange('controller',true)}}/><button type="button" disabled={busy} onClick={()=>void save()}>{busy?t('plan.saving'):t('controller.save')}</button><button type="button" disabled={busy} onClick={()=>{setText('');onPendingChange('controller',false)}}>{t('plan.cancel')}</button></>}<Feedback value={feedback}/></details>
+}
+
+export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, t }: {
   readonly team: ActivityTeam
   readonly modelDirectory: ModelDirectory
   readonly onContinuePlanning: () => void
   readonly onDiscarded: () => void
+  readonly approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>
   readonly t: AgentTeamsTranslate
 }) {
   const membersId = useId()
@@ -674,7 +732,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
         sessionId: team.captainSessionId,
         teamId: team.teamId,
         action: 'approve',
-      })
+      }, approveStagedPlan)
     } catch (error: unknown) {
       setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })
       setBusy(false)
@@ -773,6 +831,8 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
           </div>
         )}
       </section>
+
+      <ControllerEditor team={team} t={t} onPendingChange={onPendingChange}/>
 
       <form className={css.planNewTask} onSubmit={(event) => { void addTask(event) }}>
         <label>

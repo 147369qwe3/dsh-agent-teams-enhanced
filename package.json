@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-agent-teams-enhanced",
-  "version": "0.1.30-enhanced.23",
+  "version": "0.1.30-enhanced.25",
   "private": true,
   "description": "Enhanced local build of AgentTeams for DeepSeek Harness: multi-agent team collaboration (captain, members, tasks with dependencies, messaging) with quality gates, an activation guard, and five merged team templates",
   "type": "module",
@@ -81,7 +81,8 @@
         "@deepseek-ai/dsh-client-ui-model-selection",
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-ui-chat"
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-connection"
       ],
       "platform": "web"
     }
@@ -95,12 +96,12 @@
     "verify:skill": "node scripts/sync-skill.mjs --check",
     "verify:events": "node scripts/verify-events.mjs",
     "verify:attempt-retention": "node --test scripts/attempt-retention.test.mjs",
-    "verify": "node scripts/verify.mjs && pnpm verify:events && pnpm verify:attempt-retention && node scripts/fallback-tdd.mjs && node scripts/member-failure-tdd.mjs && pnpm verify:issue-regressions && pnpm verify:quality-gates && node scripts/lifecycle-verify.mjs && node scripts/stress-verify.mjs && node --test scripts/issue-159.test.mjs && pnpm verify:issue-203 && pnpm verify:corrupt-state && pnpm verify:web-routes && pnpm verify:release && pnpm verify:distribution && pnpm verify:consult && pnpm verify:runtime-identity && pnpm verify:readme && pnpm verify:skill && pnpm verify:harness-contract && pnpm verify:http-body && pnpm verify:compatibility && pnpm verify:service && pnpm verify:capabilities && pnpm verify:tool-policies && pnpm verify:member-spawn-recovery && pnpm test:git-install && pnpm verify:source-runner && pnpm verify:lineage-identity && pnpm verify:legacy-session-repair && pnpm verify:git-artifact",
+    "verify": "pnpm verify:workflow && pnpm verify:model-directory && node scripts/verify.mjs && pnpm verify:events && pnpm verify:attempt-retention && node scripts/fallback-tdd.mjs && node scripts/member-failure-tdd.mjs && pnpm verify:issue-regressions && pnpm verify:quality-gates && node scripts/lifecycle-verify.mjs && node scripts/stress-verify.mjs && node --test scripts/issue-159.test.mjs && pnpm verify:issue-203 && pnpm verify:corrupt-state && pnpm verify:web-routes && pnpm verify:release && pnpm verify:distribution && pnpm verify:consult && pnpm verify:runtime-identity && pnpm verify:readme && pnpm verify:skill && pnpm verify:harness-contract && pnpm verify:http-body && pnpm verify:compatibility && pnpm verify:service && pnpm verify:capabilities && pnpm verify:tool-policies && pnpm verify:member-spawn-recovery && pnpm verify:member-delivery-recovery && pnpm verify:stall-report && pnpm verify:member-provider-capability && pnpm test:git-install && pnpm verify:source-runner && pnpm verify:lineage-identity && pnpm verify:legacy-session-repair && pnpm verify:git-artifact",
     "prepublishOnly": "pnpm build && pnpm verify",
     "verify:quality-gates": "node scripts/quality-gates-tdd.mjs && node --test scripts/quality-gates-strict-evidence.test.mjs scripts/quality-gates-independent-review.test.mjs scripts/quality-gates-repair-scope.test.mjs scripts/quality-gates-amend.test.mjs scripts/quality-gates-content-bound.test.mjs scripts/quality-gates-work-order.test.mjs scripts/quality-gates-repair-wiring.test.mjs scripts/quality-gates-excluded-scope.test.mjs scripts/quality-gates-cross-binding.test.mjs scripts/quality-gates-verdict-scope.test.mjs scripts/quality-gates-plan-trail.test.mjs scripts/quality-loop-summary.test.mjs scripts/archive-summary.test.mjs",
-    "verify:consult": "node --test scripts/consult.test.mjs scripts/consult-dispatch.test.mjs scripts/consult-runtime.test.mjs scripts/consult-budget.test.mjs scripts/preflight-discuss.test.mjs",
+    "verify:consult": "node --test scripts/consult.test.mjs scripts/consult-dispatch.test.mjs scripts/consult-runtime.test.mjs scripts/consult-budget.test.mjs scripts/preflight-discuss.test.mjs scripts/preflight-defaults.test.mjs",
     "verify:issue-203": "node --test scripts/issue-203-card.test.mjs",
-    "verify:corrupt-state": "node --test scripts/corrupt-teamjson.test.mjs",
+    "verify:corrupt-state": "node --experimental-transform-types --test scripts/corrupt-teamjson.test.mjs",
     "verify:web-routes": "node scripts/web-routes-verify.mjs",
     "verify:release": "node --test scripts/release-metadata.test.mjs",
     "verify:distribution": "node scripts/cordis-patch.mjs --check && node --test scripts/activation-guard.test.mjs scripts/cordis-patch.test.mjs scripts/template-profiles.test.mjs scripts/distribution-identity.test.mjs scripts/harness-artifact-identity.test.mjs",
@@ -113,9 +114,14 @@
     "verify:service": "node --test scripts/agent-teams-service.test.mjs",
     "verify:http-body": "node --test scripts/http-body.test.mjs",
     "doctor": "node scripts/doctor.mjs",
+    "verify:workflow": "node --test scripts/scope-preview.test.mjs scripts/model-probe.test.mjs scripts/goal-controller.test.mjs scripts/goal-controller-runtime.test.mjs scripts/run-metrics.test.mjs scripts/model-diagnostics.test.mjs scripts/command-execution.test.mjs scripts/team-usage.test.mjs",
+    "verify:model-directory": "node --test scripts/model-directory.test.mjs",
     "verify:capabilities": "node --test scripts/capabilities.test.mjs",
     "verify:tool-policies": "node --test scripts/tool-policies.test.mjs",
     "verify:member-spawn-recovery": "node --test scripts/member-spawn-recovery.test.mjs",
+    "verify:member-delivery-recovery": "node --test scripts/member-delivery-recovery.test.mjs",
+    "verify:stall-report": "node --test scripts/stall-report.test.mjs",
+    "verify:member-provider-capability": "node --test scripts/member-provider-capability.test.mjs",
     "test:git-install": "node --test scripts/git-artifacts.test.mjs",
     "verify:source-runner": "node --test scripts/harness-source-verify.test.mjs",
     "verify:git-artifact": "node scripts/git-artifacts.mjs",

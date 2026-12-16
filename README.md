@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/distribution-private%20local%20build-B02A2A?style=flat-square" alt="Private local build, never published">
-  <img src="https://img.shields.io/badge/version-0.1.30--enhanced.22-5B4CF0?style=flat-square" alt="Version 0.1.30-enhanced.23">
+  <img src="https://img.shields.io/badge/version-0.1.30--enhanced.24-5B4CF0?style=flat-square" alt="Version 0.1.30-enhanced.25">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0B7285?style=flat-square" alt="MIT license"></a>
 </p>
 
@@ -31,7 +31,7 @@ It is installed from a local tarball, never from a registry. Its host row is `ag
 
 ## Releases
 
-This build is `0.1.30-enhanced.23`: the local fork layer over the upstream [v0.1.30 release notes](./release-notes/v0.1.30.md), which restored plugin activation on Harness `0.2.2-rc.2`, adapted member creation and messaging, and stopped duplicate completion wakeups. The recommended host remains Harness `0.2.1-rc.2`, an RC. See the [tested matrix](./compatibility.json).
+This build is `0.1.30-enhanced.25` ([release notes](./release-notes/v0.1.30-enhanced.25.md)), adding read-only Teams model discovery and shared exact route validation: the local fork layer over the upstream [v0.1.30 release notes](./release-notes/v0.1.30.md), which restored plugin activation on Harness `0.2.2-rc.2`, adapted member creation and messaging, and stopped duplicate completion wakeups. The recommended host remains Harness `0.2.1-rc.2`, an RC. See the [tested matrix](./compatibility.json).
 
 The fork adds an activation guard, a generated host patch that disables the upstream row, five merged team templates, and a wrapper identity that names this build. [ENHANCED.md](./ENHANCED.md) records each change and the evidence behind it. There is no upstream release channel for this version: it is distributed as a tarball, and its `dist-tag` is `next` if one is ever needed.
 
@@ -52,18 +52,18 @@ The conversation card and activity panel use Harness's official locale service. 
 
 ## Install and choose versions
 
-**Recommended pair: DeepSeek Harness `0.2.1-rc.2` + `@local/dsh-agent-teams-enhanced@0.1.30-enhanced.23`. The host remains an RC.**
+**Recommended pair: DeepSeek Harness `0.2.1-rc.2` + `@local/dsh-agent-teams-enhanced@0.1.30-enhanced.25`. The host remains an RC.**
 
 | Use case | DeepSeek Harness | AgentTeams enhanced build |
 | --- | --- | --- |
-| **Recommended** | **`0.2.1-rc.2`** | **`0.1.30-enhanced.23`** |
-| Preview host | `0.2.2-rc.2`, `0.2.2-rc.1`, `0.2.1-rc.3` | `0.1.30-enhanced.23` |
-| Previous recommended RC | `0.2.1-rc.1`, `0.2.0-rc.2`, `0.1.7-rc.2` | `0.1.30-enhanced.23` |
-| Legacy RC | `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.5-rc.3` | `0.1.30-enhanced.23` |
-| Retaining an older RC | `0.1.2-rc.1` | `0.1.30-enhanced.23` |
-| Developer Alpha testing | `0.1.2-alpha.5` | `0.1.30-enhanced.23` |
-| Retaining an older Alpha | `0.1.2-alpha.2` | `0.1.30-enhanced.23` |
-| Other installable hosts | At or above `0.1.2-alpha.2` | `0.1.30-enhanced.23` |
+| **Recommended** | **`0.2.1-rc.2`** | **`0.1.30-enhanced.25`** |
+| Preview host | `0.2.2-rc.2`, `0.2.2-rc.1`, `0.2.1-rc.3` | `0.1.30-enhanced.25` |
+| Previous recommended RC | `0.2.1-rc.1`, `0.2.0-rc.2`, `0.1.7-rc.2` | `0.1.30-enhanced.25` |
+| Legacy RC | `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.5-rc.3` | `0.1.30-enhanced.25` |
+| Retaining an older RC | `0.1.2-rc.1` | `0.1.30-enhanced.25` |
+| Developer Alpha testing | `0.1.2-alpha.5` | `0.1.30-enhanced.25` |
+| Retaining an older Alpha | `0.1.2-alpha.2` | `0.1.30-enhanced.25` |
+| Other installable hosts | At or above `0.1.2-alpha.2` | `0.1.30-enhanced.25` |
 
 CI verifies the exact hosts listed above the last row. The installer accepts other hosts at or above the minimum version. The fork layer is verified offline against those hosts only; no desktop installation has been run for this build.
 
@@ -74,12 +74,45 @@ The package is `private: true` and is not published to any registry. Build the t
 ```sh
 pnpm build
 pnpm pack
-dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.23.tgz
+dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.25.tgz
 ```
 
 Replace `web` with your active CLI profile. **Stop and restart that profile's Harness process, then refresh the browser.** Installing the plugin does not upgrade Harness; the host and plugin have independent `latest` channels.
 
 The tarball carries the merged `cordis.patch.yml`, which disables the upstream `agent-teams` row and inserts `agent-teams-enhanced` in its place. If the upstream bundle is still enabled, the guard described in [ENHANCED.md](./ENHANCED.md) refuses to mount and names the conflicting row instead of starting a second copy of the same fourteen tools.
+
+### Install into a profile on this machine
+
+A profile resolves the plugin through its own `package.json`, so there are two different routes depending on whether you are installing a release tarball or iterating on this checkout.
+
+**Route 1: release tarball.**
+
+```sh
+pnpm build
+pnpm pack
+dsh plugin --profile desktop add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.25.tgz
+```
+
+- `--profile` is a profile name under `~/.dsh/profiles/` (`desktop`, `web`, `headless`, …), never a path.
+- Copy the tarball name from the `pnpm pack` output instead of typing the version by hand. A stale number makes `dsh plugin add` fail with `ENOENT` on a file that `pnpm pack` never wrote.
+- Restart that profile's Harness process (for the desktop app: quit it and start it again), then refresh the browser. Plugin code loads at process start, so a browser refresh on its own keeps running the old server bundle.
+- The package is `private: true` with no registry entry, so `dsh plugin add` must receive the tarball path. A bare `@local/dsh-agent-teams-enhanced` fails.
+
+**Route 2: linked candidate directory (what this machine uses).**
+
+The desktop profile here does not install a tarball; it links to an unpacked package:
+
+| Where | Value |
+| --- | --- |
+| Profile dependency | `"@local/dsh-agent-teams-enhanced": "link:D:/dsh-data/_agent-teams-candidate/pkg/package"` |
+| `profiles/desktop/node_modules/@local/dsh-agent-teams-enhanced` | junction to `D:\dsh-data\_agent-teams-candidate\pkg\package` |
+
+That route exists for iterating without packing: copy the rebuilt `lib/`, `assets/`, `templates/` and `release-notes/` over the candidate package, then trigger a plugin reload. Two things to watch:
+
+- Overwriting a linked directory bypasses `dsh plugin add` completely, so nothing in the profile records that the code changed. Compare SHA-256 of the files you replaced against the checkout before claiming the install happened — a `robocopy` that silently copied zero files still exits 0.
+- Reload logs land in `~/.dsh/unlag-reload.log` (`served N plugins at <build>` … `interface rebuilt`). A reload that reports the old plugin count means the copy did not reach the directory the profile resolves.
+
+Neither route upgrades Harness. The host and the plugin have independent `latest` channels; see the [maintenance guide](./docs/maintenance-workflow.md) for host-side steps.
 
 ### Desktop app
 

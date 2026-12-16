@@ -185,6 +185,13 @@ export function reviewCoverageIssue(team: TeamState, review: TeamTask, audit: De
   const drift = verdictDrift(team, review, audit)
   if (drift.length > 0) return drift.map(entry => entry.message).join('; ')
   const bound = new Set((review.reviewedArtifacts ?? []).map(item => item.path))
+  if (review.verdictStartScope !== undefined) {
+    const recorded = new Set(review.reviewedScope ?? [])
+    for (const entry of review.verdictStartScope) {
+      if (!recorded.has(entry)) return `the frozen review scope ${entry} was not persisted by this verdict`
+      if (!isDirectoryPattern(entry) && !bound.has(normalizeWorkspacePath(entry) ?? entry)) return `the explicit review scope ${entry} bound no bytes`
+    }
+  }
   // A literal `lib/**` used to bind as an absent file and satisfy this check
   // without reviewing anything. Scopes have no glob semantics: name the
   // wildcard instead of treating it as one concrete path.

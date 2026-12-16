@@ -108,6 +108,32 @@ test('handoff brief accepts exactly 2048 characters', async (t) => {
   assert.equal(result.assignee, 'worker-b')
 })
 
+test('assignment prompts inline only the matching task-kind checklist', () => {
+  const base = {
+    taskId: 't1', memberName: 'worker-b', memberId: 'member-b', attempt: 1, attemptId: 'attempt-1',
+    recoveredOwned: false, subject: 'Check the result', dependencyOutputs: [],
+  }
+  const review = assignmentPrompt({ ...base, kind: 'review' }, '.agent-teams', 'checklists')
+  assert.match(review, /Checklist for review: Review checklist: inspect correctness, readability, architecture, security, and performance/u)
+  assert.match(review, /cite concrete paths\/lines, observable consequences, and required fixes; remain read-only/u)
+  assert.doesNotMatch(review, /Verification checklist:|Integration checklist:/u)
+
+  const verification = assignmentPrompt({ ...base, kind: 'verification' }, '.agent-teams', 'checklists')
+  assert.match(verification, /Checklist for verification: Verification checklist: run each declared check/u)
+  assert.match(verification, /record exact command, exit code, observed result, coverage, and limits/u)
+  assert.match(verification, /distinguish passed, failed, and skipped/u)
+  assert.doesNotMatch(verification, /Review checklist:|Integration checklist:/u)
+
+  const integration = assignmentPrompt({ ...base, kind: 'integration' }, '.agent-teams', 'checklists')
+  assert.match(integration, /Checklist for integration: Integration checklist: synthesize dependency, verification, and review evidence/u)
+  assert.match(integration, /distinguish static paths from bytes loaded by a running process; list actions not performed/u)
+  assert.doesNotMatch(integration, /Review checklist:|Verification checklist:/u)
+
+  const unrelated = assignmentPrompt({ ...base, kind: 'implementation' }, '.agent-teams', 'checklists')
+  assert.doesNotMatch(unrelated, /Checklist for |Review checklist:|Verification checklist:|Integration checklist:|briefs\//u)
+  for (const prompt of [review, verification, integration, unrelated]) assert.doesNotMatch(prompt, /briefs\/(?:review-checklist|verification|acceptance-templates)\.md/u)
+})
+
 test('assignment prompt carries the handoff brief to the successor', () => {
   const base = {
     taskId: 't1', memberName: 'worker-b', memberId: 'member-b', attempt: 2, attemptId: 'attempt-2',

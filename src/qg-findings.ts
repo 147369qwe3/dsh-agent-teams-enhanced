@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { isDefaultExcludedPath, isDirectoryPattern, normalizeWorkspacePath, pathMatchesScope } from './qg-paths.ts'
 import { nonemptyString } from './qg-shared.ts'
+import { reviewedLineage, reviewedTargetOf } from './qg-review-chain.ts'
 
 export function findingRevision(finding: ReviewFinding): string {
   return createHash('sha256').update(JSON.stringify({
@@ -82,6 +83,46 @@ export interface FindingRecord {
   revision: string
 }
 
+/** Bind the finding's reviewed write to an explicit, finding-linked repair lineage. */
+function resolutionTargetsWrite(team: TeamState, source: FindingRecord, review: TeamTask): boolean {
+  const origin = team.tasks.find(task => task.id === source.taskId)
+  if (!origin || origin.attempt !== source.attempt) return false
+  const writeId = origin.kind === 'review' || origin.kind === 'verification' ? reviewedTargetOf(team, origin)?.id : origin.id
+  const isWrite = (task: TeamTask) => task.kind === 'implementation' || task.kind === 'repair'
+  const root = team.tasks.find(task => task.id === writeId)
+  const target = team.tasks.find(task => task.id === review.reviewedTaskId)
+  if (!root || !isWrite(root) || !target || !isWrite(target) || review.reviewedAttempt !== (target.attempt ?? 0)) return false
+  const lineage = reviewedLineage(team, review)
+  if (lineage.error !== undefined) return false
+  const judged = new Map(lineage.writes.map(write => [write.id, write]))
+  // Only the formal judged chain is eligible. A dependency sibling can affect
+  // reviewer independence without being a repair this verdict actually judged.
+  // The production resolution callback still audits every author's identity and
+  // all recorded bytes; this check establishes finding provenance, not coverage.
+  return lineage.writes.some(candidate => {
+    if (candidate.status !== 'completed') return false
+    if (candidate.id === root.id && candidate.id === target.id) return true
+    if (candidate.kind !== 'repair'
+      || candidate.findingSourceTaskIds?.includes(source.taskId) !== true
+      || candidate.sourceFindingIds?.includes(source.finding.id) !== true) return false
+    // A retried repair must have current execution evidence, not an association
+    // retained from a previous generation. Legacy first attempts remain readable.
+    if (candidate.writeBaseline !== undefined
+      && (candidate.writeBaseline.attempt !== candidate.attempt || candidate.writeBaseline.snapshot.at > review.updatedAt)) return false
+    if ((candidate.attempt ?? 0) > 1 && candidate.writeBaseline === undefined) return false
+    const seen = new Set<string>()
+    let cursor: TeamTask | undefined = candidate
+    while (cursor !== undefined) {
+      if (seen.has(cursor.id) || !isWrite(cursor) || !judged.has(cursor.id)) return false
+      seen.add(cursor.id)
+      if (cursor.id === root.id) return true
+      if (cursor.kind !== 'repair' || cursor.sourceTaskId === undefined) return false
+      cursor = judged.get(cursor.sourceTaskId)
+    }
+    return false
+  })
+}
+
 /** Stable unresolved source records; a newer attempt never erases an older finding. */
 export function findingRecords(team: TeamState, validResolution: (source: FindingRecord, review: TeamTask) => boolean = () => false): FindingRecord[] {
   const records: FindingRecord[] = []
@@ -125,10 +166,8 @@ export function findingRecords(team: TeamState, validResolution: (source: Findin
         && finding.resolves.attempt === source.attempt
         && finding.resolves.findingId === source.finding.id
         && finding.resolves.revision === source.revision
-        // Only a review of the finding's exact target revision can close it; a
-        // repair's review or a mere dependency edge is not that review.
-        && task.reviewedTaskId === source.taskId
-        && task.reviewedAttempt === (team.tasks.find(item => item.id === source.taskId)?.attempt ?? 0)
+        // Exact finding provenance is separate from the write revision being judged.
+        && resolutionTargetsWrite(team, source, task)
         && task.reviewedArtifacts !== undefined && task.reviewedArtifacts.length > 0
         && (task.reviewedGaps?.length ?? 0) === 0 && validResolution(source, task)))
     if (!resolved) records.push(source)

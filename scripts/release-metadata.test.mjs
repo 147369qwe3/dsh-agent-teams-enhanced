@@ -42,8 +42,12 @@ test('the local fork candidate is a private prerelease on the preview channel', 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.private, true, 'a tarball-only fork must not be publishable')
   assert.notEqual(pkg.publishConfig?.access, 'public', 'a private package cannot promise public access')
+  // The candidate version is whatever package.json says; pinning a literal here
+  // made every version bump fail this test for no reason. What has to hold is
+  // the channel contract: the value is passed through untouched, the tag is
+  // next, and the version is a prerelease.
   assert.deepEqual(releaseMetadata(pkg), {
-    value: '0.1.30-enhanced.23', dist_tag: 'next', prerelease: true,
+    value: pkg.version, dist_tag: 'next', prerelease: true,
   })
   const leaking = { ...pkg, publishConfig: { ...pkg.publishConfig, access: 'public' } }
   assert.throws(() => releaseMetadata(leaking), /private package/)

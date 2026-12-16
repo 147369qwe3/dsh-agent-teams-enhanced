@@ -168,6 +168,7 @@ const ctx = {
   },
   llm: {
     async resolveCallConfig(config) {
+      if (advertisedModels.length && config.model === 'typo-model') throw Object.assign(new Error('unknown exact model typo-model'), { code: 'UNKNOWN_MODEL' })
       return config
     },
     async listModels(provider) {
@@ -1479,7 +1480,7 @@ try {
   try {
     await call('agent_teams_approve', { confirmation: 'user clicked Approve & Run' })
   } catch (error) {
-    invalidApprovalRejected = /unknown member model.*typo-model/i.test(String(error?.message ?? error))
+    invalidApprovalRejected = /typo-model.*UNKNOWN_MODEL|UNKNOWN_MODEL.*typo-model/i.test(String(error?.message ?? error))
   }
   const rejectedApprovalTeam = await readTeam(stateRoot, 'atomic-approval')
   check('invalid roster approval rejects before any member session is created',

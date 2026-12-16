@@ -299,6 +299,8 @@ export function taskDetails(team: TeamState, task: TeamTask): string {
 export function captainOpenTask(team: TeamState, exceptTaskId?: string): TeamTask | undefined {
   return team.tasks.find(task => task.id !== exceptTaskId
     && task.assignee === CAPTAIN_KEY
+    && !(task.status === 'pending' && team.controlledRun?.armed
+      && team.controlledRun.authorization.executorTarget === 'current_session')
     && !TERMINAL_TASK_STATUSES.includes(task.status))
 }
 

@@ -13,21 +13,24 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { resolveConfiguredModelOwner, resolveExactRoute } from './model-directory.ts'
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
 // Declaration merge only: makes ctx.subagents visible.
-import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
+import { SubagentError, foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
 import { createUserMessage, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { expertBrief, resolveExpert } from './experts.ts'
-import { agentTeamsSource, observedSessionFormatVersion, outputLimitTurn, type SessionFormatBearer, guardSubagentCreation, startMember, usesManagedActivations, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, startMemberWithLenientFilter, steerMemberPrompt, sessionOwnEvents } from './harness-compat.ts'
+import { agentTeamsSource, observedSessionFormatVersion, outputLimitTurn, type SessionFormatBearer, guardSubagentCreation, startMember, usesManagedActivations, memberProviderRejection, memberProviderCapability, hostMemberCreationApi, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, startMemberWithLenientFilter, steerMemberPrompt, sessionOwnEvents, type MemberProviderShape } from './harness-compat.ts'
 import { markMailboxDelivered, appendMailbox, CAPTAIN_KEY, createMessage, readRetiredMemberIds, readTeamSync, readTeam, releaseMailboxDelivery, withTeamLock, writeTeam } from './state.ts'
 import { mailboxPrompt } from './mailbox.ts'
 import { nearestLiveLead } from './lineage.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import type { MemberToolFilter } from './tool-policies.ts'
-import { TERMINAL_TASK_STATUSES, type TeamMember, type TeamState, type TeamTask } from './types.ts'
+import { briefForKind } from './persona-briefs.ts'
+import { selectTaskForMemberPersona } from './scheduler-selection.ts'
+import { TERMINAL_TASK_STATUSES, type TaskKind, type TeamMember, type TeamState, type TeamTask } from './types.ts'
 
 /** Persona snapshot of a profile protocol; the full text lives on team.json. */
 export const PERSONA_PROTOCOL_MAX_CHARS = 400
@@ -151,32 +154,13 @@ export interface MemberSelectionRuntime {
   ): Promise<T>
 }
 
-/**
- * Validate a resolved roster against every provider catalog before any child
- * session is created. Catalogs are advisory when empty (some adapters accept
- * dynamic model ids), but a non-empty catalog is authoritative enough to
- * catch a typo that would otherwise boot a child and fail on its first turn.
- */
+/** Revalidate exact routes before durable approval; catalogs never veto a resolver. */
 export async function validateMemberLlmSelections(
   ctx: Context,
   selections: readonly MemberLlmSelection[],
   signal?: AbortSignal,
 ): Promise<void> {
-  const catalogs = new Map<string, Awaited<ReturnType<typeof ctx.llm.listModels>>>()
-  for (const selection of selections) {
-    if (signal?.aborted === true) throw signal.reason ?? new Error('member model validation was cancelled')
-    let catalog = catalogs.get(selection.provider)
-    if (catalog === undefined) {
-      catalog = await ctx.llm.listModels(selection.provider)
-      catalogs.set(selection.provider, catalog)
-    }
-    if (catalog.length === 0 || catalog.some((model) => model.id === selection.model)) continue
-    const available = catalog.map((model) => model.id).join(', ')
-    throw new Error(
-      `unknown member model "${selection.model}" for provider "${selection.provider}"`
-      + `${available === '' ? '' : ` (available: ${available})`}`,
-    )
-  }
+  for (const selection of selections) await resolveExactRoute(ctx, selection, signal)
 }
 
 const MEMBER_LABEL_PREFIX = 'agent-teams:'
@@ -484,8 +468,8 @@ function modelSelection(selection: MemberLlmSelection): ModelSelection {
  * the target model before a child is created.
  *
  * A configured `memberModel` is a route preference, not a blind model-id
- * override: it is paired with `memberLlmProvider` (or its own `provider/model`
- * form) when configured, and when only a bare model id is configured it is
+ * override: it is paired with the separate `memberLlmProvider` field when
+ * configured, and when only a bare model id is configured it is
  * adopted by the captain's provider only if that provider actually advertises
  * it. Otherwise the catalog decides: exactly one advertising provider wins,
  * none or several produce an actionable error listing them (issue #189). A
@@ -545,10 +529,10 @@ export async function resolveMemberLlmSelection(
   }
   // Only a bare configured `memberModel` may have its owner resolved from the
   // catalogs. A named provider (explicit or configured) is authoritative — a
-  // model it does not advertise is a hard error, never a silent switch — and a
+  // model is checked by the exact resolver, never silently switched — and a
   // model the caller named keeps that caller's route.
   const provider = composed.derivedProvider
-    ? await resolveMemberModelOwner(ctx, currentProvider, composed.model.value, signal)
+    ? await resolveConfiguredModelOwner(ctx, currentProvider, composed.model.value, signal)
     : composed.provider.value
 
   // Effort ids belong to one exact provider/model capability. Preserve the
@@ -564,18 +548,9 @@ export async function resolveMemberLlmSelection(
     : explicitEffort === 'default'
       ? undefined
       : ReasoningEffortId(explicitEffort)
-  let resolved: Awaited<ReturnType<typeof ctx.llm.resolveCallConfig>>
-  try {
-    resolved = await ctx.llm.resolveCallConfig({
-      provider,
-      model,
-      ...reasoningEffort === undefined
-        ? {}
-        : { reasoningEffort },
-    }, signal)
-  } catch (error: unknown) {
-    throw new Error(describeMemberRouteFailure(provider, model, error), { cause: error })
-  }
+  const { route: resolved } = await resolveExactRoute(ctx, {
+    provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort: String(reasoningEffort) },
+  }, signal)
   return {
     provider: resolved.provider,
     model: resolved.model,
@@ -584,59 +559,6 @@ export async function resolveMemberLlmSelection(
       : { reasoningEffort: String(resolved.reasoningEffort) },
     ...fallback === undefined ? {} : { fallback },
   }
-}
-
-/**
- * Pick the provider that owns a configured bare model id when the captain's
- * provider does not advertise it. Only an unambiguous owner is accepted: zero
- * advertising providers and several advertising providers both fail with the
- * catalog, because guessing between real providers changes which account and
- * quota the user's members run on (issue #189).
- * @returns the resolved provider id.
- */
-async function resolveMemberModelOwner(
-  ctx: Context,
-  captainProvider: string,
-  model: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  // Enumeration is optional: an adapter that cannot list its providers must not
-  // turn a resolvable route into a crash. Such a route keeps the captain's
-  // provider and lets the durable adapter report the real failure.
-  const listProviders = ctx.llm.listProviders
-  if (typeof listProviders !== 'function') return captainProvider
-  const owners: string[] = []
-  for (const provider of listProviders.call(ctx.llm)) {
-    if (signal?.aborted === true) throw signal.reason ?? new Error('member model resolution was cancelled')
-    const catalog = await ctx.llm.listModels(provider.id)
-    if (catalog.length === 0) continue
-    if (catalog.some((candidate) => candidate.id === model)) owners.push(provider.id)
-  }
-  if (owners.includes(captainProvider)) return captainProvider
-  if (owners.length === 1) return owners[0]!
-  if (owners.length === 0) {
-    throw new Error(
-      `no configured provider advertises the member model "${model}".`
-      + ` The captain's provider "${captainProvider}" does not serve it either.`
-      + ' Name the owner explicitly with memberLlmProvider, or pass provider + model to agent_teams_add_member.',
-    )
-  }
-  throw new Error(
-    `the member model "${model}" is advertised by ${owners.length} providers (${owners.join(', ')}),`
-    + ' so its owner is ambiguous. Name it explicitly with memberLlmProvider, or pass provider + model to agent_teams_add_member.',
-  )
-}
-
-/** Turn a raw adapter failure into an actionable, route-naming error. */
-function describeMemberRouteFailure(provider: string, model: string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code: unknown }).code) : ''
-  const hint = code === 'UNKNOWN_MODEL' || code === 'NO_ADAPTER' || code === 'INVALID_CONFIG'
-    ? ` The member route was composed from the captain's session and the plugin configuration;`
-      + ' set memberLlmProvider when the configured member model belongs to a'
-      + " different provider than the captain's session."
-    : ''
-  return `cannot use the member LLM route "${provider}/${model}": ${message}${code === '' ? '' : ` (code ${code})`}.${hint}`
 }
 
 /**
@@ -911,6 +833,36 @@ function assignedNonTerminalCount(team: TeamState, memberName: string): number {
 }
 
 /**
+ * The compiled checklist that belongs in this member's persona: the one for the
+ * kind of the next task it will be handed. Use the same ready-task selector as
+ * scheduler dispatch: an earlier pending task whose dependencies or review
+ * eligibility block it must not mask a later task that can actually run. A kind the
+ * compiler covers nothing for gets an explicit sentence saying so (never
+ * silence), and a member spawned before any assignment gets nothing at all
+ * because no kind exists yet.
+ * @param team - the team the member joined (read-only).
+ * @param member - the member the persona is built for.
+ * @returns the persona section, or undefined when this spawn carries no brief.
+ */
+function personaBriefSection(team: TeamState, member: TeamMember): string | undefined {
+  const next = selectTaskForMemberPersona(team, member.name)
+  if (next === undefined) return undefined
+  const kind = next.kind ?? 'work'
+  // Use the normalized kind for both lookup and the explanation below, so a
+  // legacy/missing kind follows the same documented `work` path everywhere.
+  const brief = briefForKind(kind)
+  const header = 'Brief for this task kind: inlined because a member cannot see the skill directory.'
+  if (brief === undefined) {
+    return `${header}
+kind=${kind} carries no compiled checklist; its contract (objective, in scope, acceptance, verify) is the whole brief, so no extra judgment axes are added here.`
+  }
+  return `${header}
+kind=${kind}:
+${brief}
+This inlined brief is the authoritative copy. A task description that names a brief path (review-checklist / verification / acceptance-templates) means this text: never stall because a path cannot be read, and never substitute a checklist of your own.`
+}
+
+/**
  * The expert slice folded into a member persona. The roster validated this slug
  * before the team directory existed, so a miss here means the index moved or
  * disappeared afterwards: the member still runs, just without the brief.
@@ -934,12 +886,16 @@ Stay inside this expertise while doing the assigned work. The task contract, the
  * @param member - the member record (name/role are read before spawning).
  * @param stateDir - configured state directory, so the member can locate the
  *   team files with its own file tools.
+ * @param executionPrompt - owner-configured guidance, folded in when present.
+ * @returns the persona, including the compiled brief for the kind of the next
+ *   task assigned to this member (see {@link personaBriefSection}).
  */
 export function memberPersona(team: TeamState, member: TeamMember, stateDir: string, executionPrompt?: string): string {
   const goal = team.description?.trim() || '(not provided)'
   const injectedPrompt = member.executionPrompt?.trim() || executionPrompt?.trim()
   const protocol = truncatedPersonaProtocol(team.profile?.protocol)
   const expertise = member.expert === undefined ? undefined : expertPersonaBlock(member.expert)
+  const brief = personaBriefSection(team, member)
   return `You are ${member.name}, a member of the multi-agent team "${team.name}" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member${member.role ? ` with the role: ${member.role}` : ''}.
 
 ${expertise === undefined ? '' : `${expertise}
@@ -971,7 +927,9 @@ Working rules:
 7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.
 8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.
 9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.
-10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.`
+10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.${brief === undefined ? '' : `
+
+${brief}`}`
 }
 
 /**
@@ -1008,6 +966,60 @@ Do not start work until the scheduler or captain assigns a task in this turn.`
  *   member; the caller narrows it for a policy member so a name the owner
  *   declared is never silently removed.
  */
+/** `startActivation, modern` / `startContinuable, legacy` / `no member creation API`. */
+function hostCreationLabel(ctx: Context): string {
+  const api = hostMemberCreationApi(ctx.subagents)
+  if (api === 'none') return 'no member creation API'
+  return `${api}, ${api === 'startActivation' ? 'modern' : 'legacy'}`
+}
+
+/** Every registered provider, annotated with its member capability on this host. */
+function annotatedRegisteredProviders(ctx: Context): string {
+  const names = ctx.subagents.list()
+  if (names.length === 0) return 'none'
+  return names.map(name => {
+    const registered = ctx.subagents.getProvider(name)
+    return registered === undefined
+      ? `${name} (unregistered)`
+      : `${name} (${memberProviderCapability(ctx.subagents, registered as unknown as MemberProviderShape)})`
+  }).join(', ')
+}
+
+/** What the missing field actually blocks, per host shape. */
+function memberProviderMissingHint(rejection: ReturnType<typeof memberProviderRejection>): string {
+  if (rejection === undefined) return 'unknown'
+  if (rejection.hostApi === 'none') return 'the subagents service exposes neither startActivation nor startContinuable'
+  switch (rejection.requirement) {
+    case 'provider.continuable':
+      return 'this host routes a member to manager.startLocal only for continuable providers; without it the member would run as a one-shot external child with no session id'
+    case 'provider.prepareContinuable':
+      return 'this legacy host creates members through startContinuable, which this provider does not implement'
+    case 'provider.capabilities.persona':
+      return 'this legacy host applies the member persona through this provider'
+    case 'provider.capabilities.toolFilter':
+      return 'this legacy host restricts captain-only tools for members through this provider'
+    default:
+      return 'this provider cannot start a member on this host'
+  }
+}
+
+/** The executable way out: name a provider this host can actually start. */
+function memberProviderFixLine(ctx: Context, configured: string): string {
+  const api = hostMemberCreationApi(ctx.subagents)
+  if (api === 'none') {
+    return 'upgrade the host so the subagents service exposes startActivation (or startContinuable), or mount a provider row that supplies one'
+  }
+  const usable = ctx.subagents.list().filter(name => {
+    const registered = ctx.subagents.getProvider(name)
+    return registered !== undefined
+      && memberProviderRejection(ctx.subagents, registered as unknown as MemberProviderShape) === undefined
+  })
+  const target = usable.find(name => name !== configured) ?? usable[0]
+  return target === undefined
+    ? `no registered provider can start members on this host (${api}); mount one that supports ${api}, or upgrade the host`
+    : `set memberProvider to "${target}", or mount a provider that supports ${api}`
+}
+
 export async function spawnMember(
   ctx: Context,
   config: MemberRuntimeConfig,
@@ -1023,25 +1035,32 @@ export async function spawnMember(
   relaxableDeny?: readonly string[],
   cwd?: string,
 ): Promise<void> {
-  // Fail loud at the first use: provider registration is a sibling plugin's
-  // effect and may settle after this plugin mounts. Capability checks here
-  // mirror what startContinuable would reject, with an actionable error.
+  // Fail loud at the first use, before any child session exists: provider
+  // registration is a sibling plugin's effect and may settle after this plugin
+  // mounts, and what a provider must expose depends on which creation API this
+  // host offers. The error names the configured value, the host API, the missing
+  // field, every registered provider's capability, and the way out.
   const provider = ctx.subagents.getProvider(config.provider)
   if (provider === undefined) {
     throw new Error(
-      `agent-teams: no subagent provider "${config.provider}" is registered (available: ${ctx.subagents.list().join(', ') || 'none'}) — `
-      + 'check that the subagent provider row (e.g. subagent-spawn) is mounted in the composition',
+      `agent-teams: provider "${config.provider}" is not registered on this host (${hostCreationLabel(ctx)})\n`
+      + `  missing: a registered subagent provider named "${config.provider}"\n`
+      + `  registered: ${annotatedRegisteredProviders(ctx)}\n`
+      + '  fix: check that the subagent provider row (e.g. @deepseek-ai/dsh-subagent-spawn-in-process) is mounted in the composition, '
+      + 'or set memberProvider to a registered provider above',
     )
   }
-  if (provider.prepareContinuable === undefined) {
-    throw new Error(`agent-teams: provider "${config.provider}" does not support continuable members`)
-  }
-  const legacyCapabilities = provider.capabilities as unknown as { persona?: boolean; toolFilter?: boolean }
-  if (!usesManagedActivations(ctx.subagents) && !legacyCapabilities.persona) {
-    throw new Error(`agent-teams: provider "${config.provider}" cannot apply a member persona`)
-  }
-  if (!usesManagedActivations(ctx.subagents) && !legacyCapabilities.toolFilter) {
-    throw new Error(`agent-teams: provider "${config.provider}" cannot restrict captain-only tools for members`)
+  // Capability is judged per host shape: a modern host starts members through
+  // startActivation and never touches the legacy prepareContinuable seam, so the
+  // legacy requirements must not gate it (see memberProviderRejection).
+  const rejection = memberProviderRejection(ctx.subagents, provider as unknown as MemberProviderShape)
+  if (rejection !== undefined) {
+    throw new Error(
+      `agent-teams: provider "${config.provider}" cannot start members on this host (${hostCreationLabel(ctx)})\n`
+      + `  missing: ${rejection.requirement} (${memberProviderMissingHint(rejection)})\n`
+      + `  registered: ${annotatedRegisteredProviders(ctx)}\n`
+      + `  fix: ${memberProviderFixLine(ctx, config.provider)}`,
+    )
   }
   const label = `${MEMBER_LABEL_PREFIX}${team.id}:${member.name}`
   // The legacy filter of a member without a configured tool policy: the
@@ -1120,15 +1139,115 @@ export async function deliverToMember(
   signal: AbortSignal,
   mode: 'queue' | 'steer' = 'queue',
 ): Promise<boolean> {
+  return (await attemptMemberDelivery(ctx, captain, childId, text, signal, mode)).ok
+}
+
+/** One delivery attempt, reporting *why* the host refused it. */
+interface MemberDelivery {
+  readonly ok: boolean
+  /** Whether the refusal says the durable session can never accept a turn again. */
+  readonly stale: boolean
+  /** The host's refusal text, for the diagnostic that names the stall. */
+  readonly detail: string
+}
+
+/**
+ * Whether a delivery failure means "this session is gone for good".
+ *
+ * The distinction the caller needs is not success/failure but recoverable or
+ * not: a rate-limited or transiently busy member keeps its open capability and
+ * is woken later, while a session the host can no longer continue (retired by
+ * this plugin's own delivery guard, disposed with its transcript closed, or
+ * submitted) rejects every later turn no matter how often it is retried. Only
+ * the second kind may be replaced by a fresh session.
+ * @param error - the refusal thrown by the host delivery path.
+ * @returns `true` when the session itself is unusable.
+ */
+function isUnusableSessionError(error: unknown): boolean {
+  if (error instanceof SubagentError && (error.code === 'NOT_RESUMABLE' || error.code === 'NOT_CONTINUABLE')) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /cannot be resumed|not continuable|does not accept follow-up input|no such (?:subagent|session)/iu.test(message)
+}
+
+async function attemptMemberDelivery(
+  ctx: Context,
+  captain: Agent,
+  childId: string,
+  text: string,
+  signal: AbortSignal,
+  mode: 'queue' | 'steer',
+): Promise<MemberDelivery> {
   try {
     const content = [{ type: 'text' as const, text }]
     if (mode === 'steer') await steerMemberPrompt(ctx.subagents, captain, brandedSessionId(childId), content, signal, ctx.agents.get(brandedSessionId(childId)))
     else await queueMemberPrompt(ctx.subagents, captain, brandedSessionId(childId), content, signal)
-    return true
+    return { ok: true, stale: false, detail: '' }
   } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error)
     ctx.logger.warn(`agent-teams: prompt delivery to member ${childId} failed: ${String(error)}`)
-    return false
+    return { ok: false, stale: isUnusableSessionError(error), detail }
   }
+}
+
+/** A wake attempt together with the refusal that stopped it. */
+export interface MemberWake {
+  readonly result: 'delivered' | 'stale' | 'retry'
+  /** Host refusal text; empty when delivered. */
+  readonly reason: string
+}
+
+/**
+ * Wake one member, degrading a failed `steer` to a queued turn before giving up.
+ *
+ * `steer` joins a step that is already running; a member that is idle, cold or
+ * between turns rejects it. Callers that only ever steered therefore turned
+ * every wake-up of such a member into a silent `false` (the mailbox was
+ * retained, the task stayed pending, and no surface said why). A queued turn is
+ * the delivery that actually starts work, so it is tried before the wake is
+ * reported as a failure.
+ * @param ctx - the plugin context (injects `subagents`).
+ * @param captain - the exact live captain agent (the member's direct parent).
+ * @param childId - the member's durable child session id.
+ * @param text - the message content.
+ * @param signal - caller cancellation, forwarded to the delivery.
+ * @param mode - the delivery the caller prefers (both are attempted when it fails).
+ * @returns `delivered` when the host accepted a turn; `stale` when the session
+ * can never accept one again (the caller must start a fresh session); `retry`
+ * when the refusal was transient and the open capability must stay parked.
+ */
+export async function deliverMemberWake(
+  ctx: Context,
+  captain: Agent,
+  childId: string,
+  text: string,
+  signal: AbortSignal,
+  mode: 'queue' | 'steer',
+): Promise<'delivered' | 'stale' | 'retry'> {
+  return (await deliverMemberWakeDetailed(ctx, captain, childId, text, signal, mode)).result
+}
+
+/**
+ * Same as `deliverMemberWake`, keeping the refusal text.
+ *
+ * A caller that only learns "not delivered" cannot tell a captain anything more
+ * useful than a pending row. The refusal is the diagnostic, so it is carried out
+ * of here and recorded on the member by the dispatch path.
+ */
+export async function deliverMemberWakeDetailed(
+  ctx: Context,
+  captain: Agent,
+  childId: string,
+  text: string,
+  signal: AbortSignal,
+  mode: 'queue' | 'steer',
+): Promise<MemberWake> {
+  const first = await attemptMemberDelivery(ctx, captain, childId, text, signal, mode)
+  if (first.ok) return { result: 'delivered', reason: '' }
+  if (first.stale) return { result: 'stale', reason: first.detail }
+  if (mode !== 'steer') return { result: 'retry', reason: first.detail }
+  const queued = await attemptMemberDelivery(ctx, captain, childId, text, signal, 'queue')
+  if (queued.ok) return { result: 'delivered', reason: '' }
+  return queued.stale ? { result: 'stale', reason: queued.detail } : { result: 'retry', reason: queued.detail }
 }
 
 /**
