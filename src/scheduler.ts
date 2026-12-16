@@ -67,6 +67,8 @@ export interface TeamScheduler {
   kickTeam(workspace: string, teamId: string, captain?: Agent): Promise<void>
   /** Try to flush fallback mail or give one member one ready task. */
   kickMember(workspace: string, teamId: string, memberName: string, captain?: Agent): Promise<void>
+  /** Persist a dispatch failure on the member row instead of losing it. */
+  recordDispatchFailure(stateRoot: string, teamId: string, memberName: string, error: unknown): Promise<void>
 }
 
 /** One completed recursive dependency shown to the assignee. */
@@ -405,6 +407,29 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
       }
     },
 
+    /**
+     * Keep a failed dispatch in the durable record.
+     *
+     * The ticket builder can legitimately refuse a capability — most often
+     * because a write task's inScope cannot be snapshot — but a throw there used
+     * to escape into whatever called the kick (approve, status, a task update),
+     * each of which logs one warning and drops it. The team then looked idle
+     * forever with no reason recorded anywhere. The member row now carries the
+     * reason and its timestamp, so status can report why nothing moved.
+     */
+    async recordDispatchFailure(stateRoot: string, teamId: string, memberName: string, error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error)
+      const truncated = reason.length > 600 ? `${reason.slice(0, 600)}…` : reason
+      ctx.logger.warn(`agent-teams: dispatch to member "${memberName}" in team "${teamId}" failed: ${truncated}`)
+      await withTeamLock(teamLockKey(stateRoot, teamId), async () => {
+        const fresh = await readTeam(stateRoot, teamId)
+        const member = fresh?.members.find(candidate => candidate.name === memberName && candidate.status !== 'removed')
+        if (fresh === undefined || member === undefined) return
+        member.lastDispatchFailure = { at: Date.now(), reason: truncated }
+        await writeTeam(stateRoot, fresh)
+      })
+    },
+
     async kickMember(workspace, teamId, memberName, suppliedCaptain) {
       const stateRoot = stateRootOf(workspace, config)
       const queueKey = memberQueueKey(stateRoot, teamId, memberName)
@@ -450,6 +475,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           return
         }
 
+        try {
         const ticket = await withTeamLock(teamLockKey(stateRoot, team.id), async (): Promise<DispatchTicket | undefined> => {
           const fresh = await readTeam(stateRoot, team!.id)
           if (fresh === undefined || fresh.halted === true || fresh.phase === 'staged') return undefined
@@ -651,6 +677,14 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           if (currentMember !== undefined && currentMember.status !== 'removed') currentMember.status = 'idle'
           await writeTeam(stateRoot, fresh)
         })
+        } catch (error) {
+          // A branch that cannot hand over a capability must not vanish into a
+          // caller's catch block: approve and status used to log one warning
+          // and drop the error, so a team could sit approved into `running`
+          // with every member idle and nothing in the record explaining why.
+          await runtime.recordDispatchFailure(stateRoot, team.id, memberName, error)
+          return
+        }
       })
     },
   }

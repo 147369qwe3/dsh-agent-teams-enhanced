@@ -10,6 +10,7 @@ import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireMem
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { requireConsultEnvelope, validateTaskToolPolicyDurably } from './tools-plan.ts'
 import { policyFitHint, qualityStepHint } from './tools-quality.ts'
+import { directoryEntryWithoutSlash } from './scope-preview.ts'
 import { type TaskKind, type TeamTask } from './types.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolEnv } from './tools-types.ts'
@@ -107,6 +108,10 @@ export function registerCreateTaskTool(env: ToolEnv): void {
       }
       const created = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
         const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
+        const directoryEntry = directoryEntryWithoutSlash(workspace, input.inScope ?? [])
+        if (directoryEntry !== undefined) {
+          throw new Error(`inScope entry "${directoryEntry}" names a directory; write it with a trailing slash ("${directoryEntry}/") so the write capability can be snapshotted before the member starts`)
+        }
         const gate = validateCreateTask(fresh, {
           subject: input.subject,
           description: input.description,

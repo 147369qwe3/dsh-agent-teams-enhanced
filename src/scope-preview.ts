@@ -3,6 +3,27 @@ import { readArtifactScope, MAX_EXPANDED_ARTIFACTS } from './artifacts.ts'
 import { classifyScopePath, parseScopeEntry, pathMatchesScope } from './qg-paths.ts'
 import { validateContractCoherence } from './qg-contract.ts'
 import type { ScopePreviewInput, ScopePreviewResult } from './workflow-types.ts'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
+
+/**
+ * A write capability snapshots its inScope before work starts, and a directory
+ * entry without a trailing slash cannot be snapshotted (`exact_directory_requires_slash`).
+ * The failure used to surface only when the member was already claimed, which
+ * reads as "the team is stuck". Catch it where the contract is written instead.
+ */
+export function directoryEntryWithoutSlash(workspace: string, entries: readonly string[]): string | undefined {
+  for (const entry of entries) {
+    if (entry === '' || entry.endsWith('/') || entry.includes('*')) continue
+    const absolute = entry.startsWith('/') || /^[A-Za-z]:[\\/]/.test(entry) ? entry : join(workspace, entry)
+    try {
+      if (statSync(absolute).isDirectory()) return entry
+    } catch {
+      // An absent path is a different (also reported) problem; leave it alone.
+    }
+  }
+  return undefined
+}
 
 export async function previewTaskScope(workspace: string, input: ScopePreviewInput, signal?: AbortSignal): Promise<ScopePreviewResult> {
   signal?.throwIfAborted()

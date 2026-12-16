@@ -28,6 +28,8 @@ export interface TeamScheduler {
     kickTeam(workspace: string, teamId: string, captain?: Agent): Promise<void>;
     /** Try to flush fallback mail or give one member one ready task. */
     kickMember(workspace: string, teamId: string, memberName: string, captain?: Agent): Promise<void>;
+    /** Persist a dispatch failure on the member row instead of losing it. */
+    recordDispatchFailure(stateRoot: string, teamId: string, memberName: string, error: unknown): Promise<void>;
 }
 /** One completed recursive dependency shown to the assignee. */
 export interface DependencyOutput {

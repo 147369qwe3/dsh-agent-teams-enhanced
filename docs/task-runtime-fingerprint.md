@@ -12,8 +12,9 @@
 
 ## 二、可观察的完成标准
 
-1. 任一团队的 `agent_teams_status` 文本视图第一行形如：
+1. 任一团队的 `agent_teams_status` 文本视图**第二行**（Team 标题行之后、Loop 行之前）形如：
    `Build: 0.1.30-enhanced.27 (built 2026-12-16T20:05:11.000Z)`
+   （首行仍是 Team 标题行：既有回归 `scripts/quality-gates-plan-trail.test.mjs:86-90` 依赖它只出现一次 deliverable。）
 2. `agent_teams_status` 的 JSON 返回多一个 `build` 对象，含 `version`、`builtAt`、`source`、`output` 四个字段。
 3. 当 `lib/git-artifact-stamp.json` 缺失、损坏或缺字段时，status 仍能正常返回，`build.version` 为 `"unknown"`，插件不因此抛错。
 4. `lib/` 里的 stamp 的 `version` 与 `package.json` 的 `version` 不一致时，`pnpm verify` 失败并指出该不一致。
@@ -65,7 +66,7 @@ export function readBuildIdentity(): BuildIdentity
 1. **正常读取**：指向仓库真实 `lib/git-artifact-stamp.json`，返回的 `version` 等于 `package.json.version`。
 2. **版本一致性守卫**：stamp 的 `version ≠ package.json.version` 时，调用方（`verify:build-identity` 或本测试）必须失败并打印两边版本。
 3. **降级不抛错**：临时目录里放一个坏 JSON / 缺字段的 stamp，`readBuildIdentity` 返回 `unknown` 四件套，且不 throw。
-4. **渲染**：给 `renderStatus` 喂最小 JSON 夹具（含 `build`），输出首行含 `Build: `；再喂一份不含 `build` 的旧 JSON，仍能渲染且显示 `Build: unknown`。
+4. **渲染**：给 `renderStatus` 喂最小 JSON 夹具（含 `build`），输出第二行含 `Build: `；再喂一份不含 `build` 的旧 JSON，仍能渲染且显示 `Build: unknown`。
 
 ### 6. `package.json`
 
@@ -94,7 +95,7 @@ node -e "import('./lib/build-identity.js').then(m => console.log(m.readBuildIden
 
 最后一条是**关键风险检查**：必须确认编译产物里的 `import.meta.url` 仍指向 `lib/`，没有被 `tsdown` 重写或内联成错误路径。若输出 `unknown` 四件套，说明路径被改写，本任务未完成。
 
-真机验收（需要重启 DSH）：`agent_teams_status` 第一行出现 `Build: 0.1.30-enhanced.27`。
+真机验收（需要重启 DSH）：`agent_teams_status` 首行仍是 Team 标题行，第二行出现 `Build: 0.1.30-enhanced.27`。
 
 ## 五、明确不做
 

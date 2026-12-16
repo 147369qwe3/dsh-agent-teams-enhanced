@@ -6,6 +6,7 @@
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { CAPTAIN_KEY, amendTaskContract, normalizeBlankOptionalTaskFields, type ContractAmendmentInput, withTeamLock, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
+import { directoryEntryWithoutSlash } from './scope-preview.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
@@ -56,6 +57,10 @@ export function registerAmendTaskTool(env: ToolEnv): void {
           // blank replacement would silently delete a task-level value the
           // caller did not intend to touch (T1.4). Omit the field instead.
           throw new Error('rerunCwd is invalid: pass "." to use the team workspace root, omit the field to keep the current value; an empty string is not a directory')
+        }
+        const directoryEntry = args.inScope === undefined ? undefined : directoryEntryWithoutSlash(workspace, args.inScope)
+        if (directoryEntry !== undefined) {
+          throw new Error(`inScope entry "${directoryEntry}" names a directory; write it with a trailing slash ("${directoryEntry}/") so the write capability can be snapshotted before the member starts`)
         }
         const input: ContractAmendmentInput = {
           ...args.objective === undefined ? {} : { objective: args.objective },
