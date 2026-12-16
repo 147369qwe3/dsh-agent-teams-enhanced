@@ -2,6 +2,8 @@
 
 记录日期：2026-12-16。对应版本：`0.1.30-enhanced.26`。
 
+本文件另含同日第二份记录：`runtime-fingerprint` 账本 4 条 finding 的处置，见文末「附记」。
+
 ## 结论
 
 `briefs-runtime-truth` 团队已归档（`.agent-teams/archive/briefs-runtime-truth/`），其交付审计仍报 14 条阻断，且这些阻断**在当前工具集下无法闭合**：闭合每一条都要求在该团队账本内新增 review 或 repair 任务，而归档团队不再接受任何 `agent_teams_*` 操作。本文件把这 14 条如实登记为已知债务，不作为任何现行门禁的一部分。
@@ -71,3 +73,45 @@ t2 是失败的验证任务，其后从未登记修复任务，因此这条阻�
 ## 若要重新取得结论
 
 只能在新账本上对**当前字节**重新评审，覆盖 persona 构建链、成员投递、scheduler 与 persona 的选择器三块；新账本产生的是新结论，与上表 14 条不存在替代关系，上表仍按历史事实保留。
+
+---
+
+# 附记：`runtime-fingerprint` 账本 4 条 finding 的处置
+
+记录日期：2026-12-16（同日补记）。对应版本：`0.1.30-enhanced.27`。团队已归档于 `.agent-teams/archive/runtime-fingerprint/`。
+
+## 取证方式
+
+处置依据是该账本自己的 `finding-dispositions.jsonl`（8 行事件），不是事后回忆：每个 finding 的原文、`requiredFix`、以及是否有 `resolves` 边都在文件里可查。归档团队不再接受 `agent_teams_*` 操作，因此缺 `resolves` 边的条目只能登记，不能补记。
+
+## 三条处置
+
+### F1（blocker，t2 attempt 1）：跑链窗口内 stamp 被外部写成 `.26`
+
+现象：`lib/git-artifact-stamp.json` 的 `version` 被改成 `0.1.30-enhanced.26`，其余字段（`source`/`output`/`builtAt`）与跑前一致，`verify:git-artifact` 因此 exit 1。
+
+处置：不改代码。守卫本身工作正常（版本不符即红）。已由 t9 attempt 2 记 `resolved`，`resolves` 指向 `t2` attempt 1。教训固化进流程：**演示 mismatch 只能在临时树做，不碰真实 stamp**。
+
+### F2（medium，t2 attempt 1）：mtime 与 `builtAt` 的对应关系被 build 复位破坏
+
+现象：为复位被撞坏的 stamp 跑过一次 build，`lib/*.js` 的 mtime 被刷新，随后 stamp 被手写回原字节；五个文件字节 hash 5/5 等于跑前快照，但 mtime 不再能与 `builtAt` 对上。
+
+处置：不改代码；同源证据的口径从 mtime 改为摘要比对（`stamp.source`/`stamp.output` 等于 `verifyGitArtifacts()` 的计算值）。已由 t9 attempt 2 记 `resolved`。
+
+### `readme-utf8-corruption`（high，t9）：`.27` 抬升把两份 README 写坏
+
+现象：`README_ZH.md` 186 个 U+FFFD、73 行受影响、行数 234→172；`README.md` 13 个 U+FFFD、10 行受影响。两份均非合法 UTF-8，`readme-version` 只比对版本串所以没红。
+
+处置：`53f187a` 用 `git checkout HEAD --` 恢复后用 node `fs` 以 utf8 只替换版本串与徽章，最小 diff（各 1/1 行）；t10 终审 pass 并实测 UTF-8 合法、U+FFFD = 0、`README_ZH.md` 回到 234 行。本轮追加了守卫：`scripts/readme-version.mjs` 的 `decodeUtf8Strict()` 用 `TextDecoder('utf-8',{fatal:true})` 解码并断言无 U+FFFD，CLI 读取处已改用它，`scripts/readme-version.test.mjs` 加了坏字节用例，`readme-version` 12/12。
+
+账本状态：该 finding 只有 `observed`，**没有 `resolves` 边**；归档后无法补，故按已知债务登记于此。
+
+### 已关闭的一条，一并记明
+
+`build-version-guard-not-enforced`（blocker，t3 attempt 1）判为**误报**：当前 `scripts/git-artifacts.mjs:54-59` 显式比较 `saved.version` 与 `package.json.version`，`%TEMP%` 副本改坏 stamp 版本后 `node scripts/git-artifacts.mjs` 退出 1。旧结论只跑了 `verify:git-artifact`、未跑整链。已由 t8 attempt 1 记 `resolved`。
+
+## 为什么不开新一轮评审
+
+对当前字节重开 review 轮可以产出新的 verdict，但它与这 4 条不存在替代关系：`resolves` 必须精确指向原 finding 的 `revision`，而新账本没有原 finding 的上下文，只能另立新结论。代价是一整轮团队成本，收益只是一行账本颜色。
+
+**此结论待使用者拍板**；未拍板前，本文件只作记录，不构成任何门禁的一部分。
