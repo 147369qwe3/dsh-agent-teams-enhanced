@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
 import { deliverMemberGuidance, deliverMemberWake } from '../lib/members.js'
+import { renderStatus } from '../lib/tools-profile.js'
 
 /**
  * A member whose durable session refuses a turn used to swallow the rejection:
@@ -119,4 +120,38 @@ test('guidance to a retired session reports stale and does not open a session', 
   const result = await deliverMemberGuidance(ctx, captain, 'child', 'please re-check', signal)
   assert.equal(result.result, 'stale')
   assert.deepEqual(calls, ['steer'])
+})
+
+/**
+ * Recording the refusal is only half of it: a captain reads the status text, not
+ * the JSON, so a refused row that still prints `idle/ready` looks like a healthy
+ * member whose task mysteriously stays pending. `describeStalls` explains the
+ * same fact on the stall line (`scripts/stall-report.test.mjs`); this pins the
+ * member row.
+ */
+function statusPayload(member) {
+  return {
+    team_name: 'runtime-fingerprint',
+    viewer: 'captain',
+    members: [{
+      role: 'engineer', provider: '', model: '', reasoning_effort: '', tool_policy: '',
+      capability: { status: 'applied', fields: [] }, status: 'idle', activity: 'ready',
+      ...member,
+    }],
+    tasks: [], captain_inbox: [], member_inboxes: {}, mailbox_warnings: [], mailbox_warning_count: 0,
+  }
+}
+
+test('a refused dispatch prints on the member row instead of reading idle/ready', () => {
+  const refused = renderStatus(statusPayload({
+    name: 'worker',
+    dispatch_failure: { at: 1_797_430_000_000, reason: 'subagent "s1" cannot be resumed' },
+  }))
+  assert.match(refused, /- worker \[engineer\] idle\/ready/u)
+  assert.match(refused, /\n {6}dispatch refused: subagent "s1" cannot be resumed/u)
+
+  // A member that was never refused keeps the plain row: the line has to mean
+  // something, not appear on every row.
+  const clean = renderStatus(statusPayload({ name: 'worker' }))
+  assert.doesNotMatch(clean, /dispatch refused/u)
 })
