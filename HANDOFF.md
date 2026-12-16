@@ -58,10 +58,25 @@
 
 ## 下一步
 
-1. 提交并推送本轮 5 个文件：`scripts/readme-version.mjs`、`scripts/readme-version.test.mjs`、`scripts/member-delivery-recovery.test.mjs`、`docs/known-debt-2026-12-16.md`、`lib/git-artifact-stamp.json`（外加 `PROGRESS.md`、本文件）。不提交的后果：下一次 `pnpm build` 写回的 stamp 与 HEAD 不一致。`push` 遇 `Connection was reset` 就循环重试。
-2. 请使用者重启 DSH，确认 `agent_teams_status` 第二行是 `Build: 0.1.30-enhanced.27 (built <本轮时间戳>)`；时间戳不新说明 candidate 副本没被加载。
+1. ~~提交并推送本轮改动~~ 已做（四笔：`ba31cc9` / `1d1e58d` / `96b87ef` / `bcb8fa5`，`push` 一次成功）。
+2. ~~重启后核对 `Build:` 行~~ 已做：实测 `Build: 0.1.30-enhanced.27 (built 2026-12-16T15:18:29.456Z)`，与本轮构建时间一致，说明 candidate 副本被加载。
 3. ~~待使用者拍板是否重开 review 轮~~ 已定：不重开（2026-12-16 23:43）。known-debt 附记 + PROGRESS.md 即处置记录；`readme-utf8-corruption` 无边一事已按已知债务登记，不再追溯。
 
 ## 起手命令
 
 读 HANDOFF.md，先跟你核对现状和计划，我确认后再开工
+
+## 封版（2026-12-16 23:47）
+
+这一程到此结束：`origin/main = b200ad5`，工作树干净（`## main...origin/main`），宿主加载的是 `built 2026-12-16T15:18:29.456Z` 的字节，candidate 副本与仓库逐字节一致。
+
+这一程留下的四笔，按落地顺序，每笔都能对上 commit：
+
+- `c8b31dc` 派发三修 —— 投递失败不再静默回滚（写进 `member.lastDispatchFailure` 并在状态里显示），纯目录型 `inScope` 被拒，`scope-preview` 支持按目录展开。
+- `33eaca7` 运行态指纹 —— `agent_teams_status` 第二行报 `Build: <version> (built <时间>)`，JSON 也带这四个字段；`builtAt` 故意不进摘要，否则每次 build 都会让 verify 变红。
+- `53f187a` + `ba31cc9` README —— 先把被写坏的两份文件从 HEAD 恢复，再只替换版本串与徽章；随后把 UTF-8 变成硬校验，坏字节或替换字符直接 exit 1。
+- `1d1e58d` / `96b87ef` / `bcb8fa5` / `b200ad5` —— 派发失败渲染的回归用例、账本 4 条 finding 的书面处置、构建戳与交接进度重写，以及「为什么补不上 `resolves` 边」的机制说明。
+
+**故意留着的两件事，不是遗漏**：`readme-utf8-corruption` 缺 `resolves` 边（跨团不认，`src/qg-findings.ts:127/163-172`）；独立第三方对当前字节的只读复核没有做，known-debt 里已标注守护红灯实测属主控自证。
+
+**下次开工从「现在到哪了」读起**。若这份文件被改写而你觉得描述和现实对不上，先跑 `git log -1` 和 `git status --short`，以仓库为准，不以本文为准。
