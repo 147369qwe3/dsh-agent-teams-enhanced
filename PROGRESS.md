@@ -4,6 +4,11 @@
 
 # 已完成
 
+- 发布形态已同步到 `0.1.30-enhanced.25`（2026-12-16 15:28）：`package.json` 版本、`README.md` 14 处、`README_ZH.md` 13 处引用与 tgz 名全部对齐，新增 `release-notes/v0.1.30-enhanced.25.md`；`node scripts/readme-version.mjs` 输出 `README version references match 0.1.30-enhanced.25`。
+- 两条被版本号钉死的测试改成取值/形状断言：`scripts/release-metadata.test.mjs` 从 `package.json` 读 `version`，`scripts/distribution-identity.test.mjs` 断言 `-enhanced.<N>` 形状。此前每抬一次版本都会让这两条必然失败，属于测试绑定了必然变化的值。
+- 源码提交：`f5a3599 chore(release): 0.1.30-enhanced.25`（版本、persona briefs、scheduler-selection、投递三修、stall 报告、lib 产物）、`438de05 test+docs(release): 版本断言改成形状/取值，README 与发布说明同步 .25`。完整 `pnpm verify` 在两次提交后各退出 0（末尾 `Git artifacts match source and build settings.`，含 `stall-report`、`member-delivery-recovery`、README 版本检查）。
+- `briefs-runtime-truth` 已 `agent_teams_delete` 归档，摘要落在 `.agent-teams/archive/briefs-runtime-truth/summary.md`；归档不改变任何任务终态与审计结论。
+
 - t6 修复普通对象原型键误命中：生成器模板与生成物使用 `Object.hasOwn(BRIEFS_BY_KIND, kind)`；回归测试覆盖 `toString` / `constructor` 及 persona 的无清单提示。
 - t7（独立正式复审，attempt 5）曾对 t6 版本给出 pass；该 verdict 早于 t10，不能代替对后续字节的复审。
 - t9 对 t6 版本的 typecheck、build、persona 专项测试（6/6）与 `pnpm verify` 均曾退出 0；当时有条件性 skip，未逐项调查。它不代表当前字节的验证。
@@ -59,7 +64,8 @@
 # 卡点与待确认
 
 - t15（independent review attempt 4）由 `reviewer-close` 执行中；captain 是 t13 作者，不替 reviewer 作出 verdict。
-- 投递缺陷已修但未生效（需重启/重载）；生效前现行团队行为仍按旧构建解释。
+- 投递缺陷已修并合入源码/文档，但**运行中的宿主仍是旧构建**：DSH 主进程启动于 10:34–10:57，本轮构建产物时间 14:40:47，刷新页面只重载 UI，不重载宿主插件；要看到新行为必须整机重启 DSH。生效前现行团队行为仍按旧构建解释。
+- 交付审计仍 blocked，剩 6 条阻断。要变绿需要复审 t1、t4（各一次，可同时关掉 T3-R1 / T5-R2-1 与自身覆盖阻断）、复审 t6（关掉最后一条覆盖阻断）；t2 无合法 lineage 修复路径，需人工裁决。本轮没有跑这些复审（成员走付费路由），也不宣称审计已通过。
 - t2 failed verification 缺合法 follow-up repair lineage；现有证据不能建立不造假的 repair 链。
 - t3/T3-R1、t5/T5-R2-1 在 t7 finding history 中有精确 resolves 证据，但当前 delivery audit 仍列未决；需复核其完整事件与最新审计。
 - t8 原 cancellation 的 writer 静止状态无法追溯证明，即使 t10 已按门禁覆盖写入范围，原取消记录仍保留 residual-unknown。
@@ -82,6 +88,11 @@
 - `lib/scheduler.js`
 - `lib/scheduler-selection.js`
 - `lib/types/scheduler-selection.d.ts`
+- `README.md`
+- `README_ZH.md`
+- `release-notes/v0.1.30-enhanced.25.md`
+- `scripts/release-metadata.test.mjs`
+- `scripts/distribution-identity.test.mjs`
 - `lib/git-artifact-stamp.json`
 - `src/qg-follow-up.ts`
 - `src/qg-create-completion.ts`
