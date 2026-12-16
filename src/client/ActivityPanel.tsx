@@ -540,11 +540,12 @@ function DependencyMap({ tasks, members, t, discarded = false, workspace = false
   )
 }
 
-export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscarded, onNavigate, t, historic = false, workspace = false }: {
+export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, onNavigate, t, historic = false, workspace = false }: {
   readonly team: ActivityTeam
   readonly modelDirectory?: ModelDirectory
   readonly onContinuePlanning?: () => void
   readonly onDiscarded?: () => void
+  readonly approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>
   /** Navigate to a member transcript (floater hides immediately). */
   readonly onNavigate: (parentId: SessionId, childId: SessionId) => void
   readonly t: AgentTeamsTranslate
@@ -636,6 +637,7 @@ export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscar
             modelDirectory={modelDirectory}
             onContinuePlanning={onContinuePlanning}
             onDiscarded={onDiscarded}
+            approveStagedPlan={approveStagedPlan}
             t={t}
           />
         )}
@@ -863,9 +865,11 @@ export type ActivityPanelProps = {
   readonly sessionsList: ObservableSnapshot<SessionListState>
   readonly modelDirectories: ModelDirectoryResolver
   readonly openMember: (parentId: SessionId, childId: SessionId) => void
+  readonly fetchActivity?: import('./activity-monitor.ts').ActivityPollingRuntime['fetchState']
+  readonly approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>
 } & PropsLocale<'agentTeams'>
 
-export function ActivityPanel({ sessionsList, modelDirectories, openMember, t, conversationVisible = true }: ActivityPanelProps) {
+export function ActivityPanel({ sessionsList, modelDirectories, openMember, t, fetchActivity, approveStagedPlan, conversationVisible = true }: ActivityPanelProps) {
   // Navigating to a member's subagent transcript is an explicit departure:
   // hide the floater immediately instead of waiting out the autocollapse
   // grace, so the panel never lingers over the member session.
@@ -1016,7 +1020,7 @@ export function ActivityPanel({ sessionsList, modelDirectories, openMember, t, c
     // Cards keep live teams on the normal cadence. The current-session scope
     // also performs one cold-start discovery pass so archived/cardless teams
     // survive a browser or `dsh web` restart.
-    const controller = startActivityPolling(currentTargets, { discoverySessionId: current })
+    const controller = startActivityPolling(currentTargets, { discoverySessionId: current, fetchState: fetchActivity })
     let active = true
     const tracker = autoOpenTrackerRef.current
     if (tracker.sessionId === current && !tracker.restoreComplete) {
@@ -1344,6 +1348,7 @@ export function ActivityPanel({ sessionsList, modelDirectories, openMember, t, c
                         : undefined}
                       onContinuePlanning={returnToComposer}
                       onDiscarded={returnToComposer}
+                      approveStagedPlan={approveStagedPlan}
                       onNavigate={navigateToSession}
                       t={t}
                     />

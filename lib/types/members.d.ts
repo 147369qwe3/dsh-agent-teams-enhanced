@@ -229,6 +229,9 @@ export declare function installMemberSelectionRuntime(ctx: Context, stateDir: st
  * @param member - the member record (name/role are read before spawning).
  * @param stateDir - configured state directory, so the member can locate the
  *   team files with its own file tools.
+ * @param executionPrompt - owner-configured guidance, folded in when present.
+ * @returns the persona, including the compiled brief for the kind of the next
+ *   task assigned to this member (see {@link personaBriefSection}).
  */
 export declare function memberPersona(team: TeamState, member: TeamMember, stateDir: string, executionPrompt?: string): string;
 /**
@@ -238,27 +241,6 @@ export declare function memberPersona(team: TeamState, member: TeamMember, state
  * @param memberName - canonical member name used to count assigned pending work.
  */
 export declare function memberWelcome(team: TeamState, memberName: string): string;
-/**
- * Spawn one member as a durable continuable subagent of the captain and fill
- * `member.id` with its child session id. On failure nothing is persisted.
- * @param ctx - the plugin context (injects `subagents`).
- * @param config - member runtime knobs.
- * @param selections - fresh/cold child model-selection bridge.
- * @param llmSelection - resolved provider/model/reasoning snapshot.
- * @param captain - the exact live captain agent (the calling agent).
- * @param team - the team record (read-only here).
- * @param member - the member draft whose `id` is filled on success.
- * @param stateDir - configured state directory (for the persona).
- * @param signal - caller cancellation, forwarded to the start.
- * @param initialPrompt - first turn text; the welcome message when omitted.
- * @param resolvedFilter - the member's effective tool filter (a selected
- *   policy, or the legacy captain-only filter when the member has none). The
- *   caller resolves it so `spawnMember` forwards exactly one immutable filter
- *   to `startContinuable`.
- * @param relaxableDeny - deny names the lenient retry may drop for this
- *   member; the caller narrows it for a policy member so a name the owner
- *   declared is never silently removed.
- */
 export declare function spawnMember(ctx: Context, config: MemberRuntimeConfig, selections: MemberSelectionRuntime, llmSelection: MemberLlmSelection, captain: Agent, team: TeamState, member: TeamMember, stateDir: string, signal: AbortSignal, initialPrompt?: string, resolvedFilter?: MemberToolFilter, relaxableDeny?: readonly string[], cwd?: string): Promise<void>;
 /**
  * Deliver one message to a member as its next FIFO turn. Best effort: a
@@ -278,6 +260,40 @@ export declare function spawnMember(ctx: Context, config: MemberRuntimeConfig, s
  * @returns whether the member inbox accepted the message.
  */
 export declare function deliverToMember(ctx: Context, captain: Agent, childId: string, text: string, signal: AbortSignal, mode?: 'queue' | 'steer'): Promise<boolean>;
+/** A wake attempt together with the refusal that stopped it. */
+export interface MemberWake {
+    readonly result: 'delivered' | 'stale' | 'retry';
+    /** Host refusal text; empty when delivered. */
+    readonly reason: string;
+}
+/**
+ * Wake one member, degrading a failed `steer` to a queued turn before giving up.
+ *
+ * `steer` joins a step that is already running; a member that is idle, cold or
+ * between turns rejects it. Callers that only ever steered therefore turned
+ * every wake-up of such a member into a silent `false` (the mailbox was
+ * retained, the task stayed pending, and no surface said why). A queued turn is
+ * the delivery that actually starts work, so it is tried before the wake is
+ * reported as a failure.
+ * @param ctx - the plugin context (injects `subagents`).
+ * @param captain - the exact live captain agent (the member's direct parent).
+ * @param childId - the member's durable child session id.
+ * @param text - the message content.
+ * @param signal - caller cancellation, forwarded to the delivery.
+ * @param mode - the delivery the caller prefers (both are attempted when it fails).
+ * @returns `delivered` when the host accepted a turn; `stale` when the session
+ * can never accept one again (the caller must start a fresh session); `retry`
+ * when the refusal was transient and the open capability must stay parked.
+ */
+export declare function deliverMemberWake(ctx: Context, captain: Agent, childId: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer'): Promise<'delivered' | 'stale' | 'retry'>;
+/**
+ * Same as `deliverMemberWake`, keeping the refusal text.
+ *
+ * A caller that only learns "not delivered" cannot tell a captain anything more
+ * useful than a pending row. The refusal is the diagnostic, so it is carried out
+ * of here and recorded on the member by the dispatch path.
+ */
+export declare function deliverMemberWakeDetailed(ctx: Context, captain: Agent, childId: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer'): Promise<MemberWake>;
 /**
  * Request cancellation of one live member's current turn. Best effort, fire
  * and return; the target may keep running until it observes the signal.

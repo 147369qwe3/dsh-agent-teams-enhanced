@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { previewTaskScope } from '../lib/scope-preview.js'
-import { readArtifactScope } from '../lib/artifacts.js'
+import { readArtifactScope, MAX_EXPANDED_ARTIFACTS } from '../lib/artifacts.js'
 import { parseScopeEntry, classifyScopePath } from '../lib/qg-paths.js'
 import { validateCreateTask, amendTaskContract } from '../lib/quality-gates.js'
 
@@ -28,8 +28,14 @@ test('glob rejected before create/amend; exclusions and conflict precedence rema
 })
 test('enumeration cap is a gap and cancellation does not mutate inputs',async t=>{
  const root=await mkdtemp(join(tmpdir(),'scope-cap-')); t.after(()=>rm(root,{recursive:true,force:true})); await mkdir(join(root,'lib'))
- await Promise.all(Array.from({length:201},(_,i)=>writeFile(join(root,'lib',`${i}.ts`),'x')))
- const input={scopeSyntax:'exact-v1',inScope:['lib/']}; const result=await previewTaskScope(root,input); assert.equal(result.coverage.fileCount,200); assert.equal(result.coverage.complete,false)
+ // One file past the declared ceiling: the walk must stop and say so, never
+ // silently truncate (a short list would let a change outside it pass).
+ await Promise.all(Array.from({length:MAX_EXPANDED_ARTIFACTS+1},(_,i)=>writeFile(join(root,'lib',`${i}.ts`),'x')))
+ const input={scopeSyntax:'exact-v1',inScope:['lib/']}; const result=await previewTaskScope(root,input)
+ assert.equal(result.coverage.cap,MAX_EXPANDED_ARTIFACTS)
+ assert.ok(result.coverage.fileCount<=MAX_EXPANDED_ARTIFACTS)
+ assert.equal(result.coverage.complete,false)
+ assert.match(result.gaps.map(g=>g.reason).join(' '),/-file cap/)
  const controller=new AbortController(); controller.abort(); await assert.rejects(previewTaskScope(root,input,controller.signal)); assert.deepEqual(input.inScope,['lib/'])
 })
 

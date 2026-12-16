@@ -29,6 +29,45 @@ export interface MemberStartSpec {
     signal: AbortSignal;
 }
 export declare function usesManagedActivations(runtime: Context['subagents']): boolean;
+/** The member-creation fields a provider may expose, per host generation. */
+export interface MemberProviderShape {
+    continuable?: unknown;
+    start?: unknown;
+    prepareContinuable?: unknown;
+    capabilities?: {
+        persona?: unknown;
+        toolFilter?: unknown;
+    };
+}
+/** Which creation API this host actually offers; the capability contract keys off it. */
+export type MemberCreationHostApi = 'startActivation' | 'startContinuable' | 'none';
+export interface MemberProviderRejection {
+    code: 'missing-creatable' | 'missing-persona' | 'missing-tool-filter';
+    /** The exact field the provider must expose, not a paraphrase. */
+    requirement: string;
+    hostApi: MemberCreationHostApi;
+}
+export declare function hostMemberCreationApi(runtime: Context['subagents']): MemberCreationHostApi;
+/**
+ * One registered provider's member-creation capability on this host, worded for
+ * an error listing (`spawn (continuable)`, `acp (start-only)`). Reads the host
+ * shape first: the legacy seam is only meaningful on a legacy host.
+ */
+export declare function memberProviderCapability(runtime: Context['subagents'], provider: MemberProviderShape): string;
+/** The provider capability a member start actually needs, per host shape.
+ *
+ * A modern host starts members through `startActivation` and only routes a
+ * provider to `manager.startLocal` when it declares `continuable === true`; it
+ * never consults the legacy `prepareContinuable` seam. Demanding that seam there
+ * rejected every provider the host could use — on a desktop DSH build
+ * (`@deepseek-ai/dsh-subagent 0.3.0-rc.1`) `memberProvider: spawn` resolved, had
+ * no legacy entry, and every member of an already-approved team failed to spawn.
+ *
+ * A provider that only exposes `start` is not acceptable either: it would make the
+ * member a one-shot external run with no child session id, and the first
+ * `queueMemberPrompt` would fail. So the modern branch requires `continuable`.
+ */
+export declare function memberProviderRejection(runtime: Context['subagents'], provider: MemberProviderShape): MemberProviderRejection | undefined;
 export declare function startMember(runtime: Context['subagents'], spec: MemberStartSpec): Promise<{
     childId: SessionId;
 }>;

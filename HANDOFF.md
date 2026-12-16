@@ -1,58 +1,62 @@
+# HANDOFF
+
 ## 目标
 
-继续修好 AgentTeams“旧验证失败后，即使另一次验证通过仍无法交付”的问题，保留真实失败历史和独立验收证据。
+把这套多智能体插件（AgentTeams）改造成"不懂代码的人也能用"：开团前先问清楚需求、成员按任务类型拿清单、收尾用人话说结论。起因是桌面那包 54 个外部技能，想借它们的干活规矩，不照搬文件。
 
 ## 现在到哪了
 
-- 四项功能已加载到当前 DSH：模型诊断、长期多轮指挥执行、范围预览、耗时用量复盘；实现说明见 [功能文档](<docs/team-workflow-improvements.md>)，加载证据见 [加载记录](<docs/workflow-candidate-load-validation.md>)。
-- 原团队 `teams-workflow-improvements` 的 13 条 finding 已全部关闭；仍有三项交付阻断：`escalated`、t5 集成未完成、t19 失败验证未被合法替代。不要报告整体已交付。
-- 纠错方案已冻结，但纠错代码尚未实现。详细设计在 [纠错交接](<D:/dsh开发/verification-correction-handoff.md>)；其中“副本仍在准备”已过时，以 [隔离完成记录](<D:/dsh开发/agent-teams-verification-correction/ISOLATION-HANDOFF.md>) 为准。
-- 原仓库分支 `fix-model-route-discovery`，HEAD `a304b53d551af3828a3c8b2ba411304b63cc4280`；收尾前查到 132 项未提交改动，尚未 commit/push。本轮只覆盖本文件，未补做提交或验证。[PROGRESS.md](<PROGRESS.md>) 仍停在 t13 阶段，不能据它判断当前进度。
-- 自动创建的会话 `sb-82d9a581-5be1-48e6-b432-83323ce5dd07` 已请求取消，但未核实是否完全停止；原团队尚未暂停或归档，t5 attempt2 仍为 in_progress。用户准备自行新建会话，不要自动重启开发。
+- 规则已进源码并推送：提交 `268a0d6`（改 `src/index.ts` 队长协议 11–14 条、`src/capabilities.ts` 成员一句、`src/scheduler.ts` 按 kind 内嵌清单、`src/artifacts.ts` 上限 200→500、3 个测试、5 个 lib 产物）。`origin/fix-model-route-discovery` 与本地同步，没领先提交。
+- 新版已手工覆盖进 `D:\dsh-data\_agent-teams-candidate\pkg\package`，旧包备份在 `package.bak-20261214-1132`。用户重启后确认生效（我方提示词里出现了第 11–14 条）。
+- 卡着没动的：多余工作树 `feat-req-closure`（`f15c9d4`）还在 `.agents/worktrees/` 下，内容早已并入主线，用户没点头删。
+- 卡着没动的：用户始终没读过技能包审查报告（`C:\Users\WMQ\Desktop\AI编码大佬调研成品\阿江技能包审查_2026-12-13.md`），选型讨论一次没进行。
+- 卡着没动的：这次是手工装包，将来插件一更新就会被冲掉，没有可持续的安装通道。
 
 ## 试过什么
 
-- 修复模型路由发现 → 已提交 `a304b53d551af3828a3c8b2ba411304b63cc4280` → 后续从这个提交加上当前未提交成果继续，不能只用旧 HEAD 重建。
-- 在旧运行入口做正式评审 → 开始快照漏继承文件 → 获批加载候选后用新评审重新绑定，旧快照保留，不能补填。
-- 直接验证 t16，同时把 t18 评审作为依赖 → t19 解析出四个 write 目标，无法唯一绑定 → 保留失败，别把普通排序依赖当验证来源。
-- 新建唯一依赖 t16 的 t21，并声明 supersedes t19 → t21 通过但仍不能解除 t19 阻断，且两份验收合同不同 → 普通 supersedes 不足以证明重验了原合同。
-- 用 integration 关联旧失败 → 现有规则只承认后续 repair → 放弃造无意义修复或故意失败，改走 t23 的正式纠错设计。
-- 在原目录实现纠错 → 会改变旧验收要求保持的候选字节 → 改用 [独立副本](<D:/dsh开发/agent-teams-verification-correction/>)，旧目录保持冻结。
-- 在副本运行 `pnpm-native.exe exec tsc --version` → 意外触发依赖维护和包装器变化 → 已留下差异证据；后续用直接 Node 入口，不再用 pnpm exec/run。
-- 搜索会话级 `/close` → 未找到，只有退出整个应用的另一入口 → 没有执行应用退出；用户随后给出的本次交接指令已取代继续查找命令。
+- 把 54 个技能整包装给团队成员 → 成员的工具面只有 7 个（4 个协调 + `glob`/`grep`/`read`），六条 allow-list 里没有 `skill`，看不到技能目录 → 放弃整装。
+- 让成员自己读 `SKILL.md` → `read` 能读绝对路径、`glob **/SKILL.md` 命中 54 个 → 保留，改成"派活时把清单路径写进任务描述"。
+- 想改 `cordis.patch.yml` 加规则 → 队长协议正文在 `src/index.ts` 的 `usageSectionText`，不在 patch 里 → 改建项目 `AGENTS.md` 试跑，验证有效再写进源码。
+- 团队成员任务 `t3` 反复停在 `pending`、领不到 → 拆出独立任务 `t7` 避开同文件冲突、再把 `t3` 写入范围缩到具体文件 → 才真正跑起来。
+- 评审发现 `t3` 的写入范围本身不成立 → 补测试覆盖（`t13`）、独立复审（`t14`）、独立复跑验证（`t15`），只加测试不改规则文本 → 通过。
+- 报告写按 `Desktop\` 根路径去找 → 报 not found，实际在 `Desktop\AI编码大佬调研成品\` 子目录 → 记住这个位置。
+- 工具策略的"写入前基线快照"上限 200 文件 → 用户嫌紧，确认后改成 500。
+- 用 `pnpm pack` + 解包覆盖安装 → 生效，但下次更新要重做一遍 → 暂留，未做成命令。
 
 ## 关键决策
 
-- 原工作区保留旧候选和团队证据；新代码在独立副本开发，避免新构建破坏旧验收对象。
-- 不删除失败任务、不补造 finding 来源、不改旧快照、不清除 escalated；只通过公开工具和真实用户命令推进。
-- 下一份纠错候选必须重新构建、独立验证和评审；旧包加载批准只适用于旧 hash，不能沿用。
-- t23 设计要求新验证逐字重验旧合同，并保留被移出依赖的字节和作者证据；详细接口与范围只引用 [纠错交接](<D:/dsh开发/verification-correction-handoff.md>)，这里不另抄一份。
-- 当前用户只要求写本文件；此前要求的 commit、上传、停止后台工作尚未完成，后续先核对计划再处理。
+- 54 个技能不整装，只取 4 类干活规矩（评审清单、验证纪律、验收措辞、追问模板）内化进插件——成员拿不到 `skill` 工具，装了也用不上。
+- 开团前先分析"给谁用 / 怎么算完 / 硬约束 / 哪不确定"，只有命中四条判据才问；不设问数上限（否掉了"最多 5 问"）。理由：上限会逼着模型在没问清时硬开团。
+- 规则先落项目 `AGENTS.md` 试跑，再写源码。否掉"直接改源码"：没有试跑证据的规则改完无法回退。
+- 收尾第一段必须 3–5 行、说路径和"看到什么算对"；成员报告由队长压缩，原文不转贴。
+- 安装走"手工覆盖 desktop profile 实际读取的目录 + 备份旧包"，不走 npm 发布——因为要装的是未发布代码。
 
 ## 证据与数字
 
-- 取证失败：首次扫描识别到原会话，但“最后请求”仍是上一条收尾请求；按明确 session 重试后报 `handoff-scan failed: no log for -session session-6745bb70-e873-4264-b044-55b5981b00b8`，不采用包内条目作事实证据；以下依据已有文件和工具结果。
-- 已加载候选 SHA-256：`6711ea1c40ae0756730e81ea03b4417d46778c82edc7d9a3d666f70dc7f4e048`；t14 独立执行 17 条命令全通过，专项 80 项、功能 34 项通过；真实 rc.5 组合覆盖当前会话三轮、指定执行成员四轮。真实 provider、GUI 人工操作、实账费用未验证。
-- t18 正式绑定 141 项、t20 正式绑定 142 项；账本 26 个事件，13 条 finding 全闭；t21 绑定 t16 attempt2 的 131 项工件。最近 status 仍显示三项交付阻断。
-- 独立副本基线 `972759d65a7f69bc496b08dfdaaf29b326afa488`；最近 Git 检查干净，开发文件 1107 个。隔离证据在 [证据目录](<D:/dsh开发/isolation-evidence-20261212-2248/>)，不等于纠错实现已完成。
-- 原仓库远端 `https://github.com/147369qwe3/dsh-agent-teams-enhanced.git`；最近检查为 76 个已跟踪文件修改、56 个未跟踪文件。没有本轮 commit/push 成功记录。
+- 提交 `268a0d6`，15 个文件，+186/−15；`git status -sb` 干净。
+- 自验：`pnpm verify:capabilities` 19/19；`node --test` 三个脚本 13/13；work-order 测试 17 通过 / 3 条件跳过 / 0 失败。
+- 安装后 5 个文件与仓库逐字节相同，`lib/index.js` 的 SHA256 = `4D34E56A7C6448A3990DDB683324C04CBD14EB9947A31D40181F2F6F20AE7D8F`。
+- profile 里的 junction 与 `fs.realpathSync` 都解析到 `D:\dsh-data\_agent-teams-candidate\pkg\package`。
+- 审查报告：54 个技能 = Matt 11 / pstack 8 / addy 10 / dsh-agent-teams 11 / anthropic 7 / superpowers 6 / kcd 1；许可 MIT 39 / Apache-2.0 7 / SEE 8；其中 14 个带 `disable-model-invocation`。
 
 ## 你的偏好
 
-- 用大白话说清“实装了吗、卡在哪、下一步做什么”，别只堆任务号和门禁术语。
-- 指挥执行要能长期、多轮、少人工干预，不能退化成单轮交接。
-- 新会话由用户自己创建；不要再悄悄开一个让用户找不到的会话。
-- 用户希望成果 commit、需要时上传备份；本次尚未执行，别写成完成。
-- 先读交接，核对现状和计划，用户确认后再开工。
-- 本轮只写本文件，不改其他文件、不跑验证、不补做实现。
+- 看不懂代码和报告，要大白话：说清"这是什么、有什么用、下一步干嘛、值不值"，别堆术语。
+- 结论放最前，带文件行号或字段证据，末尾列风险和下游动作。
+- 独立审查只读取证，不许改文件。
+- 组队前先问清楚需求，问要一问一答、给选项，别一口气抛五问。
+- 讨厌"已完成 / 已优化 / 整体提升"这类没有下文的词。
+- 中文写作按 `humanizer-zh`：保留事实和确定程度，只改真有问题的地方，改文件只在被要求时写回。
+- 大段纯文字（字幕、网页正文、日志）先丢免费模型，别在主对话硬读。
+- 审批不用问他，直接做；但删东西、改共享配置这种不可逆动作要先说一声。
 
 ## 下一步
 
-1. 先与用户核对两件事：先提交备份现有成果，还是先处理纠错；继续开发应进入 [独立副本](<D:/dsh开发/agent-teams-verification-correction/>)。确认后再执行任何收尾或开发动作。
-2. 获确认后在旧目录跑 `git status --short`、`git log -1 --oneline`，通过 `agent_teams_status` 核对原团队，通过会话工具核对取消请求；看到实际状态再决定停止派发、提交和推送，不把旧 in_progress 当通过。
-3. 开始纠错前读 [纠错交接](<D:/dsh开发/verification-correction-handoff.md>) 和 [隔离完成记录](<D:/dsh开发/agent-teams-verification-correction/ISOLATION-HANDOFF.md>)；方案从副本新增 `src/verification-correction.ts` 入手，正式暂存完整实现→独立验证→评审→集成任务图，等 Web 批准；不要修改原目录源码。
-4. 验证时先把设计里的 pnpm 命令换成实际 Node 入口；例如在副本运行 `node .\node_modules\typescript\bin\tsc --noEmit -p tsconfig.json`。完整命令链须从副本现有脚本确认后冻结，不能只凭这条例子宣称通过；完成标准是新候选双 rc.5 组合、纠错公开入口及拒绝反例均通过，再请求用户批准精确 hash 加载。
-5. 新版获批加载后，由原 owner 会话走真实纠错 check/authorize，新增重验原合同的验证及独立评审，再完成 t5 和用户解除升级。不能用现有 t21 冒充新纠错证据。
+1. 删多余工作树：先 `git log --oneline f15c9d4 -1` 确认内容已在 `0110f1b`/`6aab6fa` 里，再 `git worktree remove .agents/worktrees/feat-req-closure`；看到 `.agents/worktrees/` 下没这个目录算成。**删前问一句用户。**
+2. 陪用户过一遍审查报告：读 `C:\Users\WMQ\Desktop\AI编码大佬调研成品\阿江技能包审查_2026-12-13.md` 的 §0 五条结论，用白话讲，等他挑"要借鉴哪几个"。别自己替他决定。
+3. 还没定：三份清单（评审/验证/验收）现在是内嵌在 `src/scheduler.ts` 里，要不要同时落成仓库里的文件让成员 `read`。先问用户，再动代码。
+4. 还没定：把手工覆盖安装变成一条可重复的命令（本地 `install` 或 tarball 脚本）。先问用户要不要，别直接改 profile。
+5. 起手先核状态：`git log --oneline -3` 看 HEAD 是不是 `268a0d6`；再看 profile 那个 junction 是否仍指向候选目录。两处都一致才继续。
 
 ## 起手命令
 

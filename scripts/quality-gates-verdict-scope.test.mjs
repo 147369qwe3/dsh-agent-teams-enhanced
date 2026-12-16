@@ -8,6 +8,7 @@ import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { auditTeamWorkspace } from '../lib/workspace-audit.js'
+import { MAX_EXPANDED_ARTIFACTS } from '../lib/artifacts.js'
 import { canDeclareDelivery } from '../lib/quality-gates.js'
 import { startVerdictBinding } from '../lib/tools-guards.js'
 import { registerClaimTaskTool } from '../lib/tool-claim-task.js'
@@ -289,7 +290,9 @@ test('explicit scope preserves no sibling inference and refuses exclusions, glob
     assert.equal(verdictScopePatterns(team, review).includes('sibling.js'), false)
     for (const forbidden of ['.env', 'secrets/', '../escape', 'lib/**']) assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, inScope: [forbidden], outOfScope: [] }), /scope/)
     assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, outOfScope: [inheritedPaths[0]] }), /conflicting/)
-    await mkdir(join(f.workspace, 'many')); for (let i = 0; i < 201; i++) await writeFile(join(f.workspace, 'many', `${i}.js`), 'x')
+  // One file past the declared ceiling: a scope the audit cannot capture whole
+  // must refuse, not bind a verdict to a partial list.
+  await mkdir(join(f.workspace, 'many')); for (let i = 0; i < MAX_EXPANDED_ARTIFACTS + 1; i++) await writeFile(join(f.workspace, 'many', `${i}.js`), 'x')
     assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, inScope: ['many/'] }), /completely captured/)
   } finally { await f.close() }
 })

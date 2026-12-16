@@ -8,10 +8,11 @@
 import type { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection/client';
 import type { ActivityTeam } from './activity-monitor.ts';
 import type { AgentTeamsTranslate } from './locales.ts';
-export declare function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, t }: {
+export declare function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, t }: {
     readonly team: ActivityTeam;
     readonly modelDirectory: ModelDirectory;
     readonly onContinuePlanning: () => void;
     readonly onDiscarded: () => void;
+    readonly approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>;
     readonly t: AgentTeamsTranslate;
 }): import("react").JSX.Element;

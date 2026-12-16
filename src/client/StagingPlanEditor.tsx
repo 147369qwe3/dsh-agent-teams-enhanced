@@ -40,7 +40,11 @@ function useDismissSuccess(
   }, [feedback, setFeedback])
 }
 
-async function mutatePlan(payload: Record<string, unknown>): Promise<void> {
+async function mutatePlan(payload: Record<string, unknown>, approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>): Promise<void> {
+  if (payload.action === 'approve' && approveStagedPlan !== undefined) {
+    await approveStagedPlan(String(payload.sessionId ?? ''), String(payload.teamId ?? ''))
+    return
+  }
   const response = await fetch(PLAN_URL, {
     method: 'POST',
     cache: 'no-store',
@@ -661,11 +665,12 @@ function ControllerEditor({team,t,onPendingChange}:{team:ActivityTeam;t:AgentTea
   return <details className={css.planSection}><summary>{t('controller.configure')}</summary><p>{t('controller.configHint')}</p>{team.controlledRun&&<pre>{JSON.stringify(team.controlledRun.authorization,null,2)}</pre>}<button type="button" disabled={busy} onClick={()=>{setText(template());onPendingChange('controller',true)}}>{t('controller.configure')}</button>{text!==''&&<><textarea aria-label={t('controller.configure')} rows={18} value={text} disabled={busy} onChange={event=>{setText(event.currentTarget.value);onPendingChange('controller',true)}}/><button type="button" disabled={busy} onClick={()=>void save()}>{busy?t('plan.saving'):t('controller.save')}</button><button type="button" disabled={busy} onClick={()=>{setText('');onPendingChange('controller',false)}}>{t('plan.cancel')}</button></>}<Feedback value={feedback}/></details>
 }
 
-export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, t }: {
+export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, t }: {
   readonly team: ActivityTeam
   readonly modelDirectory: ModelDirectory
   readonly onContinuePlanning: () => void
   readonly onDiscarded: () => void
+  readonly approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>
   readonly t: AgentTeamsTranslate
 }) {
   const membersId = useId()
@@ -727,7 +732,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
         sessionId: team.captainSessionId,
         teamId: team.teamId,
         action: 'approve',
-      })
+      }, approveStagedPlan)
     } catch (error: unknown) {
       setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })
       setBusy(false)

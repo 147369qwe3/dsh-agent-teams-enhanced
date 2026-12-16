@@ -81,6 +81,39 @@ Replace `web` with your active CLI profile. **Stop and restart that profile's Ha
 
 The tarball carries the merged `cordis.patch.yml`, which disables the upstream `agent-teams` row and inserts `agent-teams-enhanced` in its place. If the upstream bundle is still enabled, the guard described in [ENHANCED.md](./ENHANCED.md) refuses to mount and names the conflicting row instead of starting a second copy of the same fourteen tools.
 
+### Install into a profile on this machine
+
+A profile resolves the plugin through its own `package.json`, so there are two different routes depending on whether you are installing a release tarball or iterating on this checkout.
+
+**Route 1: release tarball.**
+
+```sh
+pnpm build
+pnpm pack
+dsh plugin --profile desktop add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.24.tgz
+```
+
+- `--profile` is a profile name under `~/.dsh/profiles/` (`desktop`, `web`, `headless`, …), never a path.
+- Copy the tarball name from the `pnpm pack` output instead of typing the version by hand. A stale number makes `dsh plugin add` fail with `ENOENT` on a file that `pnpm pack` never wrote.
+- Restart that profile's Harness process (for the desktop app: quit it and start it again), then refresh the browser. Plugin code loads at process start, so a browser refresh on its own keeps running the old server bundle.
+- The package is `private: true` with no registry entry, so `dsh plugin add` must receive the tarball path. A bare `@local/dsh-agent-teams-enhanced` fails.
+
+**Route 2: linked candidate directory (what this machine uses).**
+
+The desktop profile here does not install a tarball; it links to an unpacked package:
+
+| Where | Value |
+| --- | --- |
+| Profile dependency | `"@local/dsh-agent-teams-enhanced": "link:D:/dsh-data/_agent-teams-candidate/pkg/package"` |
+| `profiles/desktop/node_modules/@local/dsh-agent-teams-enhanced` | junction to `D:\dsh-data\_agent-teams-candidate\pkg\package` |
+
+That route exists for iterating without packing: copy the rebuilt `lib/`, `assets/`, `templates/` and `release-notes/` over the candidate package, then trigger a plugin reload. Two things to watch:
+
+- Overwriting a linked directory bypasses `dsh plugin add` completely, so nothing in the profile records that the code changed. Compare SHA-256 of the files you replaced against the checkout before claiming the install happened — a `robocopy` that silently copied zero files still exits 0.
+- Reload logs land in `~/.dsh/unlag-reload.log` (`served N plugins at <build>` … `interface rebuilt`). A reload that reports the old plugin count means the copy did not reach the directory the profile resolves.
+
+Neither route upgrades Harness. The host and the plugin have independent `latest` channels; see the [maintenance guide](./docs/maintenance-workflow.md) for host-side steps.
+
 ### Desktop app
 
 In the app sidebar, open **Plugins → Add plugin** and point it at the same tarball path. The desktop app supplies its own Harness core and package manager, so an ordinary standalone CLI cannot manage its profile. Check the embedded core against the compatibility list before installing.

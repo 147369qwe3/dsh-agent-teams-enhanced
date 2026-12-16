@@ -149,6 +149,80 @@ export function usesManagedActivations(runtime: Context['subagents']): boolean {
   return typeof (runtime as unknown as CreationBoundary).startActivation === 'function'
 }
 
+/** The member-creation fields a provider may expose, per host generation. */
+export interface MemberProviderShape {
+  continuable?: unknown
+  start?: unknown
+  prepareContinuable?: unknown
+  capabilities?: { persona?: unknown, toolFilter?: unknown }
+}
+
+/** Which creation API this host actually offers; the capability contract keys off it. */
+export type MemberCreationHostApi = 'startActivation' | 'startContinuable' | 'none'
+
+export interface MemberProviderRejection {
+  code: 'missing-creatable' | 'missing-persona' | 'missing-tool-filter'
+  /** The exact field the provider must expose, not a paraphrase. */
+  requirement: string
+  hostApi: MemberCreationHostApi
+}
+
+export function hostMemberCreationApi(runtime: Context['subagents']): MemberCreationHostApi {
+  const host = runtime as unknown as CreationBoundary
+  if (typeof host.startActivation === 'function') return 'startActivation'
+  if (typeof host.startContinuable === 'function') return 'startContinuable'
+  return 'none'
+}
+
+/**
+ * One registered provider's member-creation capability on this host, worded for
+ * an error listing (`spawn (continuable)`, `acp (start-only)`). Reads the host
+ * shape first: the legacy seam is only meaningful on a legacy host.
+ */
+export function memberProviderCapability(runtime: Context['subagents'], provider: MemberProviderShape): string {
+  const hostApi = hostMemberCreationApi(runtime)
+  if (hostApi === 'none') return 'no member creation API'
+  if (hostApi === 'startActivation') {
+    if (provider.continuable === true) return 'continuable'
+    // The host would fall through to startExternal: the member would be a
+    // one-shot run without a child session id. Name the shape, not the failure.
+    return typeof provider.start === 'function' ? 'start-only' : 'not continuable'
+  }
+  const rejection = memberProviderRejection(runtime, provider)
+  return rejection === undefined ? 'continuable' : `missing ${rejection.requirement}`
+}
+
+/** The provider capability a member start actually needs, per host shape.
+ *
+ * A modern host starts members through `startActivation` and only routes a
+ * provider to `manager.startLocal` when it declares `continuable === true`; it
+ * never consults the legacy `prepareContinuable` seam. Demanding that seam there
+ * rejected every provider the host could use — on a desktop DSH build
+ * (`@deepseek-ai/dsh-subagent 0.3.0-rc.1`) `memberProvider: spawn` resolved, had
+ * no legacy entry, and every member of an already-approved team failed to spawn.
+ *
+ * A provider that only exposes `start` is not acceptable either: it would make the
+ * member a one-shot external run with no child session id, and the first
+ * `queueMemberPrompt` would fail. So the modern branch requires `continuable`.
+ */
+export function memberProviderRejection(
+  runtime: Context['subagents'],
+  provider: MemberProviderShape,
+): MemberProviderRejection | undefined {
+  const hostApi = hostMemberCreationApi(runtime)
+  if (hostApi === 'none') {
+    return { code: 'missing-creatable', requirement: 'a host member creation API (startActivation or startContinuable)', hostApi }
+  }
+  if (hostApi === 'startActivation') {
+    if (provider.continuable !== true) return { code: 'missing-creatable', requirement: 'provider.continuable', hostApi }
+    return undefined
+  }
+  if (provider.prepareContinuable === undefined) return { code: 'missing-creatable', requirement: 'provider.prepareContinuable', hostApi }
+  if (!provider.capabilities?.persona) return { code: 'missing-persona', requirement: 'provider.capabilities.persona', hostApi }
+  if (!provider.capabilities?.toolFilter) return { code: 'missing-tool-filter', requirement: 'provider.capabilities.toolFilter', hostApi }
+  return undefined
+}
+
 export async function startMember(runtime: Context['subagents'], spec: MemberStartSpec): Promise<{ childId: SessionId }> {
   const host = runtime as unknown as CreationBoundary
   if (typeof host.startActivation === 'function') {

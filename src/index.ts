@@ -38,6 +38,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
+import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-client-connection'
 import {
   haltTeamWork,
   stagedPlanApprovedContext,
@@ -48,6 +50,7 @@ import {
 import { installAgentTeamsGestureBoundary, registerAgentTeamsCommand } from './command.ts'
 import { registerEscalationResolutionCommand } from './escalation-resolution.ts'
 import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectArchivedTeamsActivity, collectTeamsActivity } from './snapshot.ts'
@@ -361,12 +364,71 @@ export function apply(ctx: Context, config: Config): void {
   // routes lazily: try now, then on each service binding event. In a webless
   // profile the plugin stays tool-only and never blocks boot.
   let webRegistered = false
+  let activityRpcRegistered = false
   const registerWebSurface = (): void => {
-    if (webRegistered) return
     const rawWebServer = (ctx.get(WEB_SERVER_KEYS[0]) ?? ctx.get(WEB_SERVER_KEYS[1])) as WebRouteHost | undefined
     const workspaceRegistry = (ctx.get(WORKSPACE_KEYS[0]) ?? ctx.get(WORKSPACE_KEYS[1])) as WorkspaceRegistry | undefined
     if (rawWebServer === undefined || workspaceRegistry === undefined) return
     const webServer = authenticatedWebRoutes(rawWebServer, () => ctx.get('connection') as BrowserRequestGate | undefined, msg => ctx.logger.warn(msg))
+
+    // The desktop/browser activity surface uses the owner-authenticated
+    // Connection RPC channel. Keep the legacy HTTP route below for older
+    // clients, but do not make the current UI depend on an anonymous URL.
+    const connection = ctx.get('connection') as HostConnectionHandle | undefined
+    if (connection !== undefined && !activityRpcRegistered) {
+      activityRpcRegistered = true
+      ctx.effect(() => connection.rpc.handle('/agent-teams', async (endpoint, payload) => {
+        const request = payload !== null && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+        if (endpoint === 'approve') {
+          const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : ''
+          const teamId = typeof request.teamId === 'string' ? request.teamId.trim() : ''
+          if (sessionId === '' || teamId === '') {
+            return { ok: false, error: { code: 'BAD_REQUEST', message: 'sessionId and teamId are required', details: {} } }
+          }
+          const captain = ctx.agents.get(sessionId as import('@deepseek-ai/dsh-session').SessionId)
+          if (captain === undefined) {
+            return { ok: false, error: { code: 'CONFLICT', message: 'captain session is not attached', details: {} } }
+          }
+          const workspace = captain.session.header.cwd ?? process.cwd()
+          const stateRoot = join(workspace, resolved.stateDir)
+          const team = await findTeamByCaptain(stateRoot, captain.id, await leadIdentityOfAsync(ctx, captain.session))
+          if (team === undefined || team.id !== teamId) {
+            return { ok: false, error: { code: 'NOT_FOUND', message: 'team not found for this captain', details: {} } }
+          }
+          try {
+            const approved = await agentTeamsRuntime.approveStagedTeam(captain, teamId)
+            try {
+              captain.steer(createUserMessage({
+                content: [{ type: 'text', text: stagedPlanApprovedContext(team.name) }],
+                source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(captain)),
+              }))
+            } catch (error) {
+              ctx.logger.warn(`agent-teams: approval notification failed for ${teamId}: ${String(error)}`)
+            }
+            return { ok: true, value: { ok: true, phase: 'running', ...approved } }
+          } catch (error) {
+            return { ok: false, error: { code: 'CONFLICT', message: error instanceof Error ? error.message : 'plan approval failed', details: {} } }
+          }
+        }
+        if (endpoint !== 'activity') return { ok: false, error: { code: 'NOT_FOUND', message: 'Unknown activity endpoint.', details: {} } }
+        const sessionId = typeof request.session === 'string' ? request.session.trim() : ''
+        const captainSessionId = sessionId || undefined
+        const roots = workspaceRegistry.list().map(workspace => ({
+          workspace: workspace.title,
+          workspacePath: workspace.path,
+          stateRoot: join(workspace.path, resolved.stateDir),
+        }))
+        const snapshots = request.archived === true
+          ? await collectArchivedTeamsActivity(ctx, roots, captainSessionId)
+          : await collectTeamsActivity(ctx, roots, captainSessionId, request.summary === true)
+        const body = JSON.stringify({ teams: snapshots })
+        const etag = `"${createHash('sha256').update(body).digest('base64url')}"`
+        return request.ifNoneMatch === `W/${etag}` || request.ifNoneMatch === etag
+          ? { ok: true, value: { teams: [], etag, notModified: true } }
+          : { ok: true, value: { teams: snapshots, etag } }
+      }), 'agent-teams: authenticated activity RPC')
+    }
+    if (webRegistered) return
     webRegistered = true
 
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/plugins/dsh-agent-teams/scope-preview', handler: async (req, res) => {
@@ -668,7 +730,10 @@ export function apply(ctx: Context, config: Config): void {
     'action-reporting-v2.png', 'action-celebrating-v2.png',
     'action-sleeping-v2.png', 'action-sending-v2.png',
   ])
-    ctx.effect(() => webServer.register({
+    // Static image elements cannot attach the Connection token. Register only
+    // this allowlisted, non-sensitive asset route on the raw server; all
+    // workspace data and mutation routes remain behind authenticatedWebRoutes.
+    ctx.effect(() => rawWebServer.register({
       kind: 'prefix',
       path: '/plugins/dsh-agent-teams/assets',
     handler: async (req, res) => {
@@ -705,7 +770,8 @@ export function apply(ctx: Context, config: Config): void {
   registerWebSurface()
   ctx.on('internal/service', (name) => {
     if (WEB_SERVER_KEYS.includes(name as (typeof WEB_SERVER_KEYS)[number])
-      || WORKSPACE_KEYS.includes(name as (typeof WORKSPACE_KEYS)[number])) {
+      || WORKSPACE_KEYS.includes(name as (typeof WORKSPACE_KEYS)[number])
+      || name === 'connection') {
       registerWebSurface()
     }
   })
