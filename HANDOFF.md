@@ -1,62 +1,66 @@
-# HANDOFF
+# 交接：agent-teams 插件（`D:\dsh开发\agent-teams-plugin`）
 
 ## 目标
 
-把这套多智能体插件（AgentTeams）改造成"不懂代码的人也能用"：开团前先问清楚需求、成员按任务类型拿清单、收尾用人话说结论。起因是桌面那包 54 个外部技能，想借它们的干活规矩，不照搬文件。
+让这个插件「可信」：`agent_teams_status` 能报出跑着的到底是哪一版，派发失败不再静默。`.27` 已上线；上一场列的三条尾巴（UTF-8 守卫 / known-debt 处置 / 派发失败渲染覆盖）已全部落地，整链验证通过，candidate 副本已同步，**尚未提交**，运行态待宿主重启确认。
 
 ## 现在到哪了
 
-- 规则已进源码并推送：提交 `268a0d6`（改 `src/index.ts` 队长协议 11–14 条、`src/capabilities.ts` 成员一句、`src/scheduler.ts` 按 kind 内嵌清单、`src/artifacts.ts` 上限 200→500、3 个测试、5 个 lib 产物）。`origin/fix-model-route-discovery` 与本地同步，没领先提交。
-- 新版已手工覆盖进 `D:\dsh-data\_agent-teams-candidate\pkg\package`，旧包备份在 `package.bak-20261214-1132`。用户重启后确认生效（我方提示词里出现了第 11–14 条）。
-- 卡着没动的：多余工作树 `feat-req-closure`（`f15c9d4`）还在 `.agents/worktrees/` 下，内容早已并入主线，用户没点头删。
-- 卡着没动的：用户始终没读过技能包审查报告（`C:\Users\WMQ\Desktop\AI编码大佬调研成品\阿江技能包审查_2026-12-13.md`），选型讨论一次没进行。
-- 卡着没动的：这次是手工装包，将来插件一更新就会被冲掉，没有可持续的安装通道。
+- 已交付并推送：`33eaca7` 运行态指纹、`53f187a` README 编码修复与徽章守卫、`9fda28a` PROGRESS；`origin/main = 9fda28a`，tag `v0.1.30-enhanced.27` 已推。
+- **本轮（2026-12-16 23:25）三条尾巴全部落地**，工作树有 5 个文件未提交（见「下一步」1）。
+  - `scripts/readme-version.mjs` 加 `decodeUtf8Strict()`（`TextDecoder('utf-8',{fatal:true})` + U+FFFD 断言），CLI 读取两份 README 走它，失败 exit 1 并打印 `README encoding check failed: ...`；`scripts/readme-version.test.mjs` 加一条用例，12/12。
+  - `docs/known-debt-2026-12-16.md` 追加「附记：`runtime-fingerprint` 账本 4 条 finding 的处置」，依据 `finding-dispositions.jsonl` 8 行；F1/F2 非实现缺陷、`readme-utf8-corruption` 由 `53f187a`+t10 闭合（账本无 `resolves` 边，已写明）、`build-version-guard-not-enforced` 是误报。
+  - 派发失败渲染**早已存在**（`src/tools-profile.ts:298-304`，`b461262`，`dispatch refused: <reason>` 与 `start failed` 分开），本轮只补回归用例，`scripts/member-delivery-recovery.test.mjs` 10/10。
+- 构建链跑通：`tsc` 两次 exit 0、`tsdown` exit 0、stamp 重写后 `Git artifacts match source and build settings.`、**`pnpm verify` exit 0**、`sync:candidate` 294 files（旧版备份 `package.bak-...-20261216-232359`）、`verify:sync-candidate` 4/4。
+- 宿主**尚未重启**：`agent_teams_status` 第二行仍是 `Build: 0.1.30-enhanced.27 (built 2026-12-16T14:07:17.907Z)`（重启前字节）。
+- 团队 `runtime-fingerprint` 已归档，账本 `escalated`；4 条 finding 的处置已写进 known-debt，但「不再重开 review 轮」这条仍待使用者拍板。
 
 ## 试过什么
 
-- 把 54 个技能整包装给团队成员 → 成员的工具面只有 7 个（4 个协调 + `glob`/`grep`/`read`），六条 allow-list 里没有 `skill`，看不到技能目录 → 放弃整装。
-- 让成员自己读 `SKILL.md` → `read` 能读绝对路径、`glob **/SKILL.md` 命中 54 个 → 保留，改成"派活时把清单路径写进任务描述"。
-- 想改 `cordis.patch.yml` 加规则 → 队长协议正文在 `src/index.ts` 的 `usageSectionText`，不在 patch 里 → 改建项目 `AGENTS.md` 试跑，验证有效再写进源码。
-- 团队成员任务 `t3` 反复停在 `pending`、领不到 → 拆出独立任务 `t7` 避开同文件冲突、再把 `t3` 写入范围缩到具体文件 → 才真正跑起来。
-- 评审发现 `t3` 的写入范围本身不成立 → 补测试覆盖（`t13`）、独立复审（`t14`）、独立复跑验证（`t15`），只加测试不改规则文本 → 通过。
-- 报告写按 `Desktop\` 根路径去找 → 报 not found，实际在 `Desktop\AI编码大佬调研成品\` 子目录 → 记住这个位置。
-- 工具策略的"写入前基线快照"上限 200 文件 → 用户嫌紧，确认后改成 500。
-- 用 `pnpm pack` + 解包覆盖安装 → 生效，但下次更新要重做一遍 → 暂留，未做成命令。
+- 同树并发跑 build 与 verify → stamp 被写乱、verify 红 → 改成静默树单跑，别并发。
+- 版本守卫写在测试 helper 里 → 评审判无效（证不了真实 verify 路径）→ 挪进 `verifyGitArtifacts()` 本体才过。
+- 用 PowerShell 直接写 README → 写坏 UTF-8（`README_ZH.md` 186 个 U+FFFD）→ 只能 `git checkout HEAD --` 后用 node fs 以 utf8 只替换徽章串。
+- `agent_teams_update_task` 改已完成任务的 output → 拒（immutable）；`reassign_task` 已 failed 任务 → 拒，只能另开轮。
+- review 任务依赖 failed 任务 → 拒；review 缺 `objective` → 拒。
+- `agent_teams_status` 在无团队时直接报错 → 建一个空探针团队就能看到首部。
+- push 偶发 `Connection was reset` → 循环重试第 1 次就成功。
+- 指望 `pnpm verify` 抓出 README 编码坏 → 抓不到（`readFileSync(...,'utf8')` 不抛，只换 U+FFFD）→ 已由 `decodeUtf8Strict()` 补上。
+- **别信交接里「`src/tool-status.ts` 渲染没做」**：渲染早在 `src/tools-profile.ts:298-304` 实现，缺的只是断言；照字面重写会造重复实现。核对顺序应是先 `grep dispatch_failure scripts/`，再 `git log -S` 定位实现。
+- 只做 `TextDecoder(...,{fatal:true})` 不够：已被替换成 `EF BF BD` 的文件仍是**合法 UTF-8**，fatal 模式不抛 → 必须再断言 U+FFFD 计数为 0。两种坏法各需一道。
 
 ## 关键决策
 
-- 54 个技能不整装，只取 4 类干活规矩（评审清单、验证纪律、验收措辞、追问模板）内化进插件——成员拿不到 `skill` 工具，装了也用不上。
-- 开团前先分析"给谁用 / 怎么算完 / 硬约束 / 哪不确定"，只有命中四条判据才问；不设问数上限（否掉了"最多 5 问"）。理由：上限会逼着模型在没问清时硬开团。
-- 规则先落项目 `AGENTS.md` 试跑，再写源码。否掉"直接改源码"：没有试跑证据的规则改完无法回退。
-- 收尾第一段必须 3–5 行、说路径和"看到什么算对"；成员报告由队长压缩，原文不转贴。
-- 安装走"手工覆盖 desktop profile 实际读取的目录 + 备份旧包"，不走 npm 发布——因为要装的是未发布代码。
+- `builtAt` 不进 verify 摘要、`version` 进 —— 否则每次 build 都让 verify 变红，形成死锁。
+- 演示「版本不一致必须变红」只在 `%TEMP%` 副本里做，绝不碰真实 `lib/git-artifact-stamp.json`。
+- README 修复走最小 diff（各 1/1 行），不整篇重排，避免再引入编码风险。
+- 账本 4 条 finding 不再开新一轮评审（代价大），改为写进 known-debt 记处置理由 —— 这条还没得到使用者拍板。
+- UTF-8 守卫放在 CLI 的读取处（`checkReadmeVersions()` 只收字符串，看不到字节；而 `verify:readme` 第一步就跑这个 CLI，所以它才是真实路径）。
+- 派发失败的文本渲染不重写，只补用例：重写等于在 `src/` 里制造第二份实现。
+- known-debt 用「附记」追加而非新建文件：同一天、同类「无法闭合的账本债务」，两份文件会让人以为有两套口径。
 
 ## 证据与数字
 
-- 提交 `268a0d6`，15 个文件，+186/−15；`git status -sb` 干净。
-- 自验：`pnpm verify:capabilities` 19/19；`node --test` 三个脚本 13/13；work-order 测试 17 通过 / 3 条件跳过 / 0 失败。
-- 安装后 5 个文件与仓库逐字节相同，`lib/index.js` 的 SHA256 = `4D34E56A7C6448A3990DDB683324C04CBD14EB9947A31D40181F2F6F20AE7D8F`。
-- profile 里的 junction 与 `fs.realpathSync` 都解析到 `D:\dsh-data\_agent-teams-candidate\pkg\package`。
-- 审查报告：54 个技能 = Matt 11 / pstack 8 / addy 10 / dsh-agent-teams 11 / anthropic 7 / superpowers 6 / kcd 1；许可 MIT 39 / Apache-2.0 7 / SEE 8；其中 14 个带 `disable-model-invocation`。
+- `pnpm verify` exit 0：`Git artifacts match source and build settings.`、`README version references match 0.1.30-enhanced.27`；readme-version 11/11、build-identity 4/4、sync-candidate 4/4。
+- 重启后实测 status 第 2 行 `Build: 0.1.30-enhanced.27 (built 2026-12-16T14:07:17.907Z)`（evt 15060 / 15072）。
+- `README.md` 23244B / 297 行、`README_ZH.md` 19327B / 234 行，严格 UTF-8、U+FFFD=0（t10 终审）。
+- t10 终审 pass，绑定 HEAD `53f187a`；candidate 副本 `.27`、294 files。
+- 未验证：浏览器 UI 徽章、重启后的其他运行行为。
+- 本轮新增：`readme-version` 12/12；守卫红灯实测（`%TEMP%` 副本追加 `EF BF BD` → exit 1，输出点名文件名与计数，副本已删）；`member-delivery-recovery` 10/10；`pnpm verify` 全链 exit 0；`sync:candidate` 294 files。
 
 ## 你的偏好
 
-- 看不懂代码和报告，要大白话：说清"这是什么、有什么用、下一步干嘛、值不值"，别堆术语。
-- 结论放最前，带文件行号或字段证据，末尾列风险和下游动作。
-- 独立审查只读取证，不许改文件。
-- 组队前先问清楚需求，问要一问一答、给选项，别一口气抛五问。
-- 讨厌"已完成 / 已优化 / 整体提升"这类没有下文的词。
-- 中文写作按 `humanizer-zh`：保留事实和确定程度，只改真有问题的地方，改文件只在被要求时写回。
-- 大段纯文字（字幕、网页正文、日志）先丢免费模型，别在主对话硬读。
-- 审批不用问他，直接做；但删东西、改共享配置这种不可逆动作要先说一声。
+- 独立审查只读取证、不改文件；中文、结论前置、逐条带文件行号。
+- 审批策略是「从不询问」，别反复要批准；但开团仍停在 staged 等 Web 批准。
+- 大段纯文字交给免费模型（`tools/fish.mjs`），别在主对话硬读。
+- 中文默认按 humanizer-zh；改文件只在被要求时写回。
+- 别写"已完成/已优化"这种没有下文的词，要说清楚在哪、怎么看、什么算没做对。
+- 出事故要立刻说清是谁改的、怎么修的（这次 README 编码事故是主控改坏的）。
 
 ## 下一步
 
-1. 删多余工作树：先 `git log --oneline f15c9d4 -1` 确认内容已在 `0110f1b`/`6aab6fa` 里，再 `git worktree remove .agents/worktrees/feat-req-closure`；看到 `.agents/worktrees/` 下没这个目录算成。**删前问一句用户。**
-2. 陪用户过一遍审查报告：读 `C:\Users\WMQ\Desktop\AI编码大佬调研成品\阿江技能包审查_2026-12-13.md` 的 §0 五条结论，用白话讲，等他挑"要借鉴哪几个"。别自己替他决定。
-3. 还没定：三份清单（评审/验证/验收）现在是内嵌在 `src/scheduler.ts` 里，要不要同时落成仓库里的文件让成员 `read`。先问用户，再动代码。
-4. 还没定：把手工覆盖安装变成一条可重复的命令（本地 `install` 或 tarball 脚本）。先问用户要不要，别直接改 profile。
-5. 起手先核状态：`git log --oneline -3` 看 HEAD 是不是 `268a0d6`；再看 profile 那个 junction 是否仍指向候选目录。两处都一致才继续。
+1. 提交并推送本轮 5 个文件：`scripts/readme-version.mjs`、`scripts/readme-version.test.mjs`、`scripts/member-delivery-recovery.test.mjs`、`docs/known-debt-2026-12-16.md`、`lib/git-artifact-stamp.json`（外加 `PROGRESS.md`、本文件）。不提交的后果：下一次 `pnpm build` 写回的 stamp 与 HEAD 不一致。`push` 遇 `Connection was reset` 就循环重试。
+2. 请使用者重启 DSH，确认 `agent_teams_status` 第二行是 `Build: 0.1.30-enhanced.27 (built <本轮时间戳>)`；时间戳不新说明 candidate 副本没被加载。
+3. 待使用者拍板：`runtime-fingerprint` 账本是否对当前字节重开 review 轮。不开则 known-debt 附记 + PROGRESS.md 即处置记录；开则新任务 `reviewedTaskId` 指向 implementation，不能依赖 failed task。
 
 ## 起手命令
 
