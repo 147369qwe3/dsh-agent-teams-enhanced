@@ -13,7 +13,7 @@
 
 # 当前正在做
 
-- 收尾：提交剩余工作树改动（README 徽章 + 4 个 scripts + stamp）、推送、把 candidate 副本同步到 `.27`，再让 review2 对最终字节做一次终审。
+- 收尾已完成：`53f187a`（README 编码修复 + 徽章 + scripts + PROGRESS）已提交并推送到 `origin/main`；`pnpm sync:candidate` 已把 `.27`（builtAt 14:07:17.907Z）复制进 candidate 副本；review2 终审 r5 对 `53f187a` 判 pass（README 严格 UTF-8、U+FFFD=0、297/234 行，version 守卫与 builtAt 排除均成立，工作树 porcelain 前后为空）。
 
 # 下一步
 
