@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   checkReadmeVersions,
+  decodeUtf8Strict,
   findPinnedInstallVersions,
   findShieldVersionBadges,
   findStaleVersionReferences,
@@ -77,6 +78,19 @@ test('a fork prerelease is not mistaken for the upstream version it derives from
 test('published versions come from the release notes themselves', () => {
   const known = publishedVersions(fileURLToPath(new URL('../release-notes', import.meta.url)))
   assert.ok(known.includes('0.1.18') && known.includes('0.1.16-rc.2'), known.join(', '))
+})
+
+test('a README damaged by a wrong-encoding write is rejected before it is parsed', () => {
+  // `readFileSync(..., 'utf8')` never throws on bad bytes, so the version checks
+  // below cannot see encoding damage. The 2026-12-16 incident wrote 186 U+FFFD
+  // into README_ZH.md and `pnpm verify` stayed green. Both shapes must be caught:
+  // bytes that are invalid UTF-8, and bytes that are a literal U+FFFD.
+  assert.equal(decodeUtf8Strict(Buffer.from('安装向导', 'utf8'), 'README_ZH.md'), '安装向导')
+  assert.throws(() => decodeUtf8Strict(Buffer.from([0x8b, 0x8a]), 'README_ZH.md'), /README_ZH\.md is not valid UTF-8/)
+  assert.throws(
+    () => decodeUtf8Strict(Buffer.from([0x41, 0xef, 0xbf, 0xbd, 0x42]), 'README.md'),
+    /README\.md contains 1 U\+FFFD replacement character/
+  )
 })
 
 test('the checked-in READMEs match the package version', () => {

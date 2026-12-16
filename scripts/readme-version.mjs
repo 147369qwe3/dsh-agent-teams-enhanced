@@ -7,6 +7,28 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const README_FILES = ['README.md', 'README_ZH.md']
 
+// Node's `utf8` decoder never fails: it substitutes U+FFFD for every byte sequence
+// it cannot decode, so a README damaged by a wrong-encoding write still parses and
+// still passes every check below. On 2026-12-16 a shell-redirect write left 186 of
+// those in README_ZH.md and `pnpm verify` stayed green, which is the whole reason
+// this guard exists. Decode the bytes strictly, and treat a literal U+FFFD in the
+// file as damage too: a file that already lost characters encodes as valid UTF-8.
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
+
+export function decodeUtf8Strict(bytes, label = 'file') {
+  let text
+  try {
+    text = UTF8_STRICT.decode(bytes)
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`)
+  }
+  const damaged = (text.match(/\uFFFD/g) ?? []).length
+  if (damaged > 0) {
+    throw new Error(`${label} contains ${damaged} U+FFFD replacement character(s), so characters were lost to a bad encoding write`)
+  }
+  return text
+}
+
 // The package may be renamed (this fork was), so the install specifier is read
 // from the manifest instead of a literal. A stale literal here would silently
 // stop matching the README and let a wrong pin through.
@@ -86,9 +108,16 @@ export function checkReadmeVersions({ version, known, files, packageName = PACKA
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const notesDirectory = fileURLToPath(new URL('../release-notes', import.meta.url))
-  const files = Object.fromEntries(
-    README_FILES.map(name => [name, readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')])
-  )
+  let files
+  try {
+    files = Object.fromEntries(
+      README_FILES.map(name => [name, decodeUtf8Strict(readFileSync(new URL(`../${name}`, import.meta.url)), name)])
+    )
+  } catch (error) {
+    console.error(`README encoding check failed: ${error.message}`)
+    console.error('Rewrite the file from a UTF-8 source with an editor or `node` fs, never with shell redirection.')
+    process.exit(1)
+  }
   const problems = checkReadmeVersions({
     version: pkg.version,
     known: publishedVersions(notesDirectory),
