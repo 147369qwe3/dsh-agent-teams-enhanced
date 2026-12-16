@@ -24,7 +24,22 @@ function current(root) {
   for (const path of REQUIRED) if (!existsSync(join(root, path))) throw new Error(`Missing Git artifact: ${path}; run pnpm build`)
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const settings = JSON.stringify({ name: pkg.name, version: pkg.version, type: pkg.type, exports: pkg.exports, devDependencies: pkg.devDependencies, dependencies: pkg.dependencies, build: pkg.scripts?.build })
-  return { schema: 1, source: digest(root, [...files(root, 'src'), ...CONFIG], settings), output: digest(root, files(root, 'lib').filter(path => path !== STAMP)) }
+  // The stamp describes the build to the running plugin (status reports
+  // "Build: <version> (built <builtAt>)"), so it carries the version and the
+  // moment of the build next to the digests.
+  //
+  // The stamp file itself is excluded from the `output` digest: otherwise the
+  // stamp would have to hash the bytes it is about to write, and adding
+  // `builtAt` would make every rebuild rewrite the digest it was hashed into.
+  // `builtAt` must stay out of `verifyGitArtifacts()`'s comparison for the same
+  // reason — a rebuild that only moves the clock is not a stale artifact.
+  return {
+    schema: 1,
+    source: digest(root, [...files(root, 'src'), ...CONFIG], settings),
+    output: digest(root, files(root, 'lib').filter(path => path !== STAMP)),
+    version: pkg.version,
+    builtAt: new Date().toISOString(),
+  }
 }
 export function writeGitArtifactStamp(root) {
   writeFileSync(join(root, STAMP), JSON.stringify(current(root), null, 2) + '\n')

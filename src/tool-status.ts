@@ -4,6 +4,7 @@
  */
 
 import { compareMemberCapabilitySnapshot } from './capability-snapshot.ts'
+import { readBuildIdentity } from './build-identity.ts'
 import { consultEnvelopeForMember, consultReferenceIds, filterConsultMessages } from './consult.ts'
 import { sessionLeadsTeamAsync } from './lineage.ts'
 import { mailboxContent, readCurrentMailboxLocked } from './mailbox.ts'
@@ -330,6 +331,10 @@ export function registerStatusTool(env: ToolEnv): void {
         // Typed interface → JsonValue needs an explicit structural copy, same as
         // delivery_report and the cancelled-write audit above.
         stall: JSON.parse(JSON.stringify(stall)) as JsonValue,
+        // Which build is answering this call. Read from the stamp next to the
+        // compiled module, so a profile that runs a stale copy says so here
+        // instead of looking identical to the workspace.
+        build: { ...readBuildIdentity() } as unknown as JsonValue,
         coverage,
         delivery,
         // Typed interface → JsonValue needs an explicit structural copy (same

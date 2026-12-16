@@ -251,6 +251,8 @@ export function renderStatus(value: JsonValue): string {
     closing?: string
     quality?: { gates?: string; gated_tasks?: number; work_tasks?: number; verdicts_on_ungated_tasks?: number }
     stall?: StallReport
+    /** Present since 0.1.30-enhanced.27; older status payloads omit it. */
+    build?: { version?: string; builtAt?: string; source?: string; output?: string }
     warnings?: string[]
     rerun_checks?: boolean
     rerun_cwd?: string
@@ -266,8 +268,18 @@ export function renderStatus(value: JsonValue): string {
   ].filter((item): item is string => item !== undefined)
   // team.deliverable and loop_state can report the same state; list each once.
   const uniqueFlags = [...new Set(flags)]
+  // The build identity sits directly under the title: "the code is changed" and
+  // "the running host loaded it" used to look identical on every surface, and
+  // that is exactly how a profile stayed three days behind its workspace. The
+  // title itself stays line 0 — the flag line has its own callers (and a
+  // regression test that counts the states it names). A missing build object
+  // (older status payload) or a missing field renders `unknown`, because a
+  // renderer that throws here would take the whole status down.
+  const buildVersion = typeof team.build?.version === 'string' && team.build.version !== '' ? team.build.version : 'unknown'
+  const buildBuiltAt = typeof team.build?.builtAt === 'string' && team.build.builtAt !== '' ? team.build.builtAt : 'unknown'
   const lines: string[] = [
     `Team "${team.team_name}"${team.description ? ` —${team.description}` : ''}${uniqueFlags.length > 0 ? ` [${uniqueFlags.join(', ')}]` : ''}`,
+    `Build: ${buildVersion} (built ${buildBuiltAt})`,
     ...team.profile === undefined ? [] : [`Profile: ${team.profile.name}${team.profile.task_planning ? ` [${team.profile.task_planning}]` : ''}${team.profile.protocol ? ` —${team.profile.protocol}` : ''}`],
     ...team.loop_summary ? [`Loop: ${team.loop_state ?? ''} —${team.loop_summary}`.replace(/^Loop:  —/u, 'Loop: ')] : [],
     `Viewing as: ${team.viewer}`,
