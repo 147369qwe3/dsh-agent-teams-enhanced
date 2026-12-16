@@ -110,8 +110,16 @@ t2 是失败的验证任务，其后从未登记修复任务，因此这条阻�
 
 `build-version-guard-not-enforced`（blocker，t3 attempt 1）判为**误报**：当前 `scripts/git-artifacts.mjs:54-59` 显式比较 `saved.version` 与 `package.json.version`，`%TEMP%` 副本改坏 stamp 版本后 `node scripts/git-artifacts.mjs` 退出 1。旧结论只跑了 `verify:git-artifact`、未跑整链。已由 t8 attempt 1 记 `resolved`。
 
-## 为什么不开新一轮评审
+## 为什么不开新一轮评审（已拍板：不重开）
 
-对当前字节重开 review 轮可以产出新的 verdict，但它与这 4 条不存在替代关系：`resolves` 必须精确指向原 finding 的 `revision`，而新账本没有原 finding 的上下文，只能另立新结论。代价是一整轮团队成本，收益只是一行账本颜色。
+机制在插件源码里写死，不是策略选择：
 
-**此结论待使用者拍板**；未拍板前，本文件只作记录，不构成任何门禁的一部分。
+- `findingRecords(team, …)` 只遍历 `team.tasks`（`src/qg-findings.ts:127`）；`src/qg-findings.ts:163-172` 要求**同团内**存在 `completed && kind=review && verdict=pass`、且声明精确 `taskId/attempt/findingId/revision` 并通过 `resolutionTargetsWrite()` 的任务，才算闭合。**跨团不认。**
+- 该团队已由 `agent_teams_delete` 归档到 `.agent-teams/archive/runtime-fingerprint/`；它的 `escalated` 是自身账本状态，任何新动作都改不了它。
+- 因此「给 `readme-utf8-corruption` 补一条 `resolves` 边」在机制上不可能，「让旧账本转绿」这个用途不存在。
+
+4 条 finding 的实际状态：`F1`、`F2`、`build-version-guard-not-enforced` 三条均已有 `resolves` 边（t9 attempt 2 闭合）；仅 `readme-utf8-corruption` 无边 —— 它由 t9 自己报出，同团内自评无法闭合自己。
+
+**结论（2026-12-16 23:43，使用者选定方案 A）**：不重开评审轮，本条按已知债务登记，不再追溯。
+
+同时划清证据边界：重开一轮唯一还能拿到的价值是「独立方对当前字节的只读复核」，这个证据本文件**不声称具备**。守卫红灯的实测（`%TEMP%` 副本在 `README.md` 末尾追加 `EF BF BD` → 真实 CLI 打印 `README encoding check failed: README.md contains 1 U+FFFD replacement character(s)` 并 exit 1）是主控自证，未经第三方复核；真实树 `node scripts/readme-version.mjs` exit 0、打印 `README version references match 0.1.30-enhanced.27`。

@@ -22,7 +22,7 @@
 
 1. 提交并推送本轮 5 个文件（`scripts/readme-version.mjs`、`scripts/readme-version.test.mjs`、`scripts/member-delivery-recovery.test.mjs`、`docs/known-debt-2026-12-16.md`、`lib/git-artifact-stamp.json`）——若不提交，下一次 build 会让 stamp 与 HEAD 漂移。预计 2 分钟，push 失败按交接里的经验循环重试一次。
 2. 请使用者重启 DSH，确认 `agent_teams_status` 第二行是 `Build: 0.1.30-enhanced.27 (built <新时间戳>)`。预计 1 分钟。
-3. 待使用者拍板：`runtime-fingerprint` 账本要不要对当前字节重开 review 轮。不开则本文与 known-debt 附记即处置记录；开则 `reviewedTaskId` 指向 implementation，不能依赖 failed 任务。预计 20 分钟以上。
+3. ~~待使用者拍板是否重开 review 轮~~ 已定：不重开（使用者选方案 A）。理由已写进 known-debt：`resolves` 只认同团（`src/qg-findings.ts:127/163-172`），旧团已归档，补边不可能。剩一条：`readme-utf8-corruption` 无边一事按已知债务登记。
 
 # 关键决策与理由
 
@@ -38,7 +38,8 @@
 # 卡点与待确认
 
 - **运行态未验证**：candidate 副本已更新到本轮字节，但 host 未重启，`status` 第二行仍是上一次构建的时间戳。
-- **账本 4 条 finding 是否重开评审**：尚未拍板；known-debt 附记里已明确标注「此结论待使用者拍板」。
+- **账本 4 条 finding 是否重开评审**：已定不重开（2026-12-16 23:43，使用者选方案 A）；机制原因与证据边界已写进 `docs/known-debt-2026-12-16.md`。
+- **守卫红灯的实测是主控自证**：未经独立第三方复核；真实树 CLI exit 0，这一点已实测。
 - **本轮改动未提交**：不影响 verify 结果，但会让下一次 `pnpm build` 的 stamp 与 HEAD 不一致。
 
 # 涉及文件

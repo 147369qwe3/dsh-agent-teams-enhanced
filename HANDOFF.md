@@ -13,7 +13,7 @@
   - 派发失败渲染**早已存在**（`src/tools-profile.ts:298-304`，`b461262`，`dispatch refused: <reason>` 与 `start failed` 分开），本轮只补回归用例，`scripts/member-delivery-recovery.test.mjs` 10/10。
 - 构建链跑通：`tsc` 两次 exit 0、`tsdown` exit 0、stamp 重写后 `Git artifacts match source and build settings.`、**`pnpm verify` exit 0**、`sync:candidate` 294 files（旧版备份 `package.bak-...-20261216-232359`）、`verify:sync-candidate` 4/4。
 - 宿主**尚未重启**：`agent_teams_status` 第二行仍是 `Build: 0.1.30-enhanced.27 (built 2026-12-16T14:07:17.907Z)`（重启前字节）。
-- 团队 `runtime-fingerprint` 已归档，账本 `escalated`；4 条 finding 的处置已写进 known-debt，但「不再重开 review 轮」这条仍待使用者拍板。
+- 团队 `runtime-fingerprint` 已归档，账本 `escalated`；4 条 finding 的处置已写进 known-debt。**使用者已拍板不重开评审轮**（2026-12-16 23:43），机制原因见 known-debt「为什么不开新一轮评审」：`resolves` 只认同团（`src/qg-findings.ts:127/163-172`），旧团已归档，补边不可能。
 
 ## 试过什么
 
@@ -33,7 +33,7 @@
 - `builtAt` 不进 verify 摘要、`version` 进 —— 否则每次 build 都让 verify 变红，形成死锁。
 - 演示「版本不一致必须变红」只在 `%TEMP%` 副本里做，绝不碰真实 `lib/git-artifact-stamp.json`。
 - README 修复走最小 diff（各 1/1 行），不整篇重排，避免再引入编码风险。
-- 账本 4 条 finding 不再开新一轮评审（代价大），改为写进 known-debt 记处置理由 —— 这条还没得到使用者拍板。
+- 账本 4 条 finding 不再开新一轮评审，改为写进 known-debt 记处置理由 —— 已由使用者拍板确认（机制上补边不可能，非仅成本考虑）。
 - UTF-8 守卫放在 CLI 的读取处（`checkReadmeVersions()` 只收字符串，看不到字节；而 `verify:readme` 第一步就跑这个 CLI，所以它才是真实路径）。
 - 派发失败的文本渲染不重写，只补用例：重写等于在 `src/` 里制造第二份实现。
 - known-debt 用「附记」追加而非新建文件：同一天、同类「无法闭合的账本债务」，两份文件会让人以为有两套口径。
@@ -60,7 +60,7 @@
 
 1. 提交并推送本轮 5 个文件：`scripts/readme-version.mjs`、`scripts/readme-version.test.mjs`、`scripts/member-delivery-recovery.test.mjs`、`docs/known-debt-2026-12-16.md`、`lib/git-artifact-stamp.json`（外加 `PROGRESS.md`、本文件）。不提交的后果：下一次 `pnpm build` 写回的 stamp 与 HEAD 不一致。`push` 遇 `Connection was reset` 就循环重试。
 2. 请使用者重启 DSH，确认 `agent_teams_status` 第二行是 `Build: 0.1.30-enhanced.27 (built <本轮时间戳>)`；时间戳不新说明 candidate 副本没被加载。
-3. 待使用者拍板：`runtime-fingerprint` 账本是否对当前字节重开 review 轮。不开则 known-debt 附记 + PROGRESS.md 即处置记录；开则新任务 `reviewedTaskId` 指向 implementation，不能依赖 failed task。
+3. ~~待使用者拍板是否重开 review 轮~~ 已定：不重开（2026-12-16 23:43）。known-debt 附记 + PROGRESS.md 即处置记录；`readme-utf8-corruption` 无边一事已按已知债务登记，不再追溯。
 
 ## 起手命令
 
