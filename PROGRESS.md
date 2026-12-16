@@ -11,6 +11,7 @@
 - 两条被版本号钉死的测试改成取值/形状断言：`scripts/release-metadata.test.mjs` 从 `package.json` 读 `version`，`scripts/distribution-identity.test.mjs` 断言 `-enhanced.<N>` 形状。此前每抬一次版本都会让这两条必然失败，属于测试绑定了必然变化的值。
 - 源码提交：`f5a3599 chore(release): 0.1.30-enhanced.25`（版本、persona briefs、scheduler-selection、投递三修、stall 报告、lib 产物）、`438de05 test+docs(release): 版本断言改成形状/取值，README 与发布说明同步 .25`。完整 `pnpm verify` 在两次提交后各退出 0（末尾 `Git artifacts match source and build settings.`，含 `stall-report`、`member-delivery-recovery`、README 版本检查）。
 - `briefs-runtime-truth` 已 `agent_teams_delete` 归档，摘要落在 `.agent-teams/archive/briefs-runtime-truth/summary.md`；归档不改变任何任务终态与审计结论。
+- **旧账本 14 条阻断已登记为已知债务（2026-12-16 16:53）**：新增 `docs/known-debt-2026-12-16.md`，用 `canDeclareDelivery` 对归档账本重算（3 条未闭合 finding、1 条 t2 无后继修复、5 条当前字节无通过评审 t1/t4/t6/t10/t13、5 条 verdict 版本失配 t7/t9/t11/t14/t15），并写明为何在当前工具集下不可闭合（`src/state.ts:1919 archiveTeamDir()` 只有归档方向，无 `unarchive`/`restoreTeam`/`reviveTeam`）。该账本不参与运行时门禁，归档团队不出现在 `agent_teams_status`。用户选择「写文档登记、不建团」（A 方案）。
 
 - t6 修复普通对象原型键误命中：生成器模板与生成物使用 `Object.hasOwn(BRIEFS_BY_KIND, kind)`；回归测试覆盖 `toString` / `constructor` 及 persona 的无清单提示。
 - t7（独立正式复审，attempt 5）曾对 t6 版本给出 pass；该 verdict 早于 t10，不能代替对后续字节的复审。
