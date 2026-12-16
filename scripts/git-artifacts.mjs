@@ -48,6 +48,15 @@ export function verifyGitArtifacts(root) {
   if (!existsSync(join(root, STAMP))) throw new Error('Missing Git artifact stamp; run pnpm build')
   const saved = JSON.parse(readFileSync(join(root, STAMP), 'utf8'))
   const actual = current(root)
+  // A stamp from another build carries another version, so a version mismatch
+  // is a hard failure that names both sides; `builtAt` stays out of the
+  // comparison (a rebuild that only moves the clock is not a stale artifact).
+  if (typeof saved.version !== 'string') {
+    throw new Error('Git artifact stamp has no version recorded; run pnpm build to rewrite it')
+  }
+  if (saved.version !== actual.version) {
+    throw new Error(`build stamp version ${saved.version} does not match package.json version ${actual.version}; run pnpm build`)
+  }
   if (saved.schema !== actual.schema || saved.source !== actual.source || saved.output !== actual.output) {
     throw new Error('Git artifacts are stale or modified; run pnpm build and include lib/ with the source changes')
   }

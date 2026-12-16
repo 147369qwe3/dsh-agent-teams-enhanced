@@ -11,12 +11,13 @@
 
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readBuildIdentity } from '../lib/build-identity.js'
 import { renderStatus } from '../lib/tools-profile.js'
+import { verifyGitArtifacts, writeGitArtifactStamp } from './git-artifacts.mjs'
 
 const COMPILED = new URL('../lib/build-identity.js', import.meta.url)
 const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
@@ -39,16 +40,24 @@ async function identityFrom(dir) {
   return module.readBuildIdentity()
 }
 
-/**
- * The guard that makes a stale stamp loud: `pnpm verify` must fail when the
- * stamp's version is not the version the checkout claims to be.
- */
-function assertStampMatchesPackage({ stampVersion, packageVersion }) {
-  if (stampVersion === packageVersion) return
-  throw new Error(`build stamp version ${stampVersion} does not match package.json version ${packageVersion}`)
-}
-
 const UNKNOWN = { version: 'unknown', builtAt: 'unknown', source: 'unknown', output: 'unknown' }
+
+/** A complete temporary artifact tree for exercising the real verify path. */
+function artifactFixture(label) {
+  const dir = mkdtempSync(join(tmpdir(), `build-artifacts-${label}-`))
+  scratch.push(dir)
+  const put = (path, value = '') => {
+    mkdirSync(join(dir, path, '..'), { recursive: true })
+    writeFileSync(join(dir, path), value)
+  }
+  put('package.json', JSON.stringify({ name: 'test', version: packageVersion, type: 'module', scripts: { build: 'compile' } }))
+  for (const path of [
+    'src/index.ts', 'lib/index.js', 'lib/client.js', 'lib/types/index.d.ts', 'lib/types/client/index.d.ts',
+    'tsconfig.json', 'tsconfig.client.json', 'tsdown.config.ts', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+    'scripts/clean-build.mjs', 'scripts/git-artifacts.mjs',
+  ]) put(path)
+  return dir
+}
 
 function statusFixture(extra = {}) {
   return {
@@ -77,7 +86,7 @@ function statusFixture(extra = {}) {
 // Case 1: the checked-in build reads back as the version the package claims.
 test('the built artifact reports the package version and a build moment', () => {
   const identity = readBuildIdentity()
-  assertStampMatchesPackage({ stampVersion: identity.version, packageVersion })
+  assert.equal(identity.version, packageVersion)
   assert.match(identity.builtAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u)
   assert.equal(typeof identity.source, 'string')
   assert.equal(typeof identity.output, 'string')
@@ -85,21 +94,22 @@ test('the built artifact reports the package version and a build moment', () => 
 
 // Case 2: the guard is not decorative — a stamp from another build fails loudly
 // and names both versions.
-test('a stamp from a different build fails the version guard', async () => {
-  const dir = fixture('mismatch')
-  writeFileSync(join(dir, 'git-artifact-stamp.json'), JSON.stringify({
-    schema: 1,
-    source: 'stale',
-    output: 'stale',
-    version: '0.1.30-enhanced.26',
-    builtAt: '2026-12-13T00:00:00.000Z',
-  }))
-  const identity = await identityFrom(dir)
-  assert.equal(identity.version, '0.1.30-enhanced.26')
-  assert.throws(
-    () => assertStampMatchesPackage({ stampVersion: identity.version, packageVersion }),
-    /build stamp version 0\.1\.30-enhanced\.26 does not match package\.json version/u,
-  )
+test('a stamp from a different build fails the real verify path and names both versions', () => {
+  const dir = artifactFixture('mismatch')
+  writeGitArtifactStamp(dir)
+  // The matching stamp passes the real verify path, so the failure below is the
+  // version check and not an artifact of the fixture.
+  assert.equal(verifyGitArtifacts(dir).version, packageVersion)
+
+  const stampPath = join(dir, 'lib/git-artifact-stamp.json')
+  const stamp = JSON.parse(readFileSync(stampPath, 'utf8'))
+  stamp.version = '0.1.30-enhanced.26'
+  writeFileSync(stampPath, JSON.stringify(stamp))
+  assert.throws(() => verifyGitArtifacts(dir), (error) => {
+    assert.match(error.message, /^build stamp version 0\.1\.30-enhanced\.26 does not match package\.json version /u)
+    assert.ok(error.message.includes(packageVersion), error.message)
+    return true
+  })
 })
 
 // Case 3: every degraded stamp ends as four `unknown` fields and throws nothing.

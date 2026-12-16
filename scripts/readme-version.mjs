@@ -50,6 +50,18 @@ export function findPinnedInstallVersions(markdown, packageName = PACKAGE_NAME) 
   return [...markdown.matchAll(pattern)].map(match => match[1])
 }
 
+// The version badge encodes a hyphen as a doubled hyphen (`0.1.30--enhanced.27`),
+// so a stale badge URL is invisible to the plain version match: `0.1.30--enhanced.24`
+// simply does not contain the string `0.1.30-enhanced.24`. The badge is also the
+// first thing a reader sees, so it must be checked on its own terms.
+export function findShieldVersionBadges(markdown) {
+  const pattern = /img\.shields\.io\/badge\/version-([^?"')\s]+)/g
+  return [...markdown.matchAll(pattern)].map(match => {
+    const encoded = match[1].replace(/-[0-9A-Fa-f]{3,8}$/, '')
+    return { encoded, version: encoded.replace(/--/g, '-') }
+  })
+}
+
 export function checkReadmeVersions({ version, known, files, packageName = PACKAGE_NAME }) {
   const problems = []
   for (const [name, markdown] of Object.entries(files)) {
@@ -60,6 +72,11 @@ export function checkReadmeVersions({ version, known, files, packageName = PACKA
       // The stable channel requests an update without pinning a numeric version.
       if (pinned !== version && pinned !== 'latest') {
         problems.push(`${name} pins ${packageName}@${pinned} but the package is ${version}`)
+      }
+    }
+    for (const badge of findShieldVersionBadges(markdown)) {
+      if (badge.version !== version) {
+        problems.push(`${name} version badge reads ${badge.version} (encoded ${badge.encoded}) but the package is ${version}`)
       }
     }
   }

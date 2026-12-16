@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   checkReadmeVersions,
   findPinnedInstallVersions,
+  findShieldVersionBadges,
   findStaleVersionReferences,
   publishedVersions,
 } from './readme-version.mjs'
@@ -85,4 +86,22 @@ test('the checked-in READMEs match the package version', () => {
   )
   const known = publishedVersions(fileURLToPath(new URL('../release-notes', import.meta.url)))
   assert.deepEqual(checkReadmeVersions({ version: pkg.version, known, files }), [])
+})
+
+test('a stale version badge is caught even though it encodes the hyphen as a double hyphen', () => {
+  // The badge URL spells `0.1.30-enhanced.24` as `0.1.30--enhanced.24`, which is
+  // not a substring of the package version, so the prose check alone misses it.
+  const markdown = '<img src="https://img.shields.io/badge/version-0.1.30--enhanced.24-5B4CF0?style=flat-square" alt="Version 0.1.30-enhanced.27">'
+  assert.deepEqual(findShieldVersionBadges(markdown), [
+    { encoded: '0.1.30--enhanced.24', version: '0.1.30-enhanced.24' }
+  ])
+  const problems = checkReadmeVersions({
+    version: '0.1.30-enhanced.27',
+    known: ['0.1.30-enhanced.24'],
+    files: { 'README.md': markdown },
+  })
+  assert.ok(
+    problems.some(problem => problem.startsWith('README.md version badge reads 0.1.30-enhanced.24')),
+    `expected a badge problem, got ${JSON.stringify(problems)}`
+  )
 })
