@@ -31,6 +31,12 @@ export interface StallReport {
 }
 /**
  * Compute the stall report for a team.
+ *
+ * A task only qualifies once its dependencies are satisfied *by the rule the
+ * dispatcher uses*: `pendingWriteDependencies` ignores a failed prerequisite
+ * only when a completed repair replaced it. Treating every terminal status as
+ * satisfied made a task whose dependency failed without a repair look ready,
+ * and it was then reported as stalled for the wrong reason.
  * @param team - the persisted team state (read-only).
  * @param captainKey - the assignee value that means "the captain itself".
  * @returns the report; `stalled` is false for a team with no ready pending work.

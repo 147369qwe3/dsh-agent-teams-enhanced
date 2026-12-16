@@ -4,7 +4,7 @@
  * The captain (the agent that created the team) orchestrates: members are
  * continuable subagents it spawns and wakes. Members share the same tools and
  * drive their own task state, mirroring the Claude Code AgentTeams flow:
- * create team →add members →create tasks with dependencies →claim/assign → * work →report →status →delete.
+ * create team 鈫抋dd members 鈫抍reate tasks with dependencies 鈫抍laim/assign 鈫?* work 鈫抮eport 鈫抯tatus 鈫抎elete.
  * @module dsh-agent-teams/tools
  */
 import { type AgentTeamsRuntime, type ToolsConfig } from './tools-types.ts';

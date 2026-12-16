@@ -4,7 +4,7 @@
  * The captain (the agent that created the team) orchestrates: members are
  * continuable subagents it spawns and wakes. Members share the same tools and
  * drive their own task state, mirroring the Claude Code AgentTeams flow:
- * create team →add members →create tasks with dependencies →claim/assign → * work →report →status →delete.
+ * create team 鈫抋dd members 鈫抍reate tasks with dependencies 鈫抍laim/assign 鈫?* work 鈫抮eport 鈫抯tatus 鈫抎elete.
  * @module dsh-agent-teams/tools
  */
 
@@ -13,7 +13,7 @@ import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { agentTeamsSource, observedSessionFormatVersion } from './harness-compat.ts'
 import { sessionLeadsTeamAsync } from './lineage.ts'
 import { installMailboxAdmission } from './mailbox.ts'
-import { deliverMemberWakeDetailed, deliverToMember, installMemberDelegationGuard, installMemberSelectionRuntime, installRetiredMemberGuard, resolveMemberLlmSelection, spawnMember, validateMemberLlmSelections } from './members.ts'
+import { deliverMemberGuidance, deliverMemberWakeDetailed, installMemberDelegationGuard, installMemberSelectionRuntime, installRetiredMemberGuard, resolveMemberLlmSelection, spawnMember, validateMemberLlmSelections } from './members.ts'
 import { installTeamScheduler } from './scheduler.ts'
 import { CAPTAIN_KEY, archiveTeamDir, readTeam, recordRetiredMemberIds, validateCreateTask, withTeamLock, writeTeam } from './state.ts'
 import { requireFreshCaptainTeam, requireMember, requireStagedTeam, requireTask, stateRootOf, teamLockKey, trimmedOptional, workspaceOf } from './tools-guards.ts'
@@ -101,18 +101,18 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         if (team === undefined || !(await sessionLeadsTeamAsync(ctx, team, captain.id)) || team.halted === true || team.phase === 'staged') return false
         const member = team.members.find(item => item.name === memberName && item.status !== 'removed')
         if (member === undefined) {
-          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" — it is not an active member of team "${teamId}"`)
+          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" 鈥?it is not an active member of team "${teamId}"`)
           return false
         }
         if (member.stopping === true || team.tasks.some(task => task.reassigning === true && task.assignee === memberName)) {
-          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" — its current activity is being retired`)
+          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" 鈥?its current activity is being retired`)
           return false
         }
         if (attemptId !== undefined && !team.tasks.some(task => task.attemptId === attemptId && task.assignee === memberName && (task.status === 'claimed' || task.status === 'in_progress'))) {
           // The capability moved on (a newer attempt was opened, or the task was
           // revoked). Silent refusal here looked exactly like a dead session, so
           // name the superseded attempt instead of leaving the caller guessing.
-          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" for attempt ${attemptId} — it is no longer that member's open attempt`)
+          ctx.logger.warn(`agent-teams: refusing to wake "${memberName}" for attempt ${attemptId} 鈥?it is no longer that member's open attempt`)
           return false
         }
         if (member.id !== '') {
@@ -134,7 +134,23 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           // start a turn on its own: a settled or failed attempt has to stay
           // untouched, and its mailbox record is the only copy. Only a task
           // dispatch may convert itself into a fresh turn.
-          if (style === 'guidance') return deliverToMember(ctx, captain, member.id, text, signal, mode)
+          if (style === 'guidance') {
+            const guidance = await deliverMemberGuidance(ctx, captain, member.id, text, signal)
+            if (guidance.result === 'delivered') {
+              if (member.lastDispatchFailure !== undefined) {
+                delete member.lastDispatchFailure
+                await writeTeam(root, team)
+              }
+              return true
+            }
+            // A message that did not land must not look like a delivered one:
+            // the mailbox keeps it, and the member row says why the wake failed.
+            // Guidance never spawns a fresh session 鈥?starting one belongs to a
+            // dispatch, whose task carries the prompt that session exists for.
+            member.lastDispatchFailure = { at: Date.now(), reason: guidance.reason === '' ? 'the member session refused the message' : guidance.reason }
+            await writeTeam(root, team)
+            return false
+          }
           const wake = await deliverMemberWakeDetailed(ctx, captain, member.id, text, signal, mode)
           if (wake.result === 'delivered') {
             // A delivery that finally lands clears the stale refusal; otherwise
@@ -156,7 +172,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           // The durable child accepts no turn at all: it was retired, disposed
           // by the host after its turn settled, or is not continuable. Retrying
           // that session on every kick is what left a running team silently
-          // pending forever — the rejection only ever reached a log line, so the
+          // pending forever 鈥?the rejection only ever reached a log line, so the
           // captain saw `unspawned` with no reason and the task never started.
           // Retire the id and start a fresh session in the same locked step, so
           // the member is wakeable again by the very dispatch that found it dead.

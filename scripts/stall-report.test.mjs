@@ -21,17 +21,52 @@ test('a dependency that has not finished is waiting, not a stall', () => {
   assert.deepEqual(report.diagnostics, [])
 })
 
-test('a ready task with no assignee is reported instead of sitting silently', () => {
+// The dispatcher claims unassigned ready work itself (scheduler-selection
+// falls back to `ready.find(t => t.assignee === undefined)`), so "nobody will
+// dispatch it" was a false alarm that sent the captain looking for a fault.
+test('a ready task with no assignee waits for the unassigned fallback, not a stall', () => {
   const report = describeStalls({ tasks: [task('t1')], members: [] })
-  assert.equal(report.stalled, true)
-  assert.match(report.diagnostics[0].reason, /no assignee/u)
-  assert.match(report.hint, /t1/u)
+  assert.equal(report.stalled, false)
+  assert.equal(report.diagnostics[0].kind, 'waiting')
+  assert.match(report.diagnostics[0].reason, /next dispatch claims it/u)
 })
 
-test('a captain-owned ready task names the claim requirement', () => {
+// Whether the captain is mid-turn cannot be read from the task list, so this is
+// a wait with the action spelled out — not a broken member.
+test('a captain-owned ready task is a wait naming the claim requirement', () => {
   const report = describeStalls({ tasks: [task('t1', { assignee: 'captain' })], members: [] })
-  assert.equal(report.stalled, true)
-  assert.match(report.diagnostics[0].reason, /captain/u)
+  assert.equal(report.stalled, false)
+  assert.equal(report.diagnostics[0].kind, 'waiting')
+  assert.match(report.diagnostics[0].reason, /captain claims it/u)
+})
+
+// Readiness must use the dispatcher's rule: a failed prerequisite that no
+// completed repair replaced is still owed, so the dependent task is not ready
+// and must not be described as a ready-but-stuck task.
+test('a dependency that failed without a repair keeps the dependent task waiting', () => {
+  const report = describeStalls({
+    tasks: [task('t1', { status: 'failed', assignee: 'w' }), task('t2', { dependencies: ['t1'], assignee: 'w' })],
+    members: [member('w', { id: 's1' })],
+  })
+  assert.deepEqual(report.diagnostics, [])
+  assert.equal(report.stalled, false)
+})
+
+test('a dependency replaced by a completed repair makes the dependent task ready', () => {
+  const report = describeStalls({
+    tasks: [
+      // The repair is named in the dependent task's own dependency list: the
+      // coverage rule only walks the lineage it can reach from this task, so a
+      // repair nobody linked does not close the failed prerequisite.
+      task('t1', { status: 'failed', kind: 'implementation', assignee: 'w' }),
+      task('t2', { dependencies: ['t1', 'r1'], assignee: 'w' }),
+      task('r1', { status: 'completed', kind: 'repair', sourceTaskId: 't1', assignee: 'w' }),
+    ],
+    members: [member('w', { id: 's1' })],
+  })
+  assert.equal(report.diagnostics.length, 1)
+  assert.equal(report.diagnostics[0].task, 't2')
+  assert.equal(report.diagnostics[0].kind, 'waiting')
 })
 
 test('a member whose session refused a turn shows the refusal, not a pending row', () => {

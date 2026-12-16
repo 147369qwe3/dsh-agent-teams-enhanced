@@ -27,7 +27,7 @@
 - **别的工作区那次停滞是另一种原因（不是同一个投递缺陷）**：`D:\jxiexuanxingzhushou\.agent-teams\mechanical-selection-a1` 实测（14:14）：`t5`（requirements，assignee=captain）曾长时间 pending —— 队长自己持有的任务必须当轮 `claim` 并动手，它当时只在报告；`t6` 之后变为 in_progress（attempt 6, assignee=captain）；`t7/t8` 因依赖 `t6`/`t7` 未完成而正确停着；`verify`/`review` 成员 `id` 为空（尚未 spawn，下一次派发才会起会话）。metrics 里 `gaps=["session_unavailable"]` 说明确有一个成员会话不可用，但不是这次 pending 的原因。
 - 投递缺陷三修已落盘并通过全部验证（见「已完成」末条）；**尚未在本会话生效** —— 运行中的插件仍是旧构建，需要重启/重载 DSH 后新逻辑才会接管现有团队的派发。本轮没有为新逻辑建团队任务，也没有对现行账本做新的 review/repair。
 - **t15 已完成并通过（2026-12-16 13:40）**：`reviewer-close` attempt 4，verdict=pass，binding t13 attempt 1 / 12 artifact，三条 finding 的精确 `resolves` 均被 host 接受。交付账本即刻变化：**T12-1 已由这批 resolves 正式关闭**（finding history 8 事件，resolved 5），阻断从 9 条降到 6 条。
-- 仍剩 6 条阻断，性质分三类：① T3-R1、T5-R2-1 仍未关闭 —— 卡的不是"修复不存在"（t15 只读核对已确认 requiredFix 在 `scripts/build-persona-briefs.mjs:228-231`、`src/persona-briefs.ts:99-102`、`scripts/persona-briefs.test.mjs:145-157` 全部成立），而是 `src/qg-findings.ts:87-124` 的 `resolutionTargetsWrite` 要求解析该 finding 的 review 判定链里含"点名它的 repair"：T3-R1 的根写是 t1、T5-R2-1 的根写是 t4，而 t15 判的链是 t13→t10，够不到 t1/t4。② t1、t4、t6 缺"覆盖当前字节的通过复审"（`re-review the current revision`）。③ `t2 failed without a follow-up repair`，无合法 lineage。
+- **阻断是 14 条，不是 6 条（2026-12-16 15:55，t3 只读复算）**：用 `lib/workspace-audit.js auditTeamWorkspace` + `lib/qg-delivery.js canDeclareDelivery` 对归档 `team.json` 复算，得到 5 条 verdict 失配（t7/t9/t11/t14/t15，实证如 `lib/members.js` 12f24ba9→5125ac17）、5 条无覆盖当前字节的通过评审（t1/t4/t6/t10/t13）、3 条未闭合 finding（T3-R1、T5-R2-1、T12-1）、1 条 t2 failed 无跟进。性质：① T3-R1、T5-R2-1 卡的不是"修复不存在"（requiredFix 在 `scripts/build-persona-briefs.mjs:228-231`、`src/persona-briefs.ts:99-102`、`scripts/persona-briefs.test.mjs:145-157` 全部成立），而是 `src/qg-findings.ts:87-124` 的 `resolutionTargetsWrite` 要求解析链里含"点名它的 repair"：根写是 t1 / t4，t15 判的链是 t13→t10，够不到。② t1、t4、t6 缺覆盖当前字节的通过复审。③ `t2 failed without a follow-up repair`，无合法 lineage。T12-1 只在 t15 判定时刻闭合，verdict 失配后复算又变 unresolved。
 - 已用 `findingRecords` 实测：给一个"复审 t4 并对 T3-R1/T5-R2-1 带 resolves"的模拟任务，在 **permissive 回调**下记录归零；真实回调下这两条仍拦，因为模拟任务的字节覆盖不真实。结论：**复审 t1 与 t4 各一次可以合法关闭这两条并同时清掉 t1/t4 的覆盖阻断，复审 t6 一次清掉最后一条覆盖阻断**；t2 仍需人工裁决。
 
 - **t14 已拿到正式复审结论（2026-12-16 13:18）：verdict = pass**，由 `reviewer-r2` attempt 7 提交，绑定 t13 attempt 1、12 个 artifact。T12-1 判定已解决：`src/scheduler-selection.ts:25-48` 为 scheduler 与 persona 共用选择规则，`:58-60` 优先已有 open owned task，`src/scheduler.ts:453-479` 实际用它派发；`scripts/persona-briefs.test.mjs:88-110` 覆盖 blocked verification + ready requirements；`docs/member-briefs.md:16` 已纠正。复审者声明未运行验证命令、未做真实 spawn/Web UI 验证（边界已记录）。
@@ -43,13 +43,15 @@
 - 处置：移除空闲的 `verifier-gpt2` 腾出第 8 席 → 新增 `reviewer-close`（`member.id === ''` 走真实 spawn 路径 `src/tools.ts:116-142`）→ 改派 t15。仅"改派给已存在成员"无效，因为那仍走热投递。
 - **三处投递缺陷已修（2026-12-16 14:03，用户 m07381 明确要求）**：
   - ① 离线/已处置会话叫不醒且失败静音：`src/members.ts` 新增 `attemptMemberDelivery()`（返回 `{ok, stale}`）与 `isUnusableSessionError()`（认 `SubagentError.code === 'NOT_RESUMABLE' | 'NOT_CONTINUABLE'`，以及文本 `cannot be resumed` / `not continuable` / `does not accept follow-up input` / `no such subagent|session`）；`deliverMemberWake()` 现返回 `'delivered' | 'stale' | 'retry'`，steer 失败且非 stale 时再试一次 queue。`src/tools.ts` 热投递分支据此分流：`delivered`→true；`retry`→false 并保留原 attempt 能力（瞬时限流不换会话）；`stale`→清空 `member.id`、`recordRetiredMemberIds`、落盘后在同一锁内走 spawn 路径起新会话，失败原因写进 `spawnError`/warn，不再只留在日志里。另给三处早退（非成员 / 正在退役 / attempt 已被取代）补了具名 warn。
-  - ② 指导性消息不再偷偷开新一轮：`dispatchMember` 增加第 8 参数 `style: 'dispatch' | 'guidance' = 'dispatch'`，`src/tool-send-message.ts` 传 `'guidance'`，只走单次 `deliverToMember`（旧语义：失败即留一封未读邮箱），不再被 queue 回退唤醒已失败成员；任务派发路径保留 respawn 能力。`src/tools-types.ts:111` 签名同步。
+  - ② 指导性消息不再偷偷开新一轮，但失败不再静音：`dispatchMember` 增加第 8 参数 `style: 'dispatch' | 'guidance' = 'dispatch'`，`src/tool-send-message.ts` 传 `'guidance'`；guidance 分支调用 `deliverMemberGuidance()`，**只发 steer、绝不 queue**（queue 会替一个已终结的 attempt 起一轮，正是 `scripts/lifecycle-verify.mjs:1571` 那条 blocking 检查守的线），失败时把 host 拒绝原文写进 `member.lastDispatchFailure` 落盘并返回 false，成员在下次派发时才被唤醒。`src/tools-types.ts:111` 签名同步，`src/tool-send-message.ts:18` 的描述同步改成"只有已在跑的步骤才 `wake`，否则 `mailbox` + 记录 `dispatch_failure`"。
   - ③ `reassign_task` 的"不唤醒"经核对不是独立缺陷：它确实调 `scheduler.kickMember`，唤醒失败的原因就是 ①。修 ① 之后改派即能真正开工（本轮实测：改派给新成员 -> claimed -> 新会话 running）。
-  - 证据：`pnpm typecheck`=0、`pnpm build`=0、新增 `scripts/member-delivery-recovery.test.mjs` 6/6、其余测试无回归、`node scripts/lifecycle-verify.mjs` 输出 `all lifecycle checks passed`、`pnpm verify` 连续三次 `exit=0`。**一次孤立的 `exit=1` 未能复现（三次重跑均绿），未定位到具体步骤，按未证实记录在此。**
+  - ④ 顺带修掉 t2 审计指出的 stall 报告问题（同一批提交）：`src/stall-report.ts` 改用 `pendingWriteDependencies` 判断依赖（failed/cancelled 仅当有 completed repair 覆盖才算忽略），删掉手抄的 `TERMINAL` 口径；无 assignee 与 assignee=captain 两类降为 `waiting` 并改措辞（派发侧是 `ready.find(t => t.assignee === undefined)` 回落、captain 任务需本回合认领）；`src/tool-status.ts:289-294` 不再把 stall 重复推进 `delivery.warnings`；`src/tools-profile.ts` 改用 `import { type StallReport }` 替换手抄类型。
+  - 证据：`pnpm typecheck`=0、`pnpm build`=0、`scripts/member-delivery-recovery.test.mjs` + `scripts/stall-report.test.mjs` 合计 18/18、`node scripts/lifecycle-verify.mjs` 输出 `all lifecycle checks passed`（guidance 那条 FAIL 是判据冲突：queue 回退让 guidance 真起了 turn，改成 steer-only 后转绿）。**一次孤立的 `pnpm verify` `exit=1` 已定位：`scripts/git-artifacts.mjs:37` 的 "Git artifacts are stale or modified" —— 它比的是已提交字节，未提交的 src/lib 改动必然触发，提交后再跑即恢复。**
 
 # 下一步
 
 1. 由用户决定是否重启/重载 DSH 让三处修复生效；在此之前不要用"已修"去解释现有团队的行为。
+2. 提交本轮改动（src + lib + 测试 + 本文件）→ 跑 `pnpm verify` 直到 `Git artifacts match source and build settings.` → 视需要把版本抬到 `.26` 并同步 README/release-notes。
 2. 账本债仍按性质分三类待办（复审 t1、复审 t4 可同时关 T3-R1/T5-R2-1 与两条覆盖阻断；复审 t6 清最后一条覆盖阻断；t2 需人工裁决）。是否继续做由用户定。
 3. 按最新可核验状态再次刷新本文件。仅当硬阻断清除且独立评审覆盖当前字节时，才报告交付通过。
 
@@ -65,7 +67,7 @@
 
 - t15（independent review attempt 4）由 `reviewer-close` 执行中；captain 是 t13 作者，不替 reviewer 作出 verdict。
 - 投递缺陷已修并合入源码/文档，但**运行中的宿主仍是旧构建**：DSH 主进程启动于 10:34–10:57，本轮构建产物时间 14:40:47，刷新页面只重载 UI，不重载宿主插件；要看到新行为必须整机重启 DSH。生效前现行团队行为仍按旧构建解释。
-- 交付审计仍 blocked，剩 6 条阻断。要变绿需要复审 t1、t4（各一次，可同时关掉 T3-R1 / T5-R2-1 与自身覆盖阻断）、复审 t6（关掉最后一条覆盖阻断）；t2 无合法 lineage 修复路径，需人工裁决。本轮没有跑这些复审（成员走付费路由），也不宣称审计已通过。
+- 交付审计仍 blocked，按 t3 复算是 **14 条**阻断（此前本文件写的 6 条低估了）。要变绿需要复审 t1、t4（各一次，可同时关掉 T3-R1 / T5-R2-1 与自身覆盖阻断）、复审 t6（关掉最后一条覆盖阻断），并把 5 条 verdict 失配任务重新绑定到当前字节；t2 无合法 lineage 修复路径，需人工裁决。本轮没有跑这些复审，也不宣称审计已通过。
 - t2 failed verification 缺合法 follow-up repair lineage；现有证据不能建立不造假的 repair 链。
 - t3/T3-R1、t5/T5-R2-1 在 t7 finding history 中有精确 resolves 证据，但当前 delivery audit 仍列未决；需复核其完整事件与最新审计。
 - t8 原 cancellation 的 writer 静止状态无法追溯证明，即使 t10 已按门禁覆盖写入范围，原取消记录仍保留 residual-unknown。

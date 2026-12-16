@@ -286,13 +286,10 @@ export function registerStatusTool(env: ToolEnv): void {
       // panel and three different causes, so the reasons are computed here and
       // printed, not left to be inferred from pending rows.
       const stall = describeStalls(team, CAPTAIN_KEY)
-      if (stall.stalled) {
-        // The panel said "running" while nothing ran; say it in the warnings a
-        // captain reads first, not only in a nested field.
-        for (const diagnostic of stall.diagnostics.filter(item => item.kind === 'stalled')) {
-          delivery.warnings.push(`stalled: ${diagnostic.task} is ready but cannot start — ${diagnostic.reason}`)
-        }
-      }
+      // The stall report is its own field and its own rendered block: copying
+      // each stalled task into `delivery.warnings` printed the same sentence
+      // twice, the second time under a heading about stale verdicts. Delivery
+      // warnings stay about delivery; the stall block stays about stalling.
       if (team.tasks.length > 0 && quality.gated_tasks === 0) {
         delivery.warnings.push('no gated task: every task is kind=work, so nothing bound evidence and this delivery was not evidence-checked')
       }

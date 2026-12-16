@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
-import { deliverMemberWake } from '../lib/members.js'
+import { deliverMemberGuidance, deliverMemberWake } from '../lib/members.js'
 
 /**
  * A member whose durable session refuses a turn used to swallow the rejection:
@@ -87,4 +87,36 @@ test('a queued wake is not retried a second time', async () => {
   })
   assert.equal(await deliverMemberWake(ctx, captain, 'child', 'next turn', signal, 'queue'), 'retry')
   assert.deepEqual(calls, ['queue'])
+})
+
+// Guidance is a message, not a dispatch: it joins a step that is already
+// running and never opens a turn of its own. A note to a member between turns
+// therefore stays in the mailbox, and the caller gets the refusal text instead
+// of a log-only `false` (the old silent path).
+test('guidance reports a delivered steer when the running step accepts it', async () => {
+  const { ctx, calls } = harness(() => 'message')
+  const result = await deliverMemberGuidance(ctx, captain, 'child', 'please re-check', signal)
+  assert.equal(result.result, 'delivered')
+  assert.deepEqual(calls, ['steer'])
+})
+
+test('guidance to a member between turns keeps the mailbox and never queues a turn', async () => {
+  const { ctx, calls } = harness(delivery => {
+    if (delivery === 'steer') throw new Error('cannot steer an idle member')
+    return 'message'
+  })
+  const result = await deliverMemberGuidance(ctx, captain, 'child', 'please re-check', signal)
+  assert.equal(result.result, 'retry')
+  assert.match(result.reason, /cannot steer an idle member/u)
+  // No queued turn: a message must never start a turn on its own.
+  assert.deepEqual(calls, ['steer'])
+})
+
+test('guidance to a retired session reports stale and does not open a session', async () => {
+  const { ctx, calls } = harness(() => {
+    throw new SubagentError('AgentTeams member "child" was retired and cannot be resumed', 'NOT_RESUMABLE')
+  })
+  const result = await deliverMemberGuidance(ctx, captain, 'child', 'please re-check', signal)
+  assert.equal(result.result, 'stale')
+  assert.deepEqual(calls, ['steer'])
 })

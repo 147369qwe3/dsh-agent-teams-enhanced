@@ -10,6 +10,7 @@ import { createTeamDir } from './state.ts'
 import { trimmedOptional } from './tools-guards.ts'
 import { memberToolSelection } from './tools-plan.ts'
 import { type ToolsConfig } from './tools-types.ts'
+import { type StallReport } from './stall-report.ts'
 import { type TeamMember, type TeamState } from './types.ts'
 import { type Context } from '@deepseek-ai/cordis'
 import { type Agent } from '@deepseek-ai/dsh-agent'
@@ -249,7 +250,7 @@ export function renderStatus(value: JsonValue): string {
     finding_history?: { total: number; resolved: number; withdrawn: number; superseded: number; next_cursor: number | null }
     closing?: string
     quality?: { gates?: string; gated_tasks?: number; work_tasks?: number; verdicts_on_ungated_tasks?: number }
-    stall?: { stalled: boolean; diagnostics: { task: string; reason: string; kind: string }[]; hint?: string }
+    stall?: StallReport
     warnings?: string[]
     rerun_checks?: boolean
     rerun_cwd?: string
