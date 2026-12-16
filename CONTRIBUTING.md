@@ -50,3 +50,17 @@ Do not overwrite vendored skill files while adapting project policy. Keep upstre
 An issue can be **fixed in main**, **published**, and **verified in a specific environment** at different times. Link the commit or PR when merged, the exact package/channel when published, and the test or reporter confirmation when verified. Close a duplicate with its canonical tracking link; do not call it fixed merely because the duplicate was closed.
 
 Please leave independent enhancements and reports missing key evidence open with a concrete next step. Release preparation follows [the maintenance workflow](docs/maintenance-workflow.md); preview packages use `next`, and `latest` requires the recommended host and the complete compatibility gate.
+
+## Ship the build into the profile that runs it
+
+A version is not shipped to this workstation until the profile loads those bytes. The `desktop` profile resolves this plugin through `link:` to a copied package directory, so a release that is only built and pushed still leaves the host running the previous copy — the exact failure that made `0.1.30-enhanced.24` survive two releases.
+
+After every version bump, run the sync and restart DSH:
+
+```sh
+pnpm build
+pnpm sync:candidate           # copies package.json.files + manifest into the target, backs up the previous copy
+pnpm sync:candidate --check   # compare only; exits 1 on a version or copy-set drift
+```
+
+`--check` compares the target with this repo and exits 1 on a version mismatch or a missing copy-set entry, so run it before reporting a release as live. `pnpm verify:sync-candidate` covers the script itself in the ordinary verify chain and never touches the real target. Use `--target <dir>` to sync somewhere else. The copy set is `package.json.files`: anything outside that list never reaches a profile, and the backup directory is written beside the target, not inside it.
