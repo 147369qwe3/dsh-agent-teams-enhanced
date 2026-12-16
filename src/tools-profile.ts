@@ -220,6 +220,7 @@ export function renderStatus(value: JsonValue): string {
       /** Present on worktree-isolation teams: "copy" or "main". */
       worktree?: string
       spawn_error?: string
+      dispatch_failure?: { at: number; reason: string }
     }[]
     tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string; supersedes?: string[]; rerun?: { at: number; cwd?: string; base?: string }; binding?: { target: string; attempt: number; artifacts: number; semantic: number }; contract_warnings?: string[]; scope_basis?: string; verify_writes?: string[]; strict_binding?: boolean; advisory_drift?: string[]; findings?: { id: string; severity: string; revision: string; problem: string; requiredFix: string; disposition_state: string }[]; cancelled_write_audit?: Record<string, unknown>; policy_rejection?: { reasonCode: string; operation: string; at: number; member: string | null }; consult?: { references: string[]; max_turns: number; turns: number; tokens?: number; token_budget?: number; deadline?: string; allowed_tools?: string[] } }[]
     captain_inbox: { from: string; content: string }[]
@@ -248,6 +249,7 @@ export function renderStatus(value: JsonValue): string {
     finding_history?: { total: number; resolved: number; withdrawn: number; superseded: number; next_cursor: number | null }
     closing?: string
     quality?: { gates?: string; gated_tasks?: number; work_tasks?: number; verdicts_on_ungated_tasks?: number }
+    stall?: { stalled: boolean; diagnostics: { task: string; reason: string; kind: string }[]; hint?: string }
     warnings?: string[]
     rerun_checks?: boolean
     rerun_cwd?: string
@@ -276,10 +278,17 @@ export function renderStatus(value: JsonValue): string {
       const route = member.provider && member.model ? ` · ${member.provider}/${member.model}` : ''
       const effort = member.reasoning_effort ? ` · reasoning ${member.reasoning_effort}` : ''
       const failure = member.spawn_error === undefined ? '' : `\n      start failed: ${member.spawn_error.slice(0, 400)}`
+      // Distinct from `start failed`: this member had a session and the host
+      // refused to hand it a turn. Without this line the row reads
+      // "idle/ready" while its task stays pending, which is exactly how three
+      // separate stalls looked identical.
+      const dispatchFailure = member.dispatch_failure === undefined
+        ? ''
+        : `\n      dispatch refused: ${member.dispatch_failure.reason.slice(0, 400)}`
       const policy = member.tool_policy ? ` · policy ${member.tool_policy}` : ''
       const area = member.worktree === undefined ? '' : ` · worktree:${member.worktree}`
       const drift = capabilityDriftLine(member)
-      return `  - ${member.name} [${member.role}] ${member.status}/${member.activity}${route}${effort}${policy}${area}${failure}${drift === undefined ? '' : `\n${drift}`}`
+      return `  - ${member.name} [${member.role}] ${member.status}/${member.activity}${route}${effort}${policy}${area}${failure}${dispatchFailure}${drift === undefined ? '' : `\n${drift}`}`
     }),
     `Tasks (${team.tasks.length}):`,
     ...team.tasks.map((task) => {
@@ -344,6 +353,14 @@ export function renderStatus(value: JsonValue): string {
         ? `Quality gates: off —${team.quality.work_tasks ?? 0} work task(s), 0 gated. Nothing here bound evidence; create kind=implementation/verification/review tasks, since kind=work never records a verdict.`
         : `Quality gates: on —${team.quality.gated_tasks ?? 0} gated, ${team.quality.work_tasks ?? 0} work${team.quality.verdicts_on_ungated_tasks === undefined ? '' : `, ${team.quality.verdicts_on_ungated_tasks} legacy verdict(s) on work tasks`}`,
     ],
+    // "Running, nothing happens" must not be something the reader has to infer
+    // from a column of pending rows; name each ready task and why it cannot
+    // start.
+    ...team.stall === undefined || team.stall.diagnostics.length === 0 ? [] : [
+      `Stall (${team.stall.diagnostics.filter((diagnostic) => diagnostic.kind === 'stalled').length} task(s) cannot start):`,
+      ...team.stall.diagnostics.map((diagnostic) => `  - ${diagnostic.task}: ${diagnostic.reason}${diagnostic.kind === 'waiting' ? ' [waiting, not broken]' : ''}`),
+      ...team.stall.hint === undefined ? [] : [`  next: ${team.stall.hint}`],
+    ],
     ...team.coverage === undefined || team.coverage.length === 0 ? [] : [
       'Coverage:',
       ...team.coverage.map((row) => `  - ${row.goal_item}: ${row.status} (${row.task_ids.join(',') || 'none'})`),
@@ -394,4 +411,3 @@ export function renderStatus(value: JsonValue): string {
   }
   return lines.join('\n')
 }
-

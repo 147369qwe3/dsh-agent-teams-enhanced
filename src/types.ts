@@ -591,6 +591,17 @@ export interface TeamMember {
    * member. Cleared by the next successful start.
    */
   spawnError?: string
+  /**
+   * Last failure to hand a turn to a member that already has a session.
+   *
+   * `spawnError` covers only members that never acquired one, so a member whose
+   * durable child had been disposed produced no diagnostic at all: dispatch
+   * returned false, the scheduler called it "not now", and the captain saw a
+   * member sitting idle with a task pending. Recording the refusal with its
+   * reason lets `agent_teams_status` name the stall instead of leaving it to be
+   * inferred from a column of pending rows.
+   */
+  lastDispatchFailure?: { at: number; reason: string }
 }
 
 /** One mailbox message. */

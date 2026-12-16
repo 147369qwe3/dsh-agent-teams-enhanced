@@ -108,7 +108,7 @@ export interface ToolEnv {
   config: ToolsConfig
   auditor: ReturnType<typeof workspaceAuditor>
   scheduler: ReturnType<typeof installTeamScheduler>
-  dispatchMember: (captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string) => Promise<boolean>
+  dispatchMember: (captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string, style?: 'dispatch' | 'guidance') => Promise<boolean>
   updatePlanBatch: (captain: Agent, teamId: string, mutations: readonly StagedPlanMutation[], signal?: AbortSignal, allowPendingEdits?: boolean) => Promise<TeamState>
   updateStagedPlanBatch: AgentTeamsRuntime['updateStagedPlanBatch']
   updateStagedPlan: AgentTeamsRuntime['updateStagedPlan']
