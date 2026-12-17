@@ -378,6 +378,17 @@ export interface TeamTask {
      */
     findingSourceTaskIds?: string[];
     sourceFindingIds?: string[];
+    /**
+     * The failed verification/integration gate this repair legitimately takes
+     * over. A gate that failed without publishing any finding (a t19-shaped
+     * batch verification: `findings: 0`, several verify commands, status
+     * failed) cannot be repaired through `sourceFindingIds`, and no separately
+     * dispatched implementation or verification ever clears its red light — the
+     * only legal exit was missing, so the team dead-locked. This explicit field
+     * records that causal edge without weakening any refusal: the value must
+     * name a gate that actually failed.
+     */
+    sourceGateTaskId?: string;
     /** Findings the generated repair refused as contract material (default-excluded or cited outside its scope). */
     excludedFindingIds?: string[];
     /**

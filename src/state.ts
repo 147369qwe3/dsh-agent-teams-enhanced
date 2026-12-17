@@ -1661,7 +1661,7 @@ function describeQualityTaskDefect(task: Record<string, unknown>): string | unde
   if (task['round'] !== undefined && !(Number.isSafeInteger(task['round']) && (task['round'] as number) >= 1)) {
     return `round ${JSON.stringify(task['round'])} must be an integer >= 1`
   }
-  for (const key of ['objective', 'reviewedTaskId', 'sourceTaskId'] as const) {
+  for (const key of ['objective', 'reviewedTaskId', 'sourceTaskId', 'sourceGateTaskId'] as const) {
     if (task[key] !== undefined && !nonemptyString(task[key])) return `${key} must be a non-empty string`
   }
   if (task['reviewedAttempt'] !== undefined

@@ -105,7 +105,7 @@ export function isArtifactSnapshot(value: unknown): value is ArtifactSnapshot {
 // sending reviewedTaskId:"" or profile:""), which would otherwise be written
 // to team.json and then brick the whole team state on reload.
 
-const BLANK_SENSITIVE_STRING_FIELDS = ['objective', 'reviewedTaskId', 'sourceTaskId', 'toolPolicy', 'rerunCwd'] as const
+const BLANK_SENSITIVE_STRING_FIELDS = ['objective', 'reviewedTaskId', 'sourceTaskId', 'sourceGateTaskId', 'toolPolicy', 'rerunCwd'] as const
 
 const BLANK_SENSITIVE_STRING_LIST_FIELDS = [
   'inScope',
@@ -226,6 +226,7 @@ export function hasValidQualityTaskFields(value: Record<string, unknown>): boole
   if (value['objective'] !== undefined && !nonemptyString(value['objective'])) return false
   if (value['reviewedTaskId'] !== undefined && !nonemptyString(value['reviewedTaskId'])) return false
   if (value['sourceTaskId'] !== undefined && !nonemptyString(value['sourceTaskId'])) return false
+  if (value['sourceGateTaskId'] !== undefined && !nonemptyString(value['sourceGateTaskId'])) return false
   if (value['reviewedAttempt'] !== undefined && !(Number.isSafeInteger(value['reviewedAttempt']) && (value['reviewedAttempt'] as number) >= 0)) {
     return false
   }
@@ -339,4 +340,3 @@ export function appendTaskEvidence(task: TeamTask, input: QualityCompletionUpdat
   task.supplementalEvidence = [...task.supplementalEvidence ?? [], entry]
   return true
 }
-

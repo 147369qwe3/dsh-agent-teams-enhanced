@@ -142,6 +142,10 @@ function hasFollowUpRepair(team: TeamState, item: TeamTask): boolean {
   return team.tasks.some((candidate) => {
     if (taskKindOf(candidate) !== 'repair' || !FOLLOW_UP_VISIBLE_STATUSES.includes(candidate.status)) return false
     if (candidate.sourceTaskId !== undefined && upstreams.has(candidate.sourceTaskId)) return true
+    // A gate that failed without publishing findings (t19 shape) records the
+    // take-over in `sourceGateTaskId` instead; without this the repair existed
+    // but the gate still read as unresolved work.
+    if (candidate.sourceGateTaskId !== undefined && upstreams.has(candidate.sourceGateTaskId)) return true
     if (candidate.dependencies.includes(item.id)) return true
     if (candidate.findingSourceTaskIds?.includes(item.id) === true) return true
     return candidate.sourceFindingIds !== undefined
@@ -817,4 +821,3 @@ export function deliveryReport(team: TeamState, result: DeliveryResult, audit: D
     counts,
   }
 }
-

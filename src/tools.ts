@@ -30,6 +30,7 @@ import { join } from 'node:path'
 import type { ToolEnv } from './tools-types.ts'
 import { registerListModelsTool } from './tool-list-models.ts'
 import { registerModelDiagnostics } from './model-diagnostics.ts'
+import { registerDoctorTool } from './doctor.ts'
 import { approveController, installGoalController } from './goal-controller.ts'
 import { registerControllerTool } from './command-execution.ts'
 import { installRunMetrics } from './run-metrics-runtime.ts'
@@ -475,6 +476,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   registerControllerTool(env, controller)
   registerListModelsTool(env)
   registerModelDiagnostics(env)
+  registerDoctorTool(env)
   registerPreflightDiscussTool(env)
   registerCreateTool(env)
   registerEditPlanTool(env)

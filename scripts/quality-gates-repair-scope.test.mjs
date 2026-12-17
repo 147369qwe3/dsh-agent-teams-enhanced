@@ -31,6 +31,7 @@ import {
   evaluateQualityCompletion,
   planQualityFollowUp,
   repairScopeFromRevision,
+  validateCreateTask,
 } from '../lib/quality-gates.js'
 
 function finding(extra = {}) {
@@ -190,4 +191,73 @@ test('T2.6: when every finding cites a path outside the repaired revision the lo
   assert.equal(result.escalated, true)
   assert.match(result.reason, /every finding of t2 that cites a path is outside/)
   assert.deepEqual(result.excludedFindings, ['F1', 'F2'])
+})
+
+// ---------------------------------------------------------------------------
+// 缺口三（变异 M4）：空壳 repair 无测试。
+//
+// 契约要求 repair 的「修什么」有据可查：要么带 finding，要么显式承接一道
+// 失败的 verification/integration。把 finding 要求删掉（M4），电池一声不响，
+// 意味着「修了什么」可以空着交差。
+// ---------------------------------------------------------------------------
+
+test('gap 3: a shell repair (sourceTaskId only) is refused, naming both legitimate sources', () => {
+  const team = teamWithSource({ changedPaths: ['src/a.ts'] })
+  const result = validateCreateTask(team, {
+    kind: 'repair',
+    subject: 'repair-round-1',
+    objective: 'Fix what the review found',
+    sourceTaskId: 't1',
+    inScope: ['src/a.ts'],
+    acceptance: ['the finding is fixed'],
+    verify: ['pnpm test'],
+  })
+  assert.equal(result.ok, false, 'a repair that names nothing it fixes was accepted')
+  assert.match(String(result.error), /sourceFindingId/, `the refusal must name the missing finding: ${result.error}`)
+  assert.match(String(result.error), /sourceGateTaskId/, `the refusal must name the gate channel: ${result.error}`)
+})
+
+test('AC4: the pre-existing repair refusals still hold', () => {
+  const team = teamWithSource({ changedPaths: ['src/a.ts'] })
+  const base = {
+    kind: 'repair',
+    subject: 'repair-round-1',
+    objective: 'Fix it',
+    inScope: ['src/a.ts'],
+    acceptance: ['fixed'],
+    verify: ['pnpm test'],
+    sourceTaskId: 't1',
+    sourceFindingIds: ['F1'],
+  }
+  // A repair whose source is a verdict task (here: a review) creates a chain no
+  // review can ever judge.
+  const review = {
+    id: 't2', subject: 'review', status: 'failed', dependencies: ['t1'],
+    createdAt: 0, updatedAt: 0, attempt: 1, kind: 'review', round: 1,
+    assignee: 'reviewer', verdict: 'needs_revision', reviewedTaskId: 't1',
+    objective: 'Review', acceptance: ['no blockers'],
+    findings: [{ id: 'F1', severity: 'high', problem: 'p', requiredFix: 'fix' }],
+  }
+  const withReview = { ...team, tasks: [...team.tasks, review] }
+  const badSource = validateCreateTask(withReview, { ...base, sourceTaskId: 't2' })
+  assert.equal(badSource.ok, false)
+  assert.match(String(badSource.error), /invalid source/, badSource.error)
+
+  // A repair depending on a failed upstream can never be claimed.
+  const badDependency = validateCreateTask(withReview, { ...base, dependencies: ['t2'] })
+  assert.equal(badDependency.ok, false)
+  assert.match(String(badDependency.error), /must not depend on failed/, badDependency.error)
+
+  // rerun_checks: a verification with an empty verify chain has no command
+  // claims to re-run, so it is refused at creation instead of dead-locking.
+  const emptyVerify = validateCreateTask({ ...team, rerunChecks: true }, {
+    kind: 'verification',
+    subject: 'verify',
+    objective: 'Verify the revision',
+    inScope: ['src/a.ts'],
+    acceptance: ['commands pass'],
+    verify: [],
+  })
+  assert.equal(emptyVerify.ok, false)
+  assert.match(String(emptyVerify.error), /rerun_checks/, emptyVerify.error)
 })

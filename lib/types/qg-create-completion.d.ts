@@ -27,6 +27,8 @@ export interface CreateTaskInput {
     reviewedTaskId?: string;
     sourceTaskId?: string;
     sourceFindingIds?: string[];
+    /** Failed verification/integration gate a repair takes over (see TeamTask). */
+    sourceGateTaskId?: string;
     supersedes?: string[];
     coverageOf?: string[];
     resume?: boolean;
