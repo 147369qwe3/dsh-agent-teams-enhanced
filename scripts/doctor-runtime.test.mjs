@@ -22,6 +22,7 @@ import {
   collectRuntimeDoctor,
   diagnoseRuntime,
   formatDoctorReport,
+  readBuildCommit,
   readGitCommit,
   readMemberRoutes,
   registerDoctorTool,
@@ -90,7 +91,7 @@ test('a consistent install reports both paths, the stamp four values, the commit
   assert.equal(report.moduleRealPath, '/workspace/lib/doctor.js')
   assert.deepEqual(report.stamp, STAMP)
   assert.equal(report.gitCommit, 'c'.repeat(40))
-   assert.equal(report.outputDigest, STAMP.output)
+  assert.equal(report.outputDigest, STAMP.output)
   assert.equal(report.versionMatch, true)
   assert.deepEqual(report.routeDrift, [])
   assert.deepEqual(report.memberRoutes, [])
@@ -127,6 +128,22 @@ test('an unreadable state directory is reported without failing the report', () 
   const report = diagnoseRuntime(input({ stateReadable: false }))
   assert.deepEqual(report.stateDirectory, { path: '/workspace/.agent-teams-enhanced', readable: false, teamsRead: 0 })
   assert.equal(report.versionMatch, true)
+})
+
+// The report carries the sidecar value through unchanged, and the field is
+// always present: an input without it (an older caller) yields `null`, and an
+// invalid value is never echoed as a commit.
+test('the report carries buildCommit through and never reports undefined', () => {
+  const commit = 'a'.repeat(40)
+  assert.equal(diagnoseRuntime(input({ buildCommit: commit })).buildCommit, commit)
+
+  const absent = diagnoseRuntime(input())
+  assert.ok(Object.hasOwn(absent, 'buildCommit'), 'buildCommit must be a key of every report')
+  assert.equal(absent.buildCommit, null)
+
+  for (const value of [null, 'unknown', '', 'A'.repeat(40), 'a'.repeat(39)]) {
+    assert.equal(diagnoseRuntime(input({ buildCommit: value })).buildCommit, null, `${JSON.stringify(value)} must degrade to null`)
+  }
 })
 
 // Provider route drift: a configured expectation that a persisted member route
@@ -244,6 +261,38 @@ test('readGitCommit refuses a loose ref whose real path escapes gitDir', t => {
   assert.equal(readGitCommit(root), 'unknown')
 })
 
+// Reader 1b — the build-time commit sidecar. A valid value is reported
+// verbatim; a missing file, an empty file, and content that is not exactly one
+// 40-character lowercase commit id all degrade to `null` instead of a guess.
+test('readBuildCommit reports the recorded commit and rejects anything else', () => {
+  const commit = 'a'.repeat(40)
+
+  const recorded = fixture('build-commit')
+  put(recorded, 'source-commit.txt', `${commit}\n`)
+  assert.equal(readBuildCommit(recorded), commit)
+
+  // Installations built without git metadata carry no sidecar at all.
+  assert.equal(readBuildCommit(fixture('build-commit-absent')), null)
+
+  const empty = fixture('build-commit-empty')
+  put(empty, 'source-commit.txt', '')
+  assert.equal(readBuildCommit(empty), null)
+
+  const invalid = [
+    'a'.repeat(39), // truncated write
+    'a'.repeat(41), // extra character
+    'A'.repeat(40), // uppercase is not the recorded form
+    `${'a'.repeat(40)}\n${'b'.repeat(40)}\n`, // two ids
+    `commit ${'a'.repeat(40)}`, // prose, not an id
+    'unknown', // a placeholder must not become a commit
+  ]
+  for (const content of invalid) {
+    const root = fixture('build-commit-invalid')
+    put(root, 'source-commit.txt', content)
+    assert.equal(readBuildCommit(root), null, `content ${JSON.stringify(content)} must be rejected`)
+  }
+})
+
 // Reader 2 — member routes come from stored team files; a non-team directory
 // and a corrupt team file are skipped, and the readable count stays honest.
 test('readMemberRoutes reads stored members and skips non-team entries', () => {
@@ -290,6 +339,7 @@ test('collectRuntimeDoctor wires fixture git, stamp and persisted routes into on
   put(install, 'package.json', JSON.stringify({ version: stamp.version }))
   put(install, '.git/HEAD', 'ref: refs/heads/main\n')
   put(install, '.git/refs/heads/main', `${'1'.repeat(40)}\n`)
+  put(install, 'lib/source-commit.txt', `${'2'.repeat(40)}\n`)
   put(workspace, '.agent-teams-enhanced/team-a/team.json', JSON.stringify({
     members: [{ name: 'impl', provider: 'provider-a', model: 'model-a' }],
   }))
@@ -300,6 +350,7 @@ test('collectRuntimeDoctor wires fixture git, stamp and persisted routes into on
     expectedProvider: 'provider-b',
   })
   assert.equal(report.gitCommit, '1'.repeat(40))
+  assert.equal(report.buildCommit, '2'.repeat(40))
   assert.equal(report.packageVersion, stamp.version)
   assert.equal(report.versionMatch, true)
   assert.deepEqual(report.stamp, { version: stamp.version, builtAt: stamp.builtAt, source: stamp.source, output: stamp.output })
@@ -310,6 +361,41 @@ test('collectRuntimeDoctor wires fixture git, stamp and persisted routes into on
   assert.equal(report.stateDirectory.teamsRead, 1)
 })
 
+// The sidecar is looked up beside the loaded module: a copy whose directory has
+// no source-commit.txt reports null, even when the workspace root does have a
+// `.git` directory — the two provenance fields answer different questions.
+test('a module directory without a sidecar reports buildCommit null', () => {
+  const install = fixture('build-commit-install')
+  put(install, 'package.json', JSON.stringify({ version: '0.0.0-fixture' }))
+  put(install, '.git/HEAD', `${'3'.repeat(40)}\n`)
+  const workspace = fixture('build-commit-workspace')
+  const report = collectRuntimeDoctor({
+    modulePath: join(install, 'lib', 'doctor.js'),
+    workspace,
+    stateDir: '.agent-teams-enhanced',
+  })
+  assert.equal(report.gitCommit, '3'.repeat(40))
+  assert.equal(report.buildCommit, null)
+})
+
+// The shape the sidecar exists for: an installed copy that has the build-time
+// sidecar but no `.git` directory at all. `buildCommit` answers with the
+// recorded id while `gitCommit` degrades to `unknown` — neither value is
+// derived from the other, and the missing `.git` cannot suppress the sidecar.
+test('an install with a sidecar but no .git reports buildCommit and unknown gitCommit', () => {
+  const install = fixture('build-commit-no-git')
+  put(install, 'package.json', JSON.stringify({ version: '0.0.0-fixture' }))
+  put(install, 'lib/source-commit.txt', `${'4'.repeat(40)}\n`)
+  const workspace = fixture('build-commit-no-git-workspace')
+  const report = collectRuntimeDoctor({
+    modulePath: join(install, 'lib', 'doctor.js'),
+    workspace,
+    stateDir: '.agent-teams-enhanced',
+  })
+  assert.equal(report.buildCommit, '4'.repeat(40))
+  assert.equal(report.gitCommit, 'unknown')
+})
+
 // Real artifact: the compiled module reads its own package version and stamp,
 // and the report is the same shape a caller would receive from the tool.
 test('the compiled doctor reports the built artifact it was loaded from', () => {
@@ -317,10 +403,26 @@ test('the compiled doctor reports the built artifact it was loaded from', () => 
   assert.ok(report.modulePath.endsWith('/lib/doctor.js') || report.modulePath.endsWith('\\lib\\doctor.js'))
   assert.equal(report.packageVersion, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
   assert.equal(report.versionMatch, true)
-   assert.match(report.outputDigest, /^[0-9a-f]{64}$/u)
+  assert.match(report.outputDigest, /^[0-9a-f]{64}$/u)
   assert.equal(report.stateDirectory.readable, false)
+  // The real build writes the sidecar beside lib/doctor.js. This assertion
+  // checks "read with the same rule the implementation uses" by re-applying
+  // that rule (one 40-character lowercase id, else null) to the file. The
+  // rejection branches — empty, truncated, uppercase, two ids, prose, a
+  // placeholder — are covered by the `readBuildCommit` cases above; a value
+  // from the workspace `.git` can never satisfy them.
+  const sidecar = (() => {
+    try {
+      const value = readFileSync(new URL('../lib/source-commit.txt', import.meta.url), 'utf8').trim()
+      return /^[0-9a-f]{40}$/u.test(value) ? value : null
+    } catch {
+      return null
+    }
+  })()
+  assert.equal(report.buildCommit, sidecar)
   const rendered = JSON.parse(formatDoctorReport(report))
   assert.deepEqual(rendered, report)
+  assert.ok(Object.hasOwn(rendered, 'buildCommit'))
 })
 
 // Read-only by construction: diagnosing a real state tree creates no file,
@@ -388,7 +490,7 @@ test('the registered tool executes through the real tool runtime and unloads', a
     const report = JSON.parse(result.value.result)
     assert.ok(report.modulePath.endsWith('/lib/doctor.js') || report.modulePath.endsWith('\\lib\\doctor.js'))
     assert.equal(report.stateDirectory.path, join(workspace, '.agent-teams-enhanced'))
-     assert.equal(report.versionMatch, true)
+    assert.equal(report.versionMatch, true)
     assert.equal(typeof report.outputDigest, 'string')
     const stamp = JSON.parse(readFileSync(new URL('../lib/git-artifact-stamp.json', import.meta.url), 'utf8'))
     assert.deepEqual(report.stamp, {
@@ -402,6 +504,11 @@ test('the registered tool executes through the real tool runtime and unloads', a
       report.gitCommit === 'unknown' || /^[0-9a-f]{40}$/u.test(report.gitCommit),
       `gitCommit must be 'unknown' or a 40-character lowercase SHA, got ${JSON.stringify(report.gitCommit)}`,
     )
+    assert.ok(
+      report.buildCommit === null || /^[0-9a-f]{40}$/u.test(report.buildCommit),
+      `buildCommit must be null or a 40-character lowercase SHA, got ${JSON.stringify(report.buildCommit)}`,
+    )
+    assert.ok(Object.hasOwn(report, 'buildCommit'), 'buildCommit must be present in the tool output')
     assert.deepEqual(report.memberRoutes, [{ name: 'impl', provider: 'provider-a', model: 'model-a' }])
     assert.deepEqual(report.routeDrift, [{ name: 'impl', provider: 'provider-a', expectedProvider: 'provider-b' }])
     await plugin.dispose()

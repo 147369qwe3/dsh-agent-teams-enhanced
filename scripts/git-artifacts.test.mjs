@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { writeGitArtifactStamp, verifyGitArtifacts } from './git-artifacts.mjs'
@@ -14,6 +14,26 @@ function fixture(t) {
 }
 test('complete build matches its stamp and README changes do not invalidate it', t => {
   const { root, put } = fixture(t); writeGitArtifactStamp(root); put('README.md', 'new instructions'); assert.equal(verifyGitArtifacts(root).schema, 1)
+})
+test('build writes the resolved HEAD commit sidecar without a newline', t => {
+  const { root, put } = fixture(t)
+  const sha = '0123456789abcdef0123456789abcdef01234567'
+  put('.git/HEAD', 'ref: refs/heads/main\n')
+  put('.git/refs/heads/main', `${sha}\n`)
+
+  assert.doesNotThrow(() => writeGitArtifactStamp(root))
+  const sidecar = join(root, 'lib/source-commit.txt')
+  const contents = readFileSync(sidecar, 'utf8')
+  assert.equal(contents.length, 40)
+  assert.equal(contents, sha)
+  assert.equal(contents.endsWith('\n'), false)
+})
+test('unresolvable HEAD leaves an empty sidecar and build succeeds', t => {
+  const { root, put } = fixture(t)
+  put('.git/HEAD', 'ref: refs/heads/missing\n')
+
+  assert.doesNotThrow(() => writeGitArtifactStamp(root))
+  assert.equal(readFileSync(join(root, 'lib/source-commit.txt'), 'utf8'), '')
 })
 test('source changes require rebuilding', t => {
   const { root, put } = fixture(t); writeGitArtifactStamp(root); put('src/index.ts', 'changed'); assert.throws(() => verifyGitArtifacts(root), /stale or modified/)

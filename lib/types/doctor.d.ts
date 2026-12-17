@@ -8,7 +8,9 @@
  * processes, no network. Provenance limits are part of the answer: the stamp
  * `source`/`output` values are build-time digests, and `gitCommit` is read from
  * a workspace `.git` directory, so an installed copy without one says
- * `unknown` rather than guessing.
+ * `unknown` rather than guessing. `buildCommit` answers a different question:
+ * it is the commit id the build recorded in `lib/source-commit.txt`, or `null`
+ * when that sidecar is missing or invalid — never a value guessed from `.git`.
  */
 import { type BuildIdentity } from './build-identity.ts';
 import type { Context } from '@deepseek-ai/cordis';
@@ -26,6 +28,11 @@ export interface DoctorInput {
     readonly packageVersion: string;
     readonly identity: BuildIdentity;
     readonly gitCommit: string;
+    /**
+     * The build-time commit sidecar value. Optional so a report can be built from
+     * an older input shape; `undefined` is reported as `null`, never as itself.
+     */
+    readonly buildCommit?: string | null;
     readonly routes: readonly DoctorRoute[];
     readonly statePath: string;
     readonly stateReadable: boolean;
@@ -42,6 +49,13 @@ export interface DoctorReport {
         readonly output: string;
     };
     readonly gitCommit: string;
+    /**
+     * The commit id recorded next to the compiled module at build time, or
+     * `null` when the sidecar is missing, unreadable, or not exactly one
+     * 40-character lowercase commit id. Distinct from `gitCommit`: this value
+     * never comes from `.git` and never degrades to `unknown`.
+     */
+    readonly buildCommit: string | null;
     readonly packageVersion: string;
     readonly versionMatch: boolean;
     /** Digest of the compiled output file set, as recorded by stamp.output. */
@@ -67,6 +81,19 @@ export interface DoctorReport {
         teamsRead: number;
     };
 }
+/**
+ * The sidecar file `scripts/git-artifacts.mjs` writes next to the compiled
+ * module (so `lib/source-commit.txt` sits beside `lib/doctor.js`).
+ */
+export declare const BUILD_COMMIT_FILE = "source-commit.txt";
+/**
+ * Read the build-time commit recorded next to the compiled module. One file
+ * read and nothing else: no `.git`, no child process, no network. `null` for a
+ * missing/unreadable file or for content that is not exactly one commit id, so
+ * a truncated write, a hand edit, or a stale placeholder cannot become a
+ * reported commit.
+ */
+export declare function readBuildCommit(moduleDirectory: string): string | null;
 /**
  * Build the report. Pure: callers pass every observation in, so tests can feed
  * the four required shapes (consistent, version mismatch, missing stamp,

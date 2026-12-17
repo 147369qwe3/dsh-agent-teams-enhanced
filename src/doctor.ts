@@ -8,7 +8,9 @@
  * processes, no network. Provenance limits are part of the answer: the stamp
  * `source`/`output` values are build-time digests, and `gitCommit` is read from
  * a workspace `.git` directory, so an installed copy without one says
- * `unknown` rather than guessing.
+ * `unknown` rather than guessing. `buildCommit` answers a different question:
+ * it is the commit id the build recorded in `lib/source-commit.txt`, or `null`
+ * when that sidecar is missing or invalid — never a value guessed from `.git`.
  */
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
@@ -33,6 +35,11 @@ export interface DoctorInput {
   readonly packageVersion: string
   readonly identity: BuildIdentity
   readonly gitCommit: string
+  /**
+   * The build-time commit sidecar value. Optional so a report can be built from
+   * an older input shape; `undefined` is reported as `null`, never as itself.
+   */
+  readonly buildCommit?: string | null
   readonly routes: readonly DoctorRoute[]
   readonly statePath: string
   readonly stateReadable: boolean
@@ -50,6 +57,13 @@ export interface DoctorReport {
     readonly output: string
   }
   readonly gitCommit: string
+  /**
+   * The commit id recorded next to the compiled module at build time, or
+   * `null` when the sidecar is missing, unreadable, or not exactly one
+   * 40-character lowercase commit id. Distinct from `gitCommit`: this value
+   * never comes from `.git` and never degrades to `unknown`.
+   */
+  readonly buildCommit: string | null
   readonly packageVersion: string
   readonly versionMatch: boolean
   /** Digest of the compiled output file set, as recorded by stamp.output. */
@@ -67,6 +81,35 @@ export interface DoctorReport {
 /** `unknown` for every degraded field, matching `readBuildIdentity()`. */
 const UNKNOWN = 'unknown'
 
+/** A commit id as this plugin writes and reports it: lowercase, 40 characters. */
+const COMMIT_ID = /^[0-9a-f]{40}$/u
+
+/**
+ * The sidecar file `scripts/git-artifacts.mjs` writes next to the compiled
+ * module (so `lib/source-commit.txt` sits beside `lib/doctor.js`).
+ */
+export const BUILD_COMMIT_FILE = 'source-commit.txt'
+
+/** One commit id passes through; everything else is `null`, never a guess. */
+function normalizeBuildCommit(value: string | null | undefined): string | null {
+  return typeof value === 'string' && COMMIT_ID.test(value) ? value : null
+}
+
+/**
+ * Read the build-time commit recorded next to the compiled module. One file
+ * read and nothing else: no `.git`, no child process, no network. `null` for a
+ * missing/unreadable file or for content that is not exactly one commit id, so
+ * a truncated write, a hand edit, or a stale placeholder cannot become a
+ * reported commit.
+ */
+export function readBuildCommit(moduleDirectory: string): string | null {
+  try {
+    return normalizeBuildCommit(readFileSync(join(moduleDirectory, BUILD_COMMIT_FILE), 'utf8').trim())
+  } catch {
+    return null
+  }
+}
+
 /**
  * Build the report. Pure: callers pass every observation in, so tests can feed
  * the four required shapes (consistent, version mismatch, missing stamp,
@@ -83,6 +126,7 @@ export function diagnoseRuntime(input: DoctorInput): DoctorReport {
     moduleRealPath: input.moduleRealPath ?? input.modulePath,
     stamp: { version: stamp.version, builtAt: stamp.builtAt, source: stamp.source, output: stamp.output },
     gitCommit: input.gitCommit,
+    buildCommit: normalizeBuildCommit(input.buildCommit),
     packageVersion: input.packageVersion,
     // Exact string equality: `0.1.30.1` and `0.1.30.10` share a prefix, and a
     // stale copy is exactly the case that must not pass a loose comparison.
@@ -168,13 +212,13 @@ export function readGitCommit(packageRoot: string): string {
   try {
     const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim()
     const ref = /^ref:\s*(.+)$/u.exec(head)?.[1]
-    if (ref === undefined) return /^[0-9a-f]{40}$/u.test(head) ? head : UNKNOWN
+    if (ref === undefined) return COMMIT_ID.test(head) ? head : UNKNOWN
     // A ref is untrusted input that becomes a path: an illegal or escaping name
     // is `unknown`, never a guess, and never a read.
     const loose = resolveLooseRef(gitDir, ref)
     if (loose !== undefined) {
       const sha = readFileSync(loose, 'utf8').trim()
-      return /^[0-9a-f]{40}$/u.test(sha) ? sha : UNKNOWN
+      return COMMIT_ID.test(sha) ? sha : UNKNOWN
     }
     if (!isLegalRef(ref)) return UNKNOWN
     // Packed refs: `packed-refs` lists `<sha> <ref>` lines; the file's own
@@ -182,7 +226,7 @@ export function readGitCommit(packageRoot: string): string {
     const packed = readFileSync(join(gitDir, 'packed-refs'), 'utf8')
     for (const line of packed.split('\n')) {
       const parts = line.trim().split(/\s+/u)
-      if (parts.length === 2 && parts[1] === ref && /^[0-9a-f]{40}$/u.test(parts[0]!)) return parts[0]!
+      if (parts.length === 2 && parts[1] === ref && COMMIT_ID.test(parts[0]!)) return parts[0]!
     }
     return UNKNOWN
   } catch {
@@ -278,6 +322,9 @@ export function collectRuntimeDoctor(options: DoctorOptions = {}): DoctorReport 
     packageVersion,
     identity: readBuildIdentity(),
     gitCommit: readGitCommit(packageRoot),
+    // The sidecar travels with the compiled output, so its directory — not the
+    // package root, which a test fixture may point anywhere — is the location.
+    buildCommit: readBuildCommit(dirname(moduleRealPath)),
     routes: routes.map(route =>
       options.expectedProvider === undefined ? route : { ...route, expectedProvider: options.expectedProvider }),
     statePath,
@@ -306,7 +353,7 @@ export function registerDoctorTool({ ctx, config }: {
   ctx.tools.register(defineTool({
     name: 'agent_teams_doctor',
     description:
-       'Read-only runtime self-check for this plugin. Answers: which module path is actually loaded (with its real path, so a junction or stale profile copy shows up), the build stamp values (version/builtAt/source/output digests), the workspace git commit, whether the stamp version exactly equals the nearby package.json version, the compiled output file-set digest recorded in stamp.output, member provider route drift, and whether the team state directory is readable. Reads files only: no writes, no child processes, no network. Call it before blaming code that "should" be running.',
+       'Read-only runtime self-check for this plugin. Answers: which module path is actually loaded (with its real path, so a junction or stale profile copy shows up), the build stamp values (version/builtAt/source/output digests), the build-time commit recorded in lib/source-commit.txt (null when absent or invalid) next to the workspace git commit read from .git (unknown when absent), whether the stamp version exactly equals the nearby package.json version, the compiled output file-set digest recorded in stamp.output, member provider route drift, and whether the team state directory is readable. Reads files only: no writes, no child processes, no network. Call it before blaming code that "should" be running.',
     parameters: {},
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'string', required: true } } },
