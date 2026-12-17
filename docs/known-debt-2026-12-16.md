@@ -123,3 +123,28 @@ t2 是失败的验证任务，其后从未登记修复任务，因此这条阻�
 **结论（2026-12-16 23:43，使用者选定方案 A）**：不重开评审轮，本条按已知债务登记，不再追溯。
 
 同时划清证据边界：重开一轮唯一还能拿到的价值是「独立方对当前字节的只读复核」，这个证据本文件**不声称具备**。守卫红灯的实测（`%TEMP%` 副本在 `README.md` 末尾追加 `EF BF BD` → 真实 CLI 打印 `README encoding check failed: README.md contains 1 U+FFFD replacement character(s)` 并 exit 1）是主控自证，未经第三方复核；真实树 `node scripts/readme-version.mjs` exit 0、打印 `README version references match 0.1.30-enhanced.27`。
+
+---
+
+# 追加 2026-12-17：失败实现任务留下的评审任务会把整张计划锁死
+
+团队：`doctor-build-commit`（已归档到 `.agent-teams/archive/`）。触发场景：一个 `kind=implementation` 任务（t7）在成员模型侧遇到 provider 403 `insufficient balance` 而失败，插件按规则自动为它配了一条评审任务（t8，`reviewedTaskId=t7`）。
+
+## 现象
+
+1. **失败的实现任务不可重派**：`agent_teams_reassign_task` 返回 `failed task t7 is immutable and cannot be reassigned; open a new round instead`。正确路径是新建一轮并带 `supersedes`（本轮建了 t9 实现 + t10 评审，两者都正常完成）。
+2. **t8 变成不可执行的孤儿**：它的 `reviewedTaskId` 锁在失败的 t7 上，`reviewedTaskId` 没有编辑入口，因此 t8 永远无法开始，`canDeclareDelivery` 报 `t8: review must not depend on failed task "t7"`。
+3. **更严重：此后任何 `edit_plan` 都被整体拒绝**。即使编辑内容与 t8 无关（例如只把 t4 的依赖从 `t2,t6,t8` 改成 `t6,t10,t11`），返回的仍是 `t8: review must not depend on failed task "t7"`；尝试给 t8 补依赖（`t7,t9`、单 `t9`）分别得到 `review must not depend on failed task` 与 `review must depend on reviewed task t7 (directly or transitively)`。两条约束互斥，**t8 没有任何合法状态可达到**。
+4. 运行中的团队又禁止删除任务（`a running team only permits update_task edits to pending, never-started tasks`），所以唯一出路是归档整团重开。
+
+## 与已记录死锁的关系
+
+`fix-2026-12-07-gate-deadlocks.md` 处理的是评审链/依赖图的另两类死锁；本条是新的一种：**失败态实现 + 自动配对评审**。共同点是账本进入「所有合法转移都被拒绝」的状态。
+
+## 影响
+
+只影响账本，不影响插件运行时代码：本轮的实际交付（`buildCommit` 与 sidecar）不依赖 t8，`pnpm verify` 953 用例全绿，结论由 t6/t10 两条通过的评审支撑。代价是这张计划无法再编辑，t2/t4 也只能连同整团一起放弃。
+
+## 若要修（未做）
+
+候选修法：`edit_plan` 的校验应当按被编辑的任务局部校验，而不是把整张图当作待提交的新契约；另外允许「评审对象已失败」时把评审任务自动转成 `superseded`/`cancelled`，而不是让它永久 pending。
