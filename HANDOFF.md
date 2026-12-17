@@ -81,3 +81,24 @@
 **故意留着的两件事，不是遗漏**：`readme-utf8-corruption` 缺 `resolves` 边（跨团不认，`src/qg-findings.ts:127/163-172`）；独立第三方对当前字节的只读复核没有做，known-debt 里已标注守护红灯实测属主控自证。
 
 **下次开工从「现在到哪了」读起**。若这份文件被改写而你觉得描述和现实对不上，先跑 `git log -1` 和 `git status --short`，以仓库为准，不以本文为准。
+
+## 关账：gate-hardening（2026-12-17）
+
+这一团（bug A 承接通道 / 运行期 doctor / 弱断言硬化 / 原则对照）在代码层收敛，记录层按选项 B 收口。
+
+**独立终审（只读，另一模型，未改文件）**：对当前字节 `22cf267` 逐条复核六条历史 finding，全部 PASS → CLOSED。
+
+- `R1` `src/doctor.ts:267-273` 只在 `readdirSync` 成功后才判 readable；fixture `scripts/doctor-runtime.test.mjs:270-280`。
+- `R2` 收集层 `:302-308` + 真实工具层 `:388-406` 都锁定 gitCommit / stamp 四值 / versionMatch / memberRoutes / routeDrift。
+- `R3` 全仓无 `stampSha256`，`outputDigest` 见 `src/doctor.ts:56,90`、`docs/doctor.md:11`、工具描述 `src/doctor.ts:309`。
+- `T10-R2-1` `isLegalRef` `:109-125` + `resolveLooseRef` `:144-163` 双 containment + `readGitCommit` `:166-190`；测试 `:176-193`（越界不读）、`:197-227`（19 种非法 ref）。
+- `R3-1` `:401-404` 接受 `'unknown'` 或 40 位小写 hex，其他值拒。
+- `T16-R2-TOOL-STAMP` `:393-399` 对 `lib/git-artifact-stamp.json` 四字段 deepEqual，`:400` `outputDigest === stamp.output`。
+
+**干净窗口复验**（无并发 build）：`pnpm build` exit 0、`pnpm verify` exit 0、`node --test scripts/doctor-runtime.test.mjs` 15 tests / 14 pass / 0 fail / 1 skip、`node scripts/lifecycle-verify.mjs` exit 0。
+
+**仍然弱的断言**（复核者点名，不算关闭）：ENOTDIR fixture 无法区分 `readdirSync` 与 `isDirectory()`（旧实现同样回 false）；`R3-1` 的 `unknown` 分支没有「无 .git」前提，退化实现仍绿；symlink containment 用例在本机两个 Windows 账号都被 skip；`stamp.source` 只校验 64-hex；快照函数只记文件、新建空目录抓不到。
+
+**未验证**：doctor 工具在真实 DSH 会话里加载后的行为、浏览器 UI 徽章。
+
+**同轮新增**：轮数上限从硬墙改软上限（`22cf267`），`reviewPolicy.autoExtendRounds` 默认 3，达到 `codeMaxRounds` 后继续开轮而不是直接 `escalated` 停摆。
