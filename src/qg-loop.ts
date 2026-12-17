@@ -191,12 +191,13 @@ export function describeQualityLoop(team: TeamState, audit: DeliveryAudit = {}):
   }
   if (team.escalated === true) {
     const unresolved = unresolvedGates(team)
+    const idle = team.tasks.some((item) => OPEN_STATUSES.includes(item.status)) ? '' : ' No task is dispatchable right now: the scheduler is parked until this is resolved.'
     return {
       state: 'escalated',
       halted: false,
       escalated: true,
       deliverable: false,
-      summary: `Automatic review/repair loop hit its ceiling. The team is still running; do not treat this as halt. Escalate to the user instead of inventing another needs_revision cycle.${unresolved.length === 0 ? '' : ` Genuinely unresolved gates: ${unresolved.map((item) => `${item.id} (${taskKindOf(item)})`).join(', ')}; any failed gate not listed here already has a follow-up repair.`}`,
+      summary: `Automatic review/repair loop hit its hard ceiling. This is not halt: either raise reviewPolicy.autoExtendRounds / codeMaxRounds and resume the loop, or fix the remaining gate by hand and record the evidence.${idle}${unresolved.length === 0 ? '' : ` Genuinely unresolved gates: ${unresolved.map((item) => `${item.id} (${taskKindOf(item)})`).join(', ')}; any failed gate not listed here already has a follow-up repair.`}`,
       warnings,
     }
   }
@@ -216,4 +217,3 @@ export function describeQualityLoop(team: TeamState, audit: DeliveryAudit = {}):
 export { QUALITY_KINDS, WRITE_KINDS }
 
 /** Persisted evidence must remain loadable after process restart. */
-

@@ -543,6 +543,10 @@ console.log('quality-gates TDD — D. auto loop')
   )
 }
 
+// The configured ceiling is a warning line, not a wall: a chain that reaches it
+// keeps converging into an explicit "extended" round, and only the hard ceiling
+// (codeMaxRounds + autoExtendRounds) stops the loop. Stopping at the soft
+// ceiling used to leave the team idle with nothing dispatchable — a silent hang.
 {
   const source = task({ id: 't1', assignee: 'implementer', status: 'completed', round: 3, ...implContract() })
   const review = task({
@@ -556,12 +560,36 @@ console.log('quality-gates TDD — D. auto loop')
     ...reviewContract(),
   })
   const planned = api.planQualityFollowUp?.(
-    team({ tasks: [source, review], taskSeq: 2, reviewPolicy: { codeMaxRounds: 3 } }),
+    team({ tasks: [source, review], taskSeq: 2, reviewPolicy: { codeMaxRounds: 3, autoExtendRounds: 3 } }),
+    review,
+  )
+  const created = planned?.created ?? planned?.tasks ?? []
+  const repair = created.find((item) => item.kind === 'repair')
+  check(
+    'tdd.loop.soft-ceiling-extends-instead-of-stopping',
+    planned?.escalated !== true && repair?.round === 4 && /extends beyond the configured ceiling/u.test(repair?.objective ?? ''),
+  )
+}
+
+{
+  const source = task({ id: 't1', assignee: 'implementer', status: 'completed', round: 6, ...implContract() })
+  const review = task({
+    id: 't2',
+    assignee: 'reviewer',
+    status: 'failed',
+    verdict: 'needs_revision',
+    round: 6,
+    reviewedTaskId: 't1',
+    findings: [{ id: 'C-001', severity: 'high', problem: 'still broken', requiredFix: 'fix' }],
+    ...reviewContract(),
+  })
+  const planned = api.planQualityFollowUp?.(
+    team({ tasks: [source, review], taskSeq: 2, reviewPolicy: { codeMaxRounds: 3, autoExtendRounds: 3 } }),
     review,
   )
   const created = planned?.created ?? planned?.tasks ?? []
   check(
-    'tdd.loop.stops-at-max-review-rounds',
+    'tdd.loop.stops-at-hard-review-ceiling',
     created.length === 0 && (planned?.escalated === true || planned?.status === 'escalated'),
   )
 }

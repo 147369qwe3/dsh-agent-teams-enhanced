@@ -7,7 +7,7 @@ export { taskKindOf, isQualityKind, isVerdictKind, isTaskKind, isReviewVerdict, 
 export { normalizeWorkspacePath, pathMatchesScope, isDefaultExcludedPath, classifyChangedPath, collectChangedPaths, inScopeOverlap, normalizeRerunDir, isDocumentationPath, isVersionMetadataPath, isGeneratedPath, isSemanticPath } from './qg-paths.ts';
 export type { PathClassification } from './qg-paths.ts';
 export { parseScopeEntry, classifyScopePath } from './qg-paths.ts';
-export { resolveReviewPolicy, isReviewPolicy, reviewEligibilityError, reviewChainDead, reviewBlocker, reviewedTargetOf, repairCoversDependency, pendingWriteDependencies } from './qg-review-chain.ts';
+export { DEFAULT_REVIEW_POLICY, resolveReviewPolicy, isReviewPolicy, reviewEligibilityError, reviewChainDead, reviewBlocker, reviewedTargetOf, repairCoversDependency, pendingWriteDependencies } from './qg-review-chain.ts';
 export { validateCreateTask, taskEvidenceError, evaluateQualityCompletion } from './qg-create-completion.ts';
 export type { CreateTaskInput, ValidateCreateTaskResult, QualityCompletionUpdate, QualityCompletionResult } from './qg-create-completion.ts';
 export { repairScopeFromRevision, findingDerivedPaths, citedOutsideScope, excludedFindingsOf, stripLineAnchors } from './qg-findings.ts';

@@ -3,6 +3,8 @@
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
 import { type RepairScopeBasis, type TaskKind, type TeamState, type TeamTask } from './types.ts';
+/** An explicit zero keeps legacy callers/tests able to request the old hard stop. */
+export declare const DEFAULT_AUTO_EXTEND_ROUNDS: number;
 export interface PlannedFollowUpTask {
     id?: string;
     kind: TaskKind;

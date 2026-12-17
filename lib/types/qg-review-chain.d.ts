@@ -3,7 +3,7 @@
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
 import { type ReviewPolicy, type TeamState, type TeamTask } from './types.ts';
-declare const DEFAULT_REVIEW_POLICY: Required<Pick<ReviewPolicy, 'requirementsMinRounds' | 'requirementsMaxRounds' | 'codeMaxRounds' | 'maxRepairAttempts'>>;
+export declare const DEFAULT_REVIEW_POLICY: Required<Pick<ReviewPolicy, 'requirementsMinRounds' | 'requirementsMaxRounds' | 'codeMaxRounds' | 'autoExtendRounds' | 'maxRepairAttempts'>>;
 export declare function resolveReviewPolicy(policy: ReviewPolicy | undefined): Required<typeof DEFAULT_REVIEW_POLICY> & ReviewPolicy;
 export declare function isReviewPolicy(value: unknown): value is ReviewPolicy;
 /** Normalize a workspace-relative POSIX path. `undefined` means illegal. */

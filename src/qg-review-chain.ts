@@ -13,13 +13,14 @@ import {
 import { WRITE_KINDS, taskKindOf } from './qg-kinds.ts'
 import { dependencyClosureContains, dependencyClosureIds, isRecord } from './qg-shared.ts'
 
-const DEFAULT_REVIEW_POLICY: Required<Pick<
+export const DEFAULT_REVIEW_POLICY: Required<Pick<
   ReviewPolicy,
-  'requirementsMinRounds' | 'requirementsMaxRounds' | 'codeMaxRounds' | 'maxRepairAttempts'
+  'requirementsMinRounds' | 'requirementsMaxRounds' | 'codeMaxRounds' | 'autoExtendRounds' | 'maxRepairAttempts'
 >> = {
   requirementsMinRounds: 1,
   requirementsMaxRounds: 4,
   codeMaxRounds: 3,
+  autoExtendRounds: 3,
   maxRepairAttempts: 2,
 }
 
@@ -30,6 +31,7 @@ export function resolveReviewPolicy(policy: ReviewPolicy | undefined): Required<
     requirementsMinRounds: policy?.requirementsMinRounds ?? DEFAULT_REVIEW_POLICY.requirementsMinRounds,
     requirementsMaxRounds: policy?.requirementsMaxRounds ?? DEFAULT_REVIEW_POLICY.requirementsMaxRounds,
     codeMaxRounds: policy?.codeMaxRounds ?? DEFAULT_REVIEW_POLICY.codeMaxRounds,
+    autoExtendRounds: policy?.autoExtendRounds ?? DEFAULT_REVIEW_POLICY.autoExtendRounds,
     maxRepairAttempts: policy?.maxRepairAttempts ?? DEFAULT_REVIEW_POLICY.maxRepairAttempts,
   }
 }
@@ -43,6 +45,8 @@ export function isReviewPolicy(value: unknown): value is ReviewPolicy {
     if (item === undefined) continue
     if (!Number.isSafeInteger(item) || (item as number) < 1) return false
   }
+  const extension = value['autoExtendRounds']
+  if (extension !== undefined && (!Number.isSafeInteger(extension) || (extension as number) < 0)) return false
   const min = (value['requirementsMinRounds'] as number | undefined) ?? DEFAULT_REVIEW_POLICY.requirementsMinRounds
   const max = (value['requirementsMaxRounds'] as number | undefined) ?? DEFAULT_REVIEW_POLICY.requirementsMaxRounds
   if (min > max) return false
@@ -434,4 +438,3 @@ export function supersedes(team: TeamState, candidate: TeamTask, prior: TeamTask
 }
 
 /** Paths whose current bytes decide whether recorded verdicts and orders hold. */
-

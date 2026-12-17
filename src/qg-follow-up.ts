@@ -15,8 +15,11 @@ import { DEFAULT_REVIEW_OBJECTIVE, sanitizeReviewAcceptance, sanitizeReviewObjec
 import { citedOutsideScope, excludedFindingsOf, repairScopeFromRevision, stripLineAnchors, unresolvedFindings } from './qg-findings.ts'
 import { OPEN_FOLLOW_UP_STATUSES, taskKindOf } from './qg-kinds.ts'
 import { inScopeOverlap } from './qg-paths.ts'
-import { resolveReviewPolicy, reviewEligibilityError, reviewedTargetOf } from './qg-review-chain.ts'
+import { DEFAULT_REVIEW_POLICY, resolveReviewPolicy, reviewEligibilityError, reviewedTargetOf } from './qg-review-chain.ts'
 import { findingKey } from './qg-shared.ts'
+
+/** An explicit zero keeps legacy callers/tests able to request the old hard stop. */
+export const DEFAULT_AUTO_EXTEND_ROUNDS = DEFAULT_REVIEW_POLICY.autoExtendRounds
 
 export interface PlannedFollowUpTask {
   id?: string
@@ -192,7 +195,17 @@ export function planQualityFollowUp(
   const currentRound = closed.round ?? 1
   const nextRound = currentRound + 1
   const maxRounds = kind === 'requirements' ? policy.requirementsMaxRounds : policy.codeMaxRounds
-  if (nextRound > maxRounds) return escalate(`${closed.id} reached the ${kind} round ceiling (${maxRounds}); the loop cannot open round ${nextRound}`)
+  // The ceiling is a warning line, not a wall: stopping exactly at it leaves the
+  // team idle with nothing dispatchable, which is indistinguishable from a hang.
+  // The loop may open `autoExtendRounds` extra rounds past it before it needs a
+  // human, and each extended round says so in its contract.
+  const hardMax = maxRounds + policy.autoExtendRounds
+  if (nextRound > hardMax) {
+    return escalate(`${closed.id} reached the ${kind} round ceiling (${maxRounds}, extended by ${policy.autoExtendRounds}); the loop cannot open round ${nextRound}`)
+  }
+  const extensionNote = nextRound > maxRounds
+    ? ` Round ${nextRound} extends beyond the configured ceiling of ${maxRounds} (autoExtendRounds=${policy.autoExtendRounds}); keep the contract tight and name any finding you cannot close instead of re-raising it.`
+    : ''
 
   if (kind === 'requirements') {
     const next: PlannedFollowUpTask = {
@@ -201,7 +214,7 @@ export function planQualityFollowUp(
       assignee: closed.assignee,
       dependencies: [],
       round: nextRound,
-      objective: sanitizeReviewObjective(closed.objective, 'Converge remaining open questions'),
+      objective: `${sanitizeReviewObjective(closed.objective, 'Converge remaining open questions')}${extensionNote}`,
       acceptance: sanitizeReviewAcceptance(unresolvedFindings(closed).map((finding) => finding.requiredFix)),
     }
     return { created: [next], tasks: [next] }
@@ -252,7 +265,7 @@ export function planQualityFollowUp(
   // `dependencies` entry, because a failed task never reaches `completed` and
   // `unsatisfiedDependencies` would then make this repair unclaimable forever.
   const repairDependencies = [sourceId]
-  const objective = source?.objective ?? closed.objective ?? `Fix findings from ${sourceId}`
+  const objective = `${source?.objective ?? closed.objective ?? `Fix findings from ${sourceId}`}${extensionNote}`
   const outOfScope = withoutScopeConflicts(source?.outOfScope, repairScope.scope)
   const acceptance = repairable.length > 0
     ? repairable.map((finding) => stripLineAnchors(finding.requiredFix))
@@ -353,4 +366,3 @@ export function buildCoverageMatrix(goalItems: readonly string[], tasks: readonl
 /* ------------------------------------------------------------------------ *
  * Content-bound verdicts (issue #161) and generated work orders (issue #174) *
  * ------------------------------------------------------------------------ */
-

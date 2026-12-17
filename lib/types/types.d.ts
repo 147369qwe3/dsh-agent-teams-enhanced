@@ -153,6 +153,14 @@ export interface ReviewPolicy {
     requirementsMinRounds?: number;
     requirementsMaxRounds?: number;
     codeMaxRounds?: number;
+    /**
+     * Extra rounds the automatic repair/review loop may open past the configured
+     * ceiling before it escalates to the human. A ceiling that stops the team
+     * mid-chain leaves it idle with nothing to dispatch, which reads as a hang;
+     * the extension keeps the loop converging and makes the hard stop the last
+     * resort instead of the default. `0` restores the old hard-ceiling behavior.
+     */
+    autoExtendRounds?: number;
     maxRepairAttempts?: number;
     requiredReviewers?: string[];
 }

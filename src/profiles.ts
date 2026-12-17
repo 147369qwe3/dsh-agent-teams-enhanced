@@ -19,7 +19,7 @@ export const MAX_PROFILE_TASKS = 32
 export const PROFILE_PROTOCOL_PROMPT_LIMIT = 240
 
 const PROFILE_KEYS = ['description', 'protocol', 'executionPrompt', 'fallback', 'members', 'tasks', 'taskPlanning', 'reviewPolicy'] as const
-const REVIEW_POLICY_KEYS = ['requirementsMinRounds', 'requirementsMaxRounds', 'codeMaxRounds', 'maxRepairAttempts', 'requiredReviewers'] as const
+const REVIEW_POLICY_KEYS = ['requirementsMinRounds', 'requirementsMaxRounds', 'codeMaxRounds', 'autoExtendRounds', 'maxRepairAttempts', 'requiredReviewers'] as const
 const MEMBER_KEYS = ['name', 'role', 'provider', 'model', 'reasoning_effort', 'executionPrompt', 'fallback', 'tool_policy', 'expert', 'worktree'] as const
 const FALLBACK_KEYS = ['provider', 'model'] as const
 const TASK_KEYS = ['id', 'subject', 'description', 'assignee', 'dependencies'] as const
@@ -423,6 +423,7 @@ function normalizeReviewPolicy(value: unknown, path: string): import('./types.ts
   const requirementsMinRounds = optionalPositiveInt(raw['requirementsMinRounds'], `${path}.requirementsMinRounds`)
   const requirementsMaxRounds = optionalPositiveInt(raw['requirementsMaxRounds'], `${path}.requirementsMaxRounds`)
   const codeMaxRounds = optionalPositiveInt(raw['codeMaxRounds'], `${path}.codeMaxRounds`)
+  const autoExtendRounds = optionalNonNegativeInt(raw['autoExtendRounds'], `${path}.autoExtendRounds`)
   const maxRepairAttempts = optionalPositiveInt(raw['maxRepairAttempts'], `${path}.maxRepairAttempts`)
   if (
     requirementsMinRounds !== undefined
@@ -447,9 +448,16 @@ function normalizeReviewPolicy(value: unknown, path: string): import('./types.ts
     requirementsMinRounds,
     requirementsMaxRounds,
     codeMaxRounds,
+    autoExtendRounds,
     maxRepairAttempts,
     requiredReviewers,
   })
+}
+
+function optionalNonNegativeInt(value: unknown, path: string): number | undefined {
+  if (value === undefined) return undefined
+  if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error(`${path} must be a non-negative integer`)
+  return value as number
 }
 
 function optionalPositiveInt(value: unknown, path: string): number | undefined {

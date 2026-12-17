@@ -308,6 +308,7 @@ interface ReviewPolicy {
   requirementsMinRounds?: number // 默认 1
   requirementsMaxRounds?: number // 默认 4
   codeMaxRounds?: number         // 默认 3
+  autoExtendRounds?: number      // 默认 3；软上限，超过 codeMaxRounds 后允许再开几轮，0 = 旧行为（到顶即停）
   maxRepairAttempts?: number     // 默认 2
   requiredReviewers?: string[]   // 例如 ['correctness', 'security', 'scope']
 }
@@ -327,10 +328,23 @@ interface TeamProfileConfig {
 
 配置校验：
 
-- 所有轮数必须是正整数。
+- 所有轮数必须是正整数；`autoExtendRounds` 是唯一的例外（允许 `0`，表示关掉软上限、回到「到顶即停」）。
 - `min <= max`。
 - `requiredReviewers` 只能是已知角色别名或成员名。
 - 未知字段继续按现有 profile allowlist 拒绝。
+
+### 5.3.1 软上限：为什么轮数上限不再直接停机
+
+`codeMaxRounds` / `requirementsMaxRounds` 原本是硬墙：第 `max + 1` 轮直接 `escalated`。实测代价是团队**静默停摆** —— `escalated` 会关掉调度器（`scheduler-selection.ts:36`、`scheduler.ts:793`），成员全部 idle、没有任何任务可认领，界面上就是「进行中 0 / 等待依赖 N」，人只能干等着发现出了事。
+
+现在的语义分两层：
+
+1. **软上限**：`nextRound > maxRounds` 时继续开轮，但在生成的合同里写明「本轮超出配置上限」并要求「关不掉的发现直接说明，不要复述」；
+2. **硬上限**：`nextRound > maxRounds + autoExtendRounds` 才 `escalated`，reason 同时报两个数字。
+
+默认 `autoExtendRounds = 3`（3 轮上限 → 实际可跑到第 6 轮），`0` 恢复旧行为。想彻底不设限，把 `codeMaxRounds` 配大即可，`autoExtendRounds` 只是让默认值不再那么早停。
+
+回归测试：`scripts/quality-gates-auto-extend.test.mjs`（4 例：软上限仍开 repair、硬上限才 escalate、`0` 恢复硬墙、默认值）。
 
 ### 5.4 持久化校验
 
