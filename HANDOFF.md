@@ -24,6 +24,7 @@
 - review 任务依赖 failed 任务 → 拒；review 缺 `objective` → 拒。
 - `agent_teams_status` 在无团队时直接报错 → 建一个空探针团队就能看到首部。
 - push 偶发 `Connection was reset` → 循环重试第 1 次就成功。
+- push 也会 `Connection timed out after … milliseconds`（exit 128，单次能挂两分多钟）→ 同一条重试循环第 2 次通过。所以推之前别用单次 `git push`，直接写 `for ($i=1; $i-le 4; $i++)` 的循环、失败 `Start-Sleep 5`，并打印 `$LASTEXITCODE`；只看退出码不看输出会白等一轮（输出走 stderr，`*>&1` 才抓得到）。
 - 指望 `pnpm verify` 抓出 README 编码坏 → 抓不到（`readFileSync(...,'utf8')` 不抛，只换 U+FFFD）→ 已由 `decodeUtf8Strict()` 补上。
 - **别信交接里「`src/tool-status.ts` 渲染没做」**：渲染早在 `src/tools-profile.ts:298-304` 实现，缺的只是断言；照字面重写会造重复实现。核对顺序应是先 `grep dispatch_failure scripts/`，再 `git log -S` 定位实现。
 - 只做 `TextDecoder(...,{fatal:true})` 不够：已被替换成 `EF BF BD` 的文件仍是**合法 UTF-8**，fatal 模式不抛 → 必须再断言 U+FFFD 计数为 0。两种坏法各需一道。
