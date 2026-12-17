@@ -1,65 +1,53 @@
 # 任务目标
 
-在 `D:\dsh开发\agent-teams-plugin`（`@michengai/dsh-agent-teams-enhanced` 插件）把 `.27` 之后的三条尾巴收掉：README 的 UTF-8 硬校验、运行态指纹账本 4 条 finding 的处置记录、派发失败在状态文本里的回归覆盖；然后 build + verify + `sync:candidate`，让 candidate 副本与源码同源，等使用者重启 DSH 验证运行态。
+在 `D:\dsh开发\agent-teams-plugin`（`@local/dsh-agent-teams-enhanced`，版本 `0.1.30-enhanced.27`）收掉四件事：**bug A**（`repair` 能用 `sourceGateTaskId` 承接 failed 的 verification/integration）、**运行期自检 `agent_teams_doctor`**、**两条弱断言硬化**、**自动评审到轮次上限直接停机**；并把「重启才生效」这件事从「靠记得手动同步」变成「同步检查按字节说话」。
 
 # 已完成
 
-- **派发三修（commit `c8b31dc`）**：`src/scheduler.ts` 的派发失败不再静默回滚（写入 `member.lastDispatchFailure` 并在状态里显示）；`src/tool-create-task.ts` / `src/tool-amend-task.ts` 拒绝纯目录型 `inScope`；`src/scope-preview.ts` 支持按目录展开。
-- **运行态指纹（commit `33eaca7`）**：`src/build-identity.ts` 运行期从 `.js` 同目录读回构建标识；`scripts/git-artifacts.mjs` 构建期写入 `lib/git-artifact-stamp.json` 并显式比较 `stamp.version` 与 `package.json.version`；`src/tools-profile.ts` 在标题行之下渲染 `Build: ...`；`src/tool-status.ts` 的 JSON 增加 `build` 四字段。
-- **徽章守卫（commit `53f187a`）**：`findShieldVersionBadges()` 纳入 `checkReadmeVersions()`；两份 README 徽章对齐 `0.1.30--enhanced.27`。
-- **编码事故已修复（commit `53f187a`）**：`git checkout HEAD --` 恢复后用 `fs` 以 utf8 只替换徽章串；复核两文件合法 UTF-8、U+FFFD=0、行数 297/234。
-- **UTF-8 硬校验（本轮）**：`scripts/readme-version.mjs` 新增 `decodeUtf8Strict()`——`new TextDecoder('utf-8',{fatal:true})` 解码，非法字节抛错，再断言无 U+FFFD（已经丢掉字符的文件仍是合法 UTF-8，fatal 模式抓不到）；CLI 读取两份 README 改走它，失败打印 `README encoding check failed: ...` 并 exit 1。`scripts/readme-version.test.mjs` 加一条用例（合法中文、非法字节 `8b 8a`、字面 U+FFFD 三种），`readme-version` 12/12。
-- **守卫红灯已实测（本轮，`%TEMP%` 副本）**：把 `rv-guard` 副本的 `README.md` 追加 `EF BF BD` 后跑真实 CLI，输出 `README encoding check failed: README.md contains 1 U+FFFD replacement character(s) ...`、exit 1；副本已删除，真实工作树未碰。真实树 CLI exit 0、打印 `README version references match 0.1.30-enhanced.27`。
-- **known-debt 处置（本轮）**：`docs/known-debt-2026-12-16.md` 追加「附记：`runtime-fingerprint` 账本 4 条 finding 的处置」，依据 `.agent-teams/archive/runtime-fingerprint/finding-dispositions.jsonl`（8 行）：F1（外部写 stamp）、F2（mtime 口径）、`readme-utf8-corruption`（`53f187a` 修复 + t10 复核，账本内无 `resolves` 边）、`build-version-guard-not-enforced`（误报，t8 已 resolved）。
-- **派发失败渲染覆盖（本轮）**：文本渲染**先前已存在**于 `src/tools-profile.ts:298-304`（commit `b461262`，契约 `dispatch refused: <reason>`，与 `start failed` 分开），本轮只补回归用例：`scripts/member-delivery-recovery.test.mjs` 加一条断言「有拒绝的行打印 `dispatch refused`、无拒绝的行不出现该串」，10/10 通过。**未改 `src/`。**
-- **构建与验证（本轮）**：`clean-build` + `tsc -p tsconfig.json` + `tsc -p tsconfig.client.json` 均 exit 0；`tsdown` exit 0（`lib/client.js` 273.47 kB）；`git-artifacts.mjs --write` 后 `node scripts/git-artifacts.mjs` 打印 `Git artifacts match source and build settings.`；**`pnpm verify` exit 0**（整链，末三项 `verify:git-artifact` / `sync-candidate` 4/4 / `build-identity` 4/4 全绿）；`pnpm sync:candidate` exit 0（`0.1.30-enhanced.27 -> 0.1.30-enhanced.27`，294 files，旧版备份到 `package.bak-0.1.30-enhanced.27-20261216-232359`）；`pnpm verify:sync-candidate` 4/4。
+- **bug A + doctor + 硬化 + 原则对照（commit `a7e4f44`，已推送）**
+  - bug A：`src/tool-create-task.ts` 的 repair 契约新增 `sourceGateTaskId`（承接未发布 finding 的 failed 门），门禁严格度不变；16 条拒绝文案同步。
+  - doctor：新增 `src/doctor.ts`（只读，六类字段：`packageVersion`/`versionMatch`/`gitCommit`/`outputDigest`/`memberRoutes`+`routeDrift`/`stateDirectory` 三字段），越界读一律 `unknown` 而不是猜；`src/doctor.test.ts` + `scripts/doctor-runtime.test.mjs`；`docs/doctor.md` 记录字段语义与「不探测运行中进程」的边界。
+  - 硬化：`src/qg-delivery.ts` 的 `unresolvedGates` 只认 `status === 'failed'`；`src/qg-create-completion.ts` 承接要求后继 requirements 的 `round` 严格更大；repair 必须带 `sourceFindingIds` 或 `sourceGateTaskId`（`scripts/quality-gates-repair-scope.test.mjs:204-217`）。
+  - 原则对照：`docs/principle-map.md` 16 条原则逐条对到文件行，6 覆盖 / 9 部分 / 1 未覆盖（`exhaust-the-design-space`）。
+- **轮数上限改软上限（commit `22cf267`，已推送）**：`ReviewPolicy.autoExtendRounds` 默认 3，`src/qg-follow-up.ts` 只有超过 `maxRounds + autoExtendRounds` 才 escalate，否则继续开轮并在合同里注入「round 超配置上限」的说明；文案与队长协议同步；新增 `scripts/quality-gates-auto-extend.test.mjs` 4 例，并改写 `scripts/quality-gates-tdd.mjs` 里原来「到上限就停」的两条断言。
+- **关账（commit `48b57a9`，已推送）**：`HANDOFF.md` 增「关账：gate-hardening」；六条历史 finding 由独立只读子代理（另一模型）复核 PASS；仍弱的 5 处断言如实列出，没当关闭。
+- **candidate 按字节同步（commit `66f6455`，已推送）**：`scripts/sync-candidate.mjs --check` 从「比版本号 + 看文件在不在」改成逐文件 sha256，不一致打印 `byte drift: <path>`；新增 `scripts/sync-candidate-drift.test.mjs` 3 例；新增 `pnpm ship` = `build + verify + sync-candidate`。发现并修掉的真事故：candidate 里 `lib/doctor.js` 缺失、`index.js` 53682 字节（仓库 54004），旧 check 却打印 `matches`。
+- **验证（干净窗口，无并发 build）**：`pnpm verify` exit 0；`node --test scripts/doctor-runtime.test.mjs` 15 tests / 14 pass / 1 skip；`pnpm verify:sync-candidate` 7/7；`node scripts/lifecycle-verify.mjs` exit 0；`sync-candidate --check` 输出 `byte-identical（296 files）`。
+- **文档回写（本轮）**：`docs/mutation-report.md` 回写三个变异缺口的补测落点（`gap 1` `scripts/quality-gates-repair-wiring.test.mjs:351`、`gap 2` 同文件 `:369`、`gap 3` `scripts/quality-gates-repair-scope.test.mjs:204`）。
 
 # 当前正在做
 
-- 三条尾巴已全部落地并在静默树上跑完整链，工作树改动未提交（见「涉及文件」）。**运行中的 host 仍是重启前的字节**，`agent_teams_status` 第二行要等使用者重启 DSH 才反映这一轮构建。
+- 清 `D:\dsh-data\_agent-teams-candidate\pkg` 下 9 个 `package.bak-*`（46MB，最老 12-13）。完成后工作树应无未提交改动。
 
 # 下一步
 
-1. 提交并推送本轮 5 个文件（`scripts/readme-version.mjs`、`scripts/readme-version.test.mjs`、`scripts/member-delivery-recovery.test.mjs`、`docs/known-debt-2026-12-16.md`、`lib/git-artifact-stamp.json`）——若不提交，下一次 build 会让 stamp 与 HEAD 漂移。预计 2 分钟，push 失败按交接里的经验循环重试一次。
-2. 请使用者重启 DSH，确认 `agent_teams_status` 第二行是 `Build: 0.1.30-enhanced.27 (built <新时间戳>)`。预计 1 分钟。
-3. ~~待使用者拍板是否重开 review 轮~~ 已定：不重开（使用者选方案 A）。理由已写进 known-debt：`resolves` 只认同团（`src/qg-findings.ts:127/163-172`），旧团已归档，补边不可能。剩一条：`readme-utf8-corruption` 无边一事按已知债务登记。
+1. **使用者重启 DSH**，然后我调 `agent_teams_doctor` 看真实字段，并核对 `agent_teams_status` 的 `Build:` 行是 `0.1.30-enhanced.27 / 2026-12-17T09:42:44`。预计 2 分钟。
+2. 若重启后 doctor 字段与 `lib/git-artifact-stamp.json` 不一致，按 `src/doctor.ts` 的六类字段逐个定位（stamp / gitCommit / outputDigest / memberRoutes / stateDirectory）。预计 10 分钟。
+3. 可选遗留：5 处弱断言（ENOTDIR fixture、`unknown` 分支缺「无 .git」前提、`stamp.source` 只校验 64-hex、快照抓不到新建空目录、symlink containment 两个 Windows 账号都 skip），以及原则 6 未覆盖。
 
 # 关键决策与理由
 
-- **`builtAt` 不进 verify 摘要、`version` 进**：否则每次 `pnpm build` 都让 `pnpm verify` 变红，形成「构建即失败」死锁。
-- **版本守卫放进 `verifyGitArtifacts()` 本体而非测试 helper**：helper 只能证明测试自己断言过，证明不了真实 verify 路径会红。
-- **UTF-8 守卫放 CLI 读取处**：`checkReadmeVersions()` 只收字符串，看不到字节；校验必须在 `readFileSync` 与检查之间，且 `verify:readme` 第一步就跑这个 CLI，所以它是真实路径。
-- **fatal 解码 + U+FFFD 断言两条都要**：只做 fatal 抓不到「已经被替换成 EF BF BD」的文件（那正是 12-16 事故的形态），只做 U+FFFD 抓不到非法字节。
-- **不碰真实 `lib/git-artifact-stamp.json` 演示失败**：红灯演示一律在 `%TEMP%` 副本做。
-- **`dispatch_failure` 的文本渲染不重写**：`src/tools-profile.ts` 早已实现，重写等于制造重复实现；本轮只补用例。
-- **known-debt 追加而非新建文件**：同一天、同一类「无法闭合的账本债务」，两份记录分文件会让读者以为有两套口径；用「附记」+ 顶部一行指引说明覆盖范围，不动原 14 条的结构。
-- **并发写与本树验证不可混跑**：`scripts/git-artifacts.mjs` 自己是 source 摘要输入，同树并发 build/verify 必然脏跑。
+- **软上限默认 3 而不是去掉上限**：完全无上限会让「反复 needs_revision」变成无限烧钱；软上限保留「继续开轮」这个动作，只在真正超过两倍预算时才停，并由使用者决定是否再放宽。
+- **escalate 时不静默**：`src/qg-loop.ts:192-201` 改成明确写出「hard ceiling + 两条恢复动作」，因为原来的停机表现是「成员全 idle、界面进行中 0」，看不出原因。
+- **不重开团队补 `R3-1` 的账本边**：`src/qg-findings.ts:127` 只认同团的 `resolves`，旧团已归档，补边不可能；代码与测试证据齐全，记进 known-debt 而不是再烧一轮。
+- **关账用独立只读子代理而不是自己复核**：团队已在 17:41 归档，重开会打断；另起一个禁用写盘与 build 的审查者，等价于独立评审，且不与我的实现同源。
+- **`--check` 必须比对字节**：只比版本号会在「同版本、改过代码」时给出假绿——这正是宿主一直加载旧 `lib/` 的原因。
+- **每次改完走 `pnpm ship`**：build + verify + sync 一条命令，保证重启前 candidate 与仓库 byte-identical；否则 `pnpm verify` 会红在 `verify:sync-candidate`。
+- **变异测试贴着既有测试文件写**：`gap 1/2/3` 与 `quality-gates-repair-wiring` / `repair-scope` 同文件，因为它们是同一套门禁语义，散开会让下一个维护者找不到。
 
 # 卡点与待确认
 
-- **运行态未验证**：candidate 副本已更新到本轮字节，但 host 未重启，`status` 第二行仍是上一次构建的时间戳。
-- **账本 4 条 finding 是否重开评审**：已定不重开（2026-12-16 23:43，使用者选方案 A）；机制原因与证据边界已写进 `docs/known-debt-2026-12-16.md`。
-- **守卫红灯的实测是主控自证**：未经独立第三方复核；真实树 CLI exit 0，这一点已实测。
-- **本轮改动未提交**：不影响 verify 结果，但会让下一次 `pnpm build` 的 stamp 与 HEAD 不一致。
+- **运行态仍未验证**：candidate 已 byte-identical，但宿主未重启；doctor 的注册、字段真实值、UI 徽章都要重启后才有证据。
+- **symlink containment 用例在本机两个 Windows 账号都被 skip**：CI 层没有绿灯覆盖，只有一次手工行为复现。
+- **5 处弱断言**：见「下一步 3」，未修。
+- **`R3-1` 账本边缺失**：已定不补。
 
 # 涉及文件
 
-- `scripts/readme-version.mjs`
-- `scripts/readme-version.test.mjs`
-- `scripts/member-delivery-recovery.test.mjs`
-- `docs/known-debt-2026-12-16.md`
-- `lib/git-artifact-stamp.json`
-- `HANDOFF.md`
-- `src/tools-profile.ts`（只读核对，未改）
-- `src/tool-status.ts`（只读核对，未改）
-- `.agent-teams/archive/runtime-fingerprint/finding-dispositions.jsonl`（处置证据来源）
-- `src/build-identity.ts`
-- `src/scheduler.ts`
-- `scripts/git-artifacts.mjs`
-- `scripts/build-identity.test.mjs`
-- `scripts/sync-candidate.mjs`
-- `README.md`
-- `README_ZH.md`
-- `lib/*.js`（构建产物）
-- `release-notes/v0.1.30-enhanced.27.md`
-- `docs/task-runtime-fingerprint.md`
+- `src/doctor.ts`、`src/doctor.test.ts`、`docs/doctor.md`
+- `src/tool-create-task.ts`、`src/tool-amend-task.ts`、`src/qg-delivery.ts`、`src/qg-create-completion.ts`、`src/qg-follow-up.ts`、`src/qg-review-chain.ts`、`src/qg-loop.ts`、`src/profiles.ts`、`src/index.ts`、`src/types.ts`
+- `scripts/doctor-runtime.test.mjs`、`scripts/quality-gates-auto-extend.test.mjs`、`scripts/quality-gates-tdd.mjs`、`scripts/quality-gates-repair-wiring.test.mjs`、`scripts/quality-gates-repair-scope.test.mjs`
+- `scripts/sync-candidate.mjs`、`scripts/sync-candidate-drift.test.mjs`、`scripts/sync-candidate.test.mjs`、`package.json`
+- `docs/mutation-report.md`、`docs/principle-map.md`、`docs/quality-gates.md`、`HANDOFF.md`、`PROGRESS.md`
+- `lib/*.js`、`lib/git-artifact-stamp.json`（构建产物）
+- `D:\dsh-data\_agent-teams-candidate\pkg\package`（宿主实际加载的副本）
