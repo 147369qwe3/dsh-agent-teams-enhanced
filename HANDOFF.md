@@ -102,3 +102,18 @@
 **未验证**：doctor 工具在真实 DSH 会话里加载后的行为、浏览器 UI 徽章。
 
 **同轮新增**：轮数上限从硬墙改软上限（`22cf267`），`reviewPolicy.autoExtendRounds` 默认 3，达到 `codeMaxRounds` 后继续开轮而不是直接 `escalated` 停摆。
+## 重启即带走：candidate 按字节同步（2026-12-17）
+
+**问题**：profile 用 `link:D:/dsh-data/_agent-teams-candidate/pkg/package`，但 `scripts/sync-candidate.mjs --check` 只比对**版本号 + 文件存在**，同版本不同字节时报 `matches`。结果：`lib/doctor.js`、`sourceGateTaskId`、`autoExtendRounds` 都已在仓库里，candidate 与宿主加载的仍是 12-16 的旧字节，重启也不会带上。
+
+**改法**：
+- `--check` 改为 `copySetFiles()` 逐文件 sha256 比对，报 `byte drift: <path>`；`matches ... (byte-identical)` 才算通过。
+- 复制后也做同一比对，缺文件或不一致直接抛错。
+- 新增 `scripts/sync-candidate-drift.test.mjs` 3 例（同版本改字节、完全一致、文件消失）。
+- 新增 `pnpm ship` = `pnpm build && pnpm verify && node scripts/sync-candidate.mjs`；`verify:sync-candidate` 扩到两个测试文件。
+
+**用法**：改完代码 → `pnpm ship` → 重启 DSH。重启前 candidate 与仓库必须 byte-identical，否则 verify 直接红。
+
+**已验证**：`node scripts/sync-candidate.mjs` 后 `--check` 输出 byte-identical（296 files）；candidate 里 `lib/index.js` 54004 字节、stamp `2026-12-17T09:42:44.881Z`，与仓库一致；`pnpm verify` 全绿。
+
+**未验证**：宿主真正加载后的 doctor 注册与 UI 徽章 —— 只能在重启后验（candidate 没有 node_modules，peer 依赖由宿主提供，脱离宿主无法单独 import）。

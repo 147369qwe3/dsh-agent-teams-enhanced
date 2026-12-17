@@ -92,7 +92,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "sync:skill": "node scripts/sync-skill.mjs",
     "sync:candidate": "node scripts/sync-candidate.mjs",
-    "verify:sync-candidate": "node --test scripts/sync-candidate.test.mjs",
+    "verify:sync-candidate": "node --test scripts/sync-candidate.test.mjs scripts/sync-candidate-drift.test.mjs",
     "update:skills": "node scripts/update-skills.mjs",
     "test:skills-updater": "node --test scripts/update-skills.test.mjs",
     "verify:skill": "node scripts/sync-skill.mjs --check",
@@ -132,7 +132,8 @@
     "verify:issue-regressions": "node --test scripts/issue-188.test.mjs scripts/issue-189.test.mjs scripts/issue-205.test.mjs scripts/issue-234.test.mjs scripts/issue-236.test.mjs scripts/issue-236-stale-module.test.mjs scripts/issue-262.test.mjs scripts/issue-336.test.mjs scripts/handoff-envelope.test.mjs scripts/member-progress-notes.test.mjs scripts/progress-notes-tails.test.mjs scripts/planning-discipline.test.mjs scripts/rerun-checks.test.mjs scripts/delivery-gates-followup.test.mjs scripts/four-part-delivery.test.mjs scripts/worktree-isolation.test.mjs scripts/halt-audit-classification.test.mjs scripts/cancel-active-task.test.mjs scripts/worktree-member-name.test.mjs scripts/worktree-cleanup.test.mjs scripts/mailbox-limits.test.mjs scripts/precheck-before-commit.test.mjs",
     "verify:legacy-session-repair": "node --test scripts/legacy-session-source-repair.test.mjs",
     "verify:lineage-identity": "node --test scripts/lineage-identity.test.mjs",
-    "verify:coverage": "node scripts/coverage.mjs"
+    "verify:coverage": "node scripts/coverage.mjs",
+    "ship": "pnpm build && pnpm verify && node scripts/sync-candidate.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",

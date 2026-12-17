@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const DEFAULT_TARGET = 'D:/dsh-data/_agent-teams-candidate/pkg/package'
@@ -66,6 +67,45 @@ function missingAt(targetDir, manifest) {
   return entries(targetDir, manifest).filter(entry => !entry.exists).map(entry => entry.relative)
 }
 
+function fileDigest(file) {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+}
+
+function copySetFiles(manifest) {
+  const files = new Set()
+  const walk = (directory, prefix) => {
+    for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+      const relative = `${prefix}/${item.name}`
+      if (item.isDirectory()) walk(path.join(directory, item.name), relative)
+      else files.add(relative)
+    }
+  }
+  for (const entry of entries(repoRoot, manifest)) {
+    if (fs.existsSync(entry.source) && fs.statSync(entry.source).isDirectory()) walk(entry.source, entry.relative)
+    else files.add(entry.relative)
+  }
+  return [...files].sort()
+}
+
+function byteDriftAt(targetDir, manifest) {
+  return copySetFiles(manifest).filter(relative => {
+    const source = path.join(repoRoot, relative)
+    const target = path.join(targetDir, relative)
+    return !fs.existsSync(target) || fileDigest(source) !== fileDigest(target)
+  })
+}
+
+function digestOf(file) {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+}
+
+/**
+ * Files named by the copy set, one entry per file (a directory entry expands to
+ * everything tracked under it, so a stale `lib/index.js` cannot hide behind a
+ * matching version string).
+ */
+
+
 function countFiles(dir) {
   let total = 0
   const walk = (current) => {
@@ -91,15 +131,19 @@ function main() {
     }
     const installed = readManifest(targetDir).manifest
     const absent = missingAt(targetDir, manifest)
-    const drift = installed.version !== manifest.version || absent.length > 0
-    if (!drift) {
-      console.log(`sync-candidate: ${targetDir} matches ${manifest.version}`)
+    const drifted = byteDriftAt(targetDir, manifest)
+    if (installed.version === manifest.version && absent.length === 0 && drifted.length === 0) {
+      console.log(`sync-candidate: ${targetDir} matches ${manifest.version} (byte-identical)`)
       return
     }
     console.error(`sync-candidate: drift at ${targetDir}`)
     console.error(`  installed version: ${installed.version}`)
     console.error(`  repo version:      ${manifest.version}`)
     if (absent.length > 0) console.error(`  missing entries:   ${absent.join(', ')}`)
+    for (const relative of drifted) {
+      const missing = !fs.existsSync(path.join(targetDir, relative))
+      console.error(`  byte drift: ${relative}${missing ? ' (absent)' : ''}`)
+    }
     process.exit(1)
   }
 
