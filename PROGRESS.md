@@ -21,12 +21,13 @@
 
 # 当前正在做
 
-- `pnpm ship` 后续验证在后台运行，job `pwsh-d190709f106a4a39`；等待结束后检查结果和工作区。不要清理无关备份，不提交或推送。
+- 无进行中的实现工作。本轮代码已提交并推送（`5b32cf2`），`pnpm ship` exit 0，候选包 297 文件已同步；等待宿主重启后做运行态核对。
 
 # 下一步
 
-1. 收集 `pnpm ship` job 输出，确认 build、verify 与候选包字节同步是否通过；若失败只诊断该失败，不自动发布或重启。
-2. 是否部署/重载宿主待用户明确要求；宿主层派发与 UI/PTY 真机回归仍未验证。
+1. **重启 DSH** 后调 `agent_teams_doctor` 核对 `buildCommit` 与 `gitCommit`，再看一眼 `agent_teams_status` 的 `Build:` 行是否为本轮构建；预计 2 分钟。
+2. 重启后造一条带 write-style `outOfScope` 的 verification 任务（可临时验证），确认派发不再被旧插件规则拒绝；预计 5 分钟。若仍被拒，说明宿主加载的还不是新字节，先查 `sync-candidate --check`。
+3. 可选遗留：`docs/known-debt-2026-12-16.md` 已改 7 用例；`src/tools-guards.ts:66` 的恒假分支与 `agent-teams/task-updated` 事件白名单仍是非阻断遗留。
 
 # 关键决策与理由
 
