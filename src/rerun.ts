@@ -95,25 +95,60 @@ export function resolveRerunCwd(
   return { ok: true, value: { dir, base, relative: relativeDir } }
 }
 
+/** A failed tree cleanup must stop the caller before another command can run. */
+export class RerunCleanupError extends Error {}
+
 function runOnce(cwd: string, command: string, timeoutMs: number): Promise<number | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let settled = false
+    let cleaning = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (code: number | null) => {
-      if (settled) return
+      if (settled || cleaning) return
       settled = true
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       resolve(code)
     }
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(command, { shell: true, cwd, windowsHide: true, stdio: 'ignore' })
+      child = spawn(command, { shell: true, cwd, windowsHide: true, stdio: 'ignore', detached: process.platform !== 'win32' })
     } catch {
       resolve(null)
       return
     }
-    const timer = setTimeout(() => {
-      try { child.kill() } catch { /* already gone */ }
-      finish(null)
+    timer = setTimeout(() => {
+      if (settled) return
+      cleaning = true
+      void (async () => {
+        try {
+          if (child.pid === undefined) throw new Error('the command has no process id')
+          if (process.platform === 'win32') {
+            await new Promise<void>((done, fail) => {
+              const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+              const limit = setTimeout(() => { killer.kill(); fail(new Error('taskkill did not finish')) }, 5_000)
+              killer.once('error', error => { clearTimeout(limit); fail(error) })
+              killer.once('close', code => {
+                clearTimeout(limit)
+                if (code === 0) done()
+                else fail(new Error(`taskkill exited ${code}`))
+              })
+            })
+          } else {
+            // The shell and descendants share a fresh process group.
+            process.kill(-child.pid, 'SIGKILL')
+          }
+          await new Promise<void>((done, fail) => {
+            if (child.exitCode !== null || child.signalCode !== null) { done(); return }
+            const limit = setTimeout(() => fail(new Error('command did not exit after tree cleanup')), 5_000)
+            child.once('close', () => { clearTimeout(limit); done() })
+          })
+          settled = true
+          resolve(null)
+        } catch (error) {
+          settled = true
+          reject(new RerunCleanupError(`rerun timed out; process-tree cleanup is unconfirmed: ${error instanceof Error ? error.message : String(error)}`))
+        }
+      })()
     }, timeoutMs)
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(typeof code === 'number' ? code : null))

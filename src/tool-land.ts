@@ -9,9 +9,24 @@ import { resolveRerunCwd, rerunCommands } from './rerun.ts'
 import { withTeamLock, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { TERMINAL_TASK_STATUSES } from './types.ts'
-import { landMemberBranch, rollbackLand } from './worktree.ts'
+import { gitHead, landMemberBranch, rollbackLand } from './worktree.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolEnv } from './tools-types.ts'
+import type { TeamTask } from './types.ts'
+
+function verifiesMemberWork(task: TeamTask, tasks: readonly TeamTask[], memberName: string): boolean {
+  const byId = new Map(tasks.map(item => [item.id, item]))
+  const seen = new Set<string>()
+  const visit = (id: string): boolean => {
+    if (seen.has(id)) return false
+    seen.add(id)
+    const item = byId.get(id)
+    if (item === undefined) return false
+    if (item.assignee === memberName && (item.kind === 'implementation' || item.kind === 'repair')) return true
+    return [...item.dependencies, item.reviewedTaskId, item.sourceTaskId].some(next => next !== undefined && visit(next))
+  }
+  return [task.reviewedTaskId, task.sourceTaskId, ...task.dependencies].some(id => id !== undefined && visit(id))
+}
 
 export function registerLandTool(env: ToolEnv): void {
   const { config, ctx } = env
@@ -34,7 +49,7 @@ export function registerLandTool(env: ToolEnv): void {
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `Landed ${value.member} at ${value.commit}. Verification re-runs passed: ${value.verified_tasks}. Tasks marked landed: ${value.landed_tasks}. Downstream copies must merge the main branch before continuing.`,
+        text: `Landed ${value.member} at ${value.commit}. Verification re-runs passed: ${value.verified_tasks}${value.verified_tasks === 0 ? ' (no associated command evidence; this is not a verification pass)' : ''}. Tasks marked landed: ${value.landed_tasks}. Downstream copies must merge the main branch before continuing.`,
       }],
     },
     async execute(args, exec) {
@@ -55,6 +70,7 @@ export function registerLandTool(env: ToolEnv): void {
         if (member.worktree === false) {
           throw new Error(`member "${member.name}" runs in the shared main workspace; land is not applicable`)
         }
+        const beforeHead = await gitHead(workspace)
         const merge = await landMemberBranch(workspace, stateRoot, fresh.id, member.name)
         if (!merge.ok || merge.commit === undefined) {
           const conflicts = merge.conflicts !== undefined && merge.conflicts.length > 0 ? ` Conflicting files: ${merge.conflicts.join(', ')}.` : ''
@@ -62,7 +78,15 @@ export function registerLandTool(env: ToolEnv): void {
         }
         // Zero-trust landing: the member's completed verification claims must
         // hold in the MAIN workspace, not only in the copy they ran in.
-        const verifications = fresh.tasks.filter(task => task.assignee === member.name
+        const rollbackOrThrow = async (reason: string): Promise<never> => {
+          try {
+            await rollbackLand(workspace, beforeHead, merge.commit!)
+          } catch (error) {
+            throw new Error(`land for ${member.name} failed: ${reason}. Rollback failed or is unconfirmed; main workspace may still be at ${merge.commit}. Stop landing and inspect Git and team state. ${error instanceof Error ? error.message : String(error)}`)
+          }
+          throw new Error(`land rolled back for ${member.name}: ${reason}. The main workspace was restored to ${beforeHead}; the branch is preserved.`)
+        }
+        const verifications = fresh.tasks.filter(task => (task.assignee === member.name || verifiesMemberWork(task, fresh.tasks, member.name))
           && task.kind === 'verification' && task.status === 'completed'
           && (task.commandsRun?.length ?? 0) > 0)
         for (const task of verifications) {
@@ -71,14 +95,19 @@ export function registerLandTool(env: ToolEnv): void {
           // even for tasks that ran under the member's worktree copy.
           const resolved = resolveRerunCwd(workspace, 'workspace', task.rerunCwd ?? fresh.rerunCwd)
           if (!resolved.ok) {
-            await rollbackLand(workspace).catch(() => undefined)
-            throw new Error(`land rolled back for ${member.name}: verification ${task.id} has an unusable rerun cwd (${resolved.reason}). The merge was undone, the branch is preserved; fix rerun_cwd and land again.`)
+            return await rollbackOrThrow(`verification ${task.id} has an unusable rerun cwd (${resolved.reason})`)
           }
-          const outcomes = await rerunCommands(resolved.value.dir, task.commandsRun ?? [], fresh.rerunTimeoutMs)
+          let outcomes
+          try {
+            outcomes = await rerunCommands(resolved.value.dir, task.commandsRun ?? [], fresh.rerunTimeoutMs)
+          } catch (error) {
+            // An unconfirmed process cleanup may still be writing into the tree.
+            // Resetting it now would race that process, so leave Git for inspection.
+            throw new Error(`land for ${member.name} stopped during verification ${task.id}: ${error instanceof Error ? error.message : String(error)}. Main workspace may contain merge ${merge.commit}; stop landing and inspect Git and team state.`)
+          }
           const bad = outcomes.filter(item => !item.ok)
           if (bad.length > 0) {
-            await rollbackLand(workspace).catch(() => undefined)
-            throw new Error(`land rolled back for ${member.name}: verification ${task.id} failed in the main workspace (${bad.map(item => `"${item.command}" exit=${item.exitCode ?? 'timeout/spawn-failure'}`).join('; ')}). The merge was undone, the branch is preserved; fix the work and land again.`)
+            return await rollbackOrThrow(`verification ${task.id} failed in the main workspace (${bad.map(item => `"${item.command}" exit=${item.exitCode ?? 'timeout/spawn-failure'}`).join('; ')})`)
           }
         }
         const at = Date.now()
@@ -90,7 +119,14 @@ export function registerLandTool(env: ToolEnv): void {
             landedTasks += 1
           }
         }
-        await writeTeam(stateRoot, fresh)
+        try {
+          await writeTeam(stateRoot, fresh)
+        } catch (error) {
+          // Git is already merged. A failed state write can be partially visible
+          // across a crash or platform-specific fallback, so do not guess that
+          // resetting Git would restore consistency.
+          throw new Error(`land for ${member.name} merged Git at ${merge.commit}, but team state could not be confirmed: ${error instanceof Error ? error.message : String(error)}. Stop landing and reconcile Git HEAD with team task landedCommit before retrying.`)
+        }
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/member-landed', {
           teamId: fresh.id,
           member: member.name,

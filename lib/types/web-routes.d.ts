@@ -5,10 +5,13 @@ export interface WebRouteHost {
     register(route: {
         kind: 'exact' | 'prefix';
         path: string;
+        auth?: 'required';
         handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
     }): () => void;
 }
-export type BrowserRequestGate = Pick<HostConnectionService, 'requestRejection'>;
+export type BrowserRequestGate = Partial<Pick<HostConnectionService, 'requestRejection'>> & {
+    admit?: (request: unknown) => unknown;
+};
 export declare class RequestBodyError extends Error {
     readonly status: 400 | 413;
     constructor(message: string, status: 400 | 413);

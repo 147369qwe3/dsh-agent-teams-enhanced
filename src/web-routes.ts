@@ -7,11 +7,12 @@ export interface WebRouteHost {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
+    auth?: 'required'
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
   }): () => void
 }
 
-export type BrowserRequestGate = Pick<HostConnectionService, 'requestRejection'>
+export type BrowserRequestGate = Partial<Pick<HostConnectionService, 'requestRejection'>> & { admit?: (request: unknown) => unknown }
 
 export class RequestBodyError extends Error {
   constructor(message: string, readonly status: 400 | 413) {
@@ -107,11 +108,16 @@ export function authenticatedWebRoutes(
     register(route) {
       return server.register({
         ...route,
+        auth: 'required',
         async handler(req, res) {
           const gate = connection()
           // Missing/disposing Connection is an assembly failure, never an
           // invitation to expose workspace state or accept plan mutations.
-          const rejection = gate === undefined ? 503 : gate.requestRejection(req)
+          // 0.3 Host WebServer enforces route.auth before calling this handler;
+          // older hosts expose the explicit requestRejection guard instead.
+          const rejection = gate === undefined ? 503
+            : typeof gate.requestRejection === 'function' ? gate.requestRejection(req)
+              : typeof gate.admit === 'function' ? undefined : 503
           if (rejection !== undefined) {
             res.writeHead(rejection, {
               'content-type': 'application/json; charset=utf-8',

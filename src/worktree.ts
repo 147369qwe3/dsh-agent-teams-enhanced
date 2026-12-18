@@ -205,6 +205,10 @@ export interface LandResult {
   reason?: string
 }
 
+export async function gitHead(workspace: string): Promise<string> {
+  return await git(workspace, ['rev-parse', 'HEAD'])
+}
+
 /**
  * Merge the member branch into the main workspace. Conflicts abort the merge and keep the branch.
  * A copy with uncommitted changes is refused: merging the branch would land only its commits and
@@ -240,8 +244,16 @@ export async function landMemberBranch(workspace: string, stateRoot: string, tea
 }
 
 /** Undo a just-made land merge (main tree was verified clean before it). */
-export async function rollbackLand(workspace: string): Promise<void> {
-  await git(workspace, ['reset', '--hard', 'ORIG_HEAD'])
+export async function rollbackLand(workspace: string, expectedHead: string, mergedHead: string): Promise<void> {
+  const current = await gitHead(workspace)
+  if (current !== mergedHead) throw new Error(`rollback refused: HEAD moved from merge ${mergedHead} to ${current}`)
+  // Verification or another actor may have written files after the merge.
+  // A hard reset would destroy them; leave the tree for explicit inspection.
+  await assertGitReady(workspace)
+  await git(workspace, ['reset', '--hard', expectedHead])
+  const actual = await gitHead(workspace)
+  if (actual !== expectedHead) throw new Error(`rollback HEAD mismatch: expected ${expectedHead}, got ${actual}`)
+  await assertGitReady(workspace)
 }
 
 export interface WorktreeCleanup {

@@ -11,14 +11,14 @@ const {workspaceAuditor}=await import(new URL('workspace-audit-service.js',base)
 const {canDeclareDelivery}=await import(new URL('quality-gates.js',base));
 const {findingRecords}=await import(new URL('qg-findings.js',base));
 export const name='workflow-lab-driver';
-export const inject=['agents','sessions','tools','commands','webServer','connection','workspaceRegistry'];
+export const inject=['agents','sessions','tools','commands','webServer','connection','workspaceRegistry',...(process.env.LAB_HOST_VERSION?.startsWith('0.3.')?['connection.authentication']:[])];
 const record=data=>fs.appendFileSync(process.env.LAB_TRACE,JSON.stringify({...data,time:Date.now()})+'\n');
 export function apply(ctx){
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/',handler(req,res){if(!ctx.connection.authorizeIndex(req,res))return;res.writeHead(200);res.end('Workflow fixture')}}));
  void(async()=>{
   await ctx.get('loader').await();await ctx.workspaceRegistry.create(process.cwd(),'Isolated workflow');
   const require=createRequire(new URL('../package.json',base));const graph=[];
-  for(const id of ['@deepseek-ai/dsh-agent','@deepseek-ai/dsh-session','@deepseek-ai/dsh-llm','@deepseek-ai/dsh-tools','@deepseek-ai/cordis']){const path=require.resolve(id+'/package.json'),manifest=JSON.parse(fs.readFileSync(path,'utf8'));assert.ok(fs.realpathSync(path).includes('runtime'));if(id.includes('/dsh'))assert.equal(manifest.version,'0.2.2-rc.5');graph.push({name:id,version:manifest.version,path,sha256:createHash('sha256').update(fs.readFileSync(path)).digest('hex')})}record({event:'resolved-graph',graph});
+  for(const id of ['@deepseek-ai/dsh-agent','@deepseek-ai/dsh-session','@deepseek-ai/dsh-llm','@deepseek-ai/dsh-tools','@deepseek-ai/cordis']){const path=require.resolve(id+'/package.json'),manifest=JSON.parse(fs.readFileSync(path,'utf8'));assert.ok(fs.realpathSync(path).includes('runtime'));if(id.includes('/dsh'))assert.equal(manifest.version,process.env.LAB_HOST_VERSION??'0.2.2-rc.5');graph.push({name:id,version:manifest.version,path,sha256:createHash('sha256').update(fs.readFileSync(path)).digest('hex')})}record({event:'resolved-graph',graph});
   const handle=await ctx.agents.create({sessionId:'session-'+randomUUID(),meta:{cwd:process.cwd()},agentOptions:{provider:'workflow-lab',model:'original'}});ctx.effect(()=>()=>handle.dispose());const captain=handle.agent;await captain.whenIdle();
   let sequence=0;async function tool(name,args){const {results}=await ctx.tools.execute({calls:[{type:'tool-call',id:ToolCallId('driver-'+(++sequence)),name,arguments:JSON.stringify(args)}],agent:captain,signal:AbortSignal.timeout(20000)});assert.equal(results.length,1);assert.ok(!results[0].result.isError,JSON.stringify(results[0].result));record({event:'driver-tool',name});return results[0].result}
   await tool('agent_teams_create',{name:'workflow-lab',description:'Three native controller rounds',approval:'required',rerun_checks:true});
@@ -32,8 +32,19 @@ export function apply(ctx){
   const scope=['one.js','two.js','three.js'],verify=scope.map(p=>'node --check '+p);let previous='t1';
   for(let i=0;i<3;i++){const n=2+i*3,id='t'+n,v='t'+(n+1),r='t'+(n+2);await tool('agent_teams_create_task',{subject:'Write '+scope[i],kind:'implementation',objective:'Write valid '+scope[i],inScope:[scope[i]],acceptance:[scope[i]+' valid'],verify:[verify[i]],dependencies:[previous],assignee:memberTarget?'executor':'captain'});await tool('agent_teams_create_task',{subject:'Verify '+scope[i],kind:'verification',objective:'Run syntax check '+scope[i],acceptance:[scope[i]+' valid'],verify:[verify[i]],dependencies:[id],assignee:'reviewer'});await tool('agent_teams_create_task',{subject:'Review '+scope[i],kind:'review',objective:'Independently inspect '+scope[i],acceptance:['No blocking findings'],dependencies:[id,v],reviewedTaskId:id,assignee:'reviewer'});previous=r}
   const root=join(process.cwd(),'.agent-teams-enhanced'),read=()=>readTeam(root,'workflow-lab');
-  const baseUrl='http://127.0.0.1:'+ctx.webServer.port,auth=await fetch(ctx.connection.authenticatedUrl(baseUrl),{redirect:'manual'});assert.equal(auth.status,303);const cookie=auth.headers.get('set-cookie')?.split(';',1)[0];assert.ok(cookie);
-  async function post(path,body){const response=await fetch(baseUrl+'/plugins/dsh-agent-teams/'+path,{method:'POST',headers:{cookie,origin:baseUrl,'content-type':'application/json'},body:JSON.stringify({sessionId:captain.id,teamId:'workflow-lab',...body}),signal:AbortSignal.timeout(20000)});const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));return result}
+  const baseUrl='http://127.0.0.1:'+ctx.webServer.port;
+  let authHeaders;
+  if(process.env.LAB_HOST_VERSION?.startsWith('0.3.')){
+    const token=randomUUID();
+    ctx['connection.authentication'].register({authenticate(request){return request.headers?.authorization===`Bearer ${token}`?ctx.connection.browserPeer:undefined}});
+    authHeaders={authorization:`Bearer ${token}`};
+    const denied=await fetch(baseUrl+'/plugins/dsh-agent-teams/controller',{method:'POST',headers:{origin:baseUrl,'content-type':'application/json'},body:'{}'});
+    assert.equal(denied.status,401,'unauthenticated controller mutation must be denied');
+  }else{
+    const auth=await fetch(ctx.connection.authenticatedUrl(baseUrl),{redirect:'manual'});assert.equal(auth.status,303);const cookie=auth.headers.get('set-cookie')?.split(';',1)[0];assert.ok(cookie);
+    authHeaders={cookie};
+  }
+  async function post(path,body){const response=await fetch(baseUrl+'/plugins/dsh-agent-teams/'+path,{method:'POST',headers:{...authHeaders,origin:baseUrl,'content-type':'application/json'},body:JSON.stringify({sessionId:captain.id,teamId:'workflow-lab',...body}),signal:AbortSignal.timeout(20000)});const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));return result}
   const route=model=>({provider:'workflow-lab',model});await post('controller',{action:'configure',requestId:'configure',config:{goal:'Write and independently verify three valid JavaScript files',scope,acceptance:['three valid JS files'],verify,nonGoals:['No network or credential access'],routeAllowlist:[route('controller'),route('executor'),route('repairer')],controllerRoute:route('controller'),executorRoute:route('executor'),executorTarget:memberTarget?'executor':'current_session',reviewer:'reviewer',limits:{maxRounds:8,maxRepairs:2,maxReplans:1,transientRetries:0,deadlineMs:Date.now()+90000}}});assert.equal((await read()).controlledRun.armed,false);await post('plan',{action:'approve'});
   const deadline=Date.now()+100000;let team;
   while(Date.now()<deadline){team=await read();if(['succeeded','blocked','failed','exhausted','cancelled'].includes(team.controlledRun.status))break;await new Promise(r=>setTimeout(r,50))}

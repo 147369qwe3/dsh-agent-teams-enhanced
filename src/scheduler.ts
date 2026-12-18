@@ -184,18 +184,21 @@ export function formatDependencyOutputs(items: readonly DependencyOutput[]): str
       ? '(no output recorded)'
       : item.output
     const truncated = raw.length > DEPENDENCY_OUTPUT_MAX_CHARS
-    const body = truncated ? `${raw.slice(0, DEPENDENCY_OUTPUT_MAX_CHARS)} [truncated]` : raw
+    const body = truncated ? `${raw.slice(0, DEPENDENCY_OUTPUT_MAX_CHARS)} [truncated; full output: team task ${item.id}]` : raw
     return `- ${item.id}${seed} ${item.subject}:\n  ${body}`
   })
   let selected = formatted
-  while (selected.length > 1 && selected.join('\n').length > DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS) {
+  const notice = (count: number) => count === 0 ? '' : `[${count} older dependency output(s) omitted; full records remain on their team tasks. Do not infer missing constraints.]\n`
+  while (selected.length > 1 && notice(formatted.length - selected.length).length + selected.join('\n').length > DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS) {
     selected = selected.slice(1)
   }
+  const omitted = formatted.length - selected.length
   const last = selected[0]
-  if (selected.length === 1 && last !== undefined && last.length > DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS) {
-    selected = [`${last.slice(0, DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS)} [truncated]`]
+  if (selected.length === 1 && last !== undefined && notice(omitted).length + last.length > DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS) {
+    const suffix = ` [truncated; full output: team task ${items.at(-1)?.id}]`
+    selected = [`${last.slice(0, DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS - notice(omitted).length - suffix.length)}${suffix}`]
   }
-  return selected.join('\n')
+  return `${notice(omitted)}${selected.join('\n')}`
 }
 
 function stateRootOf(workspace: string, config: SchedulerConfig): string {

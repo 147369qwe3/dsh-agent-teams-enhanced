@@ -133,7 +133,7 @@ const truncated = formatDependencyOutputs([
   { id: 't2', subject: 'new', profileSeedId: 'implement', output: 'keep-me' },
 ])
 check('dependency outputs truncate and keep the newest seed id',
-  truncated.includes('[implement]') && truncated.includes('keep-me') && truncated.includes('[truncated]'))
+  truncated.includes('[implement]') && truncated.includes('keep-me') && truncated.includes('[truncated; full output: team task t1]'))
 let cycleWarned = false
 const cycled = collectCompletedDependencyOutputs([
   { id: 't1', subject: 'a', status: 'completed', dependencies: ['t2'], createdAt: 0, updatedAt: 0 },

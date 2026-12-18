@@ -58,7 +58,7 @@
 
 ## 验证入口与边界
 
-`pnpm verify:workflow` 运行行为及工具组合测试。`node scripts/harness-workflow-verify.mjs` 在全新临时目录离线冻结候选 tgz，复制桌面实装的完整 `0.2.2-rc.5` 运行时，再通过真实 CLI、Loader、Agent、ToolRuntime、文件工具和交付审计执行三轮。失败保留报告并以非零退出；它不会修改现有 profile、安装包或凭证。默认桌面路径可用 `--desktop-exe` 指定；已有冻结包可用 `--artifact` 指定，`--report-dir` 必须是新目录。
+`pnpm verify:workflow` 运行行为及工具组合测试。`node scripts/harness-workflow-verify.mjs` 在全新临时目录离线冻结候选 tgz，复制桌面实装的完整 `0.2.2-rc.5` 运行时，再通过真实 CLI、Loader、Agent、ToolRuntime、文件工具和交付审计执行三轮。桌面为其他精确版本时传 `--host-version <exact>`（例如 `0.3.0-rc.3`），探针要求复制出的 DSH 分包同版。失败保留报告并以非零退出；它不会修改现有 profile、安装包或凭证。默认桌面路径可用 `--desktop-exe` 指定；已有冻结包可用 `--artifact` 指定，`--report-dir` 必须是新目录。
 
 该组合只替换 LLM 响应，不能证明真实 provider 的可用性、账单、质量或 GUI 交互。每次报告的 `result.json`、`runtime-graph.json`、trace、stdout/stderr 和候选 hash 说明实际测试了哪份内容。尚未通过的场景应明确标记失败或未验证，不能以 fixture 通过代替产品组合。
 

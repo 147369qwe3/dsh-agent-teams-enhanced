@@ -42,6 +42,9 @@ export type RerunCwdResolution = {
  * escapes the base is reported as a reason the caller rejects the completion.
  */
 export declare function resolveRerunCwd(baseDir: string, base: RerunBase, raw: string | undefined): RerunCwdResolution;
+/** A failed tree cleanup must stop the caller before another command can run. */
+export declare class RerunCleanupError extends Error {
+}
 /**
  * Clamp a caller-supplied per-command budget. Slow but honest checks (a full
  * `node --test` spawns a verifier per negative case and can legitimately take

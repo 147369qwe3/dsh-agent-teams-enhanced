@@ -197,7 +197,7 @@ test('ensureWorktree seeds included ignored files and directories into a fresh c
   assert.equal(await readFile(join(path, '.env'), 'utf8'), 'CHANGED\n')
 })
 
-async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD } = {}) {  const workspace = await tempDir(t, 'wt-tool-')
+async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD, independent = false } = {}) {  const workspace = await tempDir(t, 'wt-tool-')
   if (gitRepo) {
     await initRepo(workspace)
     if (dirty) await writeFile(join(workspace, 'dirty.txt'), 'uncommitted\n')
@@ -236,8 +236,12 @@ async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false,
       phase: 'running',
       taskSeq: 1,
       isolation: 'worktree',
-      members: [{ id: '', name: 'worker-a', role: 'builder', status: 'idle', joinedAt: Date.now() }],
-      tasks: [{
+      members: [{ id: '', name: 'worker-a', role: 'builder', status: 'idle', joinedAt: Date.now() },
+        ...independent ? [{ id: '', name: 'worker-b', role: 'verifier', status: 'idle', joinedAt: Date.now() }] : []],
+      tasks: [...independent ? [{
+        id: 't0', subject: 'Implement', kind: 'implementation', status: 'completed', assignee: 'worker-a',
+        dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+      }] : [], {
         id: 't1',
         subject: 'Verify the thing',
         kind: 'verification',
@@ -246,8 +250,8 @@ async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false,
         acceptanceResults: [{ criterion: 'all checks pass', status: 'passed' }],
         commandsRun: [{ command: verificationCmd, status: 'passed', exitCode: 0 }],
         status: 'completed',
-        assignee: 'worker-a',
-        dependencies: [],
+        assignee: independent ? 'worker-b' : 'worker-a',
+        dependencies: independent ? ['t0'] : [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
       }],
@@ -317,6 +321,24 @@ test('land tool rolls the merge back when main-tree verification fails', async (
   assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]) !== '', true)
   const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
   assert.equal(saved.landedAt, undefined)
+})
+
+test('land reruns the independent verifier linked to the member work', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t, { independent: true, verificationCmd: FAIL_CMD })
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'unverified\n')
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /verification t1 failed/u)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+})
+
+test('failed rollback reports unconfirmed state and preserves the merge for inspection', async (t) => {
+  const lockCmd = `"${process.execPath}" -e "require('node:fs').writeFileSync('.git/index.lock','lock');process.exit(3)"`
+  const { workspace, stateRoot, call } = await toolFixture(t, { verificationCmd: lockCmd })
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'merge remains\n')
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /Rollback failed or is unconfirmed/u)
+  assert.notEqual(await git(workspace, ['rev-parse', 'HEAD']), before)
 })
 
 test('durable guard validates landed fields', () => {

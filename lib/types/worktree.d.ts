@@ -42,6 +42,7 @@ export interface LandResult {
     conflicts?: string[];
     reason?: string;
 }
+export declare function gitHead(workspace: string): Promise<string>;
 /**
  * Merge the member branch into the main workspace. Conflicts abort the merge and keep the branch.
  * A copy with uncommitted changes is refused: merging the branch would land only its commits and
@@ -49,7 +50,7 @@ export interface LandResult {
  */
 export declare function landMemberBranch(workspace: string, stateRoot: string, teamId: string, memberName: string): Promise<LandResult>;
 /** Undo a just-made land merge (main tree was verified clean before it). */
-export declare function rollbackLand(workspace: string): Promise<void>;
+export declare function rollbackLand(workspace: string, expectedHead: string, mergedHead: string): Promise<void>;
 export interface WorktreeCleanup {
     removed: string[];
     /** Unmerged or still-dirty branches are never deleted; the human decides their fate. */
