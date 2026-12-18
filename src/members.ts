@@ -301,7 +301,7 @@ export function memberFailureMessage(
 ): string {
   const head = `Member "${memberName}" hit an unrecoverable turn failure: ${summary}.`
   if (disposition === 'failed_attempt' && task !== undefined) {
-    return `${head} Task ${task.id} ("${task.subject}") was marked failed; reassign it or retry when ready.`
+    return `${head} Task ${task.id} ("${task.subject}") was marked failed; the record is final and cannot be reassigned or retried. Open a repair/review round for the work instead. Never-started verdict tasks whose chain this failure ended are cancelled automatically; an unclaimable review can also be cancelled directly with update_task.`
   }
   if (settledRecord === undefined) {
     return disposition === 'noted_settled'

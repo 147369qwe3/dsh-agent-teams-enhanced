@@ -1,8 +1,12 @@
 # 任务目标
 
-在 `D:\dsh开发\agent-teams-plugin`（`@local/dsh-agent-teams-enhanced`，版本 `0.1.30-enhanced.27`）收掉四件事：**bug A**（`repair` 能用 `sourceGateTaskId` 承接 failed 的 verification/integration）、**运行期自检 `agent_teams_doctor`**、**两条弱断言硬化**、**自动评审到轮次上限直接停机**；并把「重启才生效」这件事从「靠记得手动同步」变成「同步检查按字节说话」。
+修复 AgentTeams 质量门禁的两项缺陷：验证任务继承判定路径被 write-style `outOfScope` 错误否决；终态死链上的孤儿 review/verification 长期 pending。实现、独立验证、独立复核与集成收尾均已通过。
 
 # 已完成
+
+- **质量门禁缺陷修复（本轮）**：`src/tools-guards.ts:55-84` 放行继承路径但保留任务自身 inScope/outOfScope 冲突拒绝；`src/qg-review-chain.ts` 增定点孤儿收敛，仅取消 pending/attempt 0/non-reassigning 且链已被终态判死的 review/verification；`src/tool-update-task.ts:277-311` 在终态更新与自动跟随后、写盘前执行，原因和通知落盘、通知幂等，不自动改下游依赖。新增 `scripts/quality-gates-orphan-convergence.test.mjs`（7 例），已加入 `verify:quality-gates`；更正文档用例数为 7。
+- **本轮证据**：独立验证 t2 pass：`pnpm verify:quality-gates` 190/187 pass/3 skip/0 fail；`pnpm verify` exit 0；新回归 7/7；旧 `lib` 探针复现两缺陷。独立 review t3 pass（t1 attempt 5），复核者再跑新回归 7/7、范围测试 22/22、`pnpm verify:git-artifact` exit 0。集成 t4 确认 HEAD `cd664fd`，工作区 22 M + 1 ?? 与 t1 changedPaths 23 条一致，diff 22 files, 500+/47-；工作区复核后未变。
+- **本轮限制**：未做宿主重载后的真实派发、Web/PTY 真机回归；事件类型白名单可能使 `agent-teams/task-updated` 在当前宿主不显示；自动收敛只覆盖 `update_task` 终态路径。未提交/推送/发布/同步候选包/重载 GUI。执行 `pnpm ship` 后续验证中。
 
 - **bug A + doctor + 硬化 + 原则对照（commit `a7e4f44`，已推送）**
   - bug A：`src/tool-create-task.ts` 的 repair 契约新增 `sourceGateTaskId`（承接未发布 finding 的 failed 门），门禁严格度不变；16 条拒绝文案同步。
@@ -17,15 +21,16 @@
 
 # 当前正在做
 
-- 清 `D:\dsh-data\_agent-teams-candidate\pkg` 下 9 个 `package.bak-*`（46MB，最老 12-13）。完成后工作树应无未提交改动。
+- `pnpm ship` 后续验证在后台运行，job `pwsh-d190709f106a4a39`；等待结束后检查结果和工作区。不要清理无关备份，不提交或推送。
 
 # 下一步
 
-1. **使用者重启 DSH**，然后我调 `agent_teams_doctor` 看真实字段，并核对 `agent_teams_status` 的 `Build:` 行是 `0.1.30-enhanced.27 / 2026-12-17T09:42:44`。预计 2 分钟。
-2. 若重启后 doctor 字段与 `lib/git-artifact-stamp.json` 不一致，按 `src/doctor.ts` 的六类字段逐个定位（stamp / gitCommit / outputDigest / memberRoutes / stateDirectory）。预计 10 分钟。
-3. 可选遗留：5 处弱断言（ENOTDIR fixture、`unknown` 分支缺「无 .git」前提、`stamp.source` 只校验 64-hex、快照抓不到新建空目录、symlink containment 两个 Windows 账号都 skip），以及原则 6 未覆盖。
+1. 收集 `pnpm ship` job 输出，确认 build、verify 与候选包字节同步是否通过；若失败只诊断该失败，不自动发布或重启。
+2. 是否部署/重载宿主待用户明确要求；宿主层派发与 UI/PTY 真机回归仍未验证。
 
 # 关键决策与理由
+
+- **不顺手改旁支问题**：t3 与 t4 均通过后只更正 known-debt 中 6→7 的计数；事件白名单、`tools-guards.ts:66` 恒假分支是非阻断遗留，避免超出本轮已复核范围。
 
 - **软上限默认 3 而不是去掉上限**：完全无上限会让「反复 needs_revision」变成无限烧钱；软上限保留「继续开轮」这个动作，只在真正超过两倍预算时才停，并由使用者决定是否再放宽。
 - **escalate 时不静默**：`src/qg-loop.ts:192-201` 改成明确写出「hard ceiling + 两条恢复动作」，因为原来的停机表现是「成员全 idle、界面进行中 0」，看不出原因。

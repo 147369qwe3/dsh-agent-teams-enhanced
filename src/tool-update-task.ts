@@ -9,13 +9,13 @@ import { nearestLiveLead } from './lineage.ts'
 import { mailboxPrompt } from './mailbox.ts'
 import { resolveRerunCwd, rerunCommands, type RerunBase } from './rerun.ts'
 import { interruptMember, steerCaptainReport } from './members.ts'
-import { appendTaskEvidence, isQualityKind } from './quality-gates.ts'
+import { appendTaskEvidence, cancelOrphanVerdictTasks, isQualityKind, type OrphanVerdictCancellation } from './quality-gates.ts'
 import { CAPTAIN_KEY, appendMailbox, appendTaskProgressNote, assertWritableTeam, cancelUnfinishedTask, createMessage, evaluateQualityCompletion, markMailboxDelivered, normalizeBlankOptionalTaskFields, parseProgressNote, taskKindOf, transitionError, withTeamLock, writeTeam } from './state.ts'
 import { bindClosingVerdict, canCaptainAbandon, requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { liveLeadAnchorAgent } from './tools-lifecycle.ts'
 import { memberUsesWorktree, worktreePath } from './worktree.ts'
 import { applyQualityFollowUp, parseAcceptanceResults, parseCommandResults, parseFindings } from './tools-quality.ts'
-import { TERMINAL_TASK_STATUSES, type ReviewVerdict, type TeamMessage } from './types.ts'
+import { TERMINAL_TASK_STATUSES, type ReviewVerdict, type TeamMessage, type TeamTask } from './types.ts'
 import { recordFindingHistory } from './qg-findings.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
@@ -119,12 +119,13 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           evidence_count: { type: 'number' },
           progress_note_count: { type: 'number' },
           follow_up: { type: 'string' },
+          auto_cancelled: { type: 'array', items: { type: 'string' } },
           interrupt_warning: { type: 'string' },
         },
       },
       render: (args, value) => [{
         type: 'text',
-        text: `Task ${value.task_id} attempt ${value.attempt} →${value.status}${value.output !== undefined ? `\nOutput: ${value.output}` : ''}${value.evidence_count === undefined ? '' : `\nSupplemental evidence records: ${value.evidence_count}. Original result unchanged.`}${value.progress_note_count === undefined ? '' : `\nProgress notes on record: ${value.progress_note_count}.`}${value.interrupt_warning === undefined ? '' : `\n⚠ ${value.interrupt_warning}`}${value.follow_up ? `\n${value.follow_up}` : ''}`,
+        text: `Task ${value.task_id} attempt ${value.attempt} →${value.status}${value.output !== undefined ? `\nOutput: ${value.output}` : ''}${value.evidence_count === undefined ? '' : `\nSupplemental evidence records: ${value.evidence_count}. Original result unchanged.`}${value.progress_note_count === undefined ? '' : `\nProgress notes on record: ${value.progress_note_count}.`}${value.auto_cancelled?.length ? `\nAuto-cancelled never-started verdict tasks: ${value.auto_cancelled.join('; ')}` : ''}${value.interrupt_warning === undefined ? '' : `\n⚠ ${value.interrupt_warning}`}${value.follow_up ? `\n${value.follow_up}` : ''}`,
       }],
     },
     async execute(args, exec) {
@@ -136,6 +137,7 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
       // reach the record: the caller either sends a real note or omits the field.
       const progressNote = parseProgressNote(args.progress_note)
       let followUpMessage: import('./types.ts').TeamMessage | undefined
+      let autoCancelMessage: TeamMessage | undefined
       // The member whose live turn must be interrupted when this update cancels
       // an active write. Captured inside the lock, fired after it is released:
       // state is durable first, and a member is never drained while the team
@@ -293,9 +295,28 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
             `Quality-gate loop escalated after ${task.id} (${task.kind ?? 'review'} verdict=${task.verdict}). Automatic repair/review stopped.${followUp.reason === undefined ? '' : ` Reason: ${followUp.reason}.`}${followUp.excludedFindings === undefined ? '' : ` Findings left for the user (default-excluded paths, not a member's to edit): ${followUp.excludedFindings.join(', ')}.`}`,
           ))
         }
+        // A terminal result can strand verdict tasks that never started: the
+        // chain they were waiting on is now dead and cannot become ready again.
+        // Cancel exactly those after the follow-up graph is settled and before
+        // it is persisted, so the durable record, the events and the captain's
+        // notice agree. Running or attempted tasks and live upstreams are left
+        // untouched, and no downstream dependency is rewritten here.
+        const autoCancelled = TERMINAL_TASK_STATUSES.includes(task.status)
+          ? cancelOrphanVerdictTasks(fresh)
+          : []
+        if (autoCancelled.length > 0) {
+          autoCancelMessage = createMessage(CAPTAIN_KEY, CAPTAIN_KEY, orphanVerdictSummary(task, autoCancelled))
+        }
         assertWritableTeam(fresh)
         await writeTeam(stateRoot, fresh)
         if (followUpMessage !== undefined) await appendMailbox(stateRoot, fresh.id, CAPTAIN_KEY, followUpMessage)
+        if (autoCancelMessage !== undefined) {
+          // The team record is already committed. A mailbox backend failure is
+          // a notification failure, not a reason to report the update itself as
+          // rejected or invite a duplicate terminal submission.
+          try { await appendMailbox(stateRoot, fresh.id, CAPTAIN_KEY, autoCancelMessage) }
+          catch (error: unknown) { ctx.logger.warn(`agent-teams: auto-cancel notice mailbox append failed for "${fresh.id}": ${String(error)}`) }
+        }
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, caller.session), 'agent-teams/task-updated', {
           teamId: fresh.id,
           taskId: task.id,
@@ -316,8 +337,20 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
             ...created.round === undefined ? {} : { round: created.round },
           })
         }
+        for (const cancelled of autoCancelled) {
+          const record = fresh.tasks.find(item => item.id === cancelled.taskId)
+          appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, caller.session), 'agent-teams/task-updated', {
+            teamId: fresh.id,
+            taskId: cancelled.taskId,
+            status: 'cancelled',
+            ...record?.assignee === undefined ? {} : { assignee: record.assignee },
+            ...record?.output === undefined ? {} : { output: record.output },
+            ...record?.autoCancelReason === undefined ? {} : { autoCancelReason: record.autoCancelReason },
+          })
+        }
         return {
           ...followUpSummary === undefined ? {} : { follow_up: followUpSummary },
+          ...autoCancelled.length === 0 ? {} : { auto_cancelled: autoCancelled.map(item => `${item.taskId} (${item.kind}): ${item.reason.reason}`) },
           ...task.progressNotes === undefined ? {} : { progress_note_count: task.progressNotes.length },
           task_id: task.id,
           status: task.status,
@@ -345,10 +378,25 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           await withTeamLock(teamLockKey(stateRoot, team.id), () => markMailboxDelivered(stateRoot, team.id, CAPTAIN_KEY, [followUpMessage!.id]))
         }
       }
+      if (autoCancelMessage !== undefined) {
+        const captain = nearestLiveLead(ctx, team)
+        try {
+          if (captain !== undefined && steerCaptainReport(captain, CAPTAIN_KEY, autoCancelMessage.content, mailboxPrompt(team.id, CAPTAIN_KEY, [autoCancelMessage]))) {
+            await withTeamLock(teamLockKey(stateRoot, team.id), () => markMailboxDelivered(stateRoot, team.id, CAPTAIN_KEY, [autoCancelMessage!.id]))
+          }
+        } catch (error: unknown) {
+          ctx.logger.warn(`agent-teams: auto-cancel notice steer failed for "${team.id}": ${String(error)}`)
+        }
+      }
       // The update is already committed; a wake-up failure must not turn it into a tool error.
       try { await scheduler.kickTeam(workspace, team.id, await liveLeadAnchorAgent(ctx, team, caller)) }
       catch (error: unknown) { ctx.logger.warn(`agent-teams: post-update-task kick failed for "${team.id}": ${String(error)}`) }
       return updated
     },
   }))
+}
+
+/** Captain-facing notice for verdict tasks auto-cancelled after a terminal update. */
+function orphanVerdictSummary(closed: TeamTask, cancelled: readonly OrphanVerdictCancellation[]): string {
+  return `Auto-cancelled ${cancelled.length} never-started verdict task${cancelled.length === 1 ? '' : 's'} after ${closed.id} became ${closed.status}: ${cancelled.map(item => `${item.taskId} (${item.kind}: ${item.reason.reason}; blocked by ${item.reason.blockedBy.join(',') || 'none'})`).join('; ')}. Each cancelled task keeps its autoCancelReason and an explicit cancellation output. Dependencies were not rewritten: use edit_plan to repoint pending downstream tasks that waited on them.`
 }

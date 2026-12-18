@@ -23,7 +23,7 @@ export function registerReassignTaskTool(env: ToolEnv): void {
   const { config, ctx, scheduler } = env
   ctx.tools.register(defineTool({
     name: 'agent_teams_reassign_task',
-    description: 'Atomically retry, reassign, or let the captain take over one ready unfinished/failed task. The old attempt is revoked before its member is interrupted, so late updates cannot overwrite the new owner. Pass a handoff brief (done/remaining/pitfalls) to tell the successor where the previous owner stopped; the newest member progress note recorded through agent_teams_update_task is carried into the successor assignment prompt automatically, while a bare reassignment clears only the handoff brief, never the notes. Use assignee="captain" only when you will finish that task in this turn; a captain can own only one unfinished takeover at a time, and an unfinished takeover returns to the member pool when the captain becomes idle.',
+    description: 'Atomically retry or reassign one open (pending/claimed/in_progress) task, or let the captain take over that task. Completed, failed and cancelled records are final and cannot be reassigned: open a new repair/review round for the work instead (a never-started review/verification whose judged chain is dead is cancelled automatically on the next terminal update, and an unclaimable attempt-0 review can be cancelled directly with update_task). The old attempt is revoked before its member is interrupted, so late updates cannot overwrite the new owner. Pass a handoff brief (done/remaining/pitfalls) to tell the successor where the previous owner stopped; the newest member progress note recorded through agent_teams_update_task is carried into the successor assignment prompt automatically, while a bare reassignment clears only the handoff brief, never the notes. Use assignee="captain" only when you will finish that task in this turn; a captain can own only one unfinished takeover at a time, and an unfinished takeover returns to the member pool when the captain becomes idle.',
     parameters: {
       task_id: { type: 'string', required: true, description: 'Task to retry/reassign.' },
       assignee: { type: 'string', required: true, description: 'Active member name, or "captain" for captain takeover.' },
@@ -111,7 +111,7 @@ export async function reassignTaskApplication(env: ToolEnv, captain: import('@de
         const fresh = await requireFreshCaptainTeam(ctx, stateRoot, team.id, captain.id)
         const task = requireTask(fresh, args.task_id)
         if (TERMINAL_TASK_STATUSES.includes(task.status)) {
-          throw new Error(`${task.status} task ${task.id} is immutable and cannot be reassigned; open a new round instead`)
+          throw new Error(`${task.status} task ${task.id} is already finished and its record is immutable; reassign cannot retry it. Open a new repair/review round for the work instead. A never-started review/verification whose chain this closed task ended is cancelled automatically on the next terminal update, and an unclaimable attempt-0 review can be cancelled directly with update_task.`)
         }
         const reviewError = reviewEligibilityError(fresh, task, target)
         if (reviewError !== undefined) throw new Error(reviewError)

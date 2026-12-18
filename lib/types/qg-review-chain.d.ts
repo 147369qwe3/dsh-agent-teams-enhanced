@@ -2,7 +2,7 @@
  * qg-review-chain: 由 quality-gates.ts 机械拆分而来（行为逐字保留）。
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
-import { type ReviewPolicy, type TeamState, type TeamTask } from './types.ts';
+import { type AutoCancelReason, type ReviewPolicy, type TaskStatus, type TeamState, type TeamTask } from './types.ts';
 export declare const DEFAULT_REVIEW_POLICY: Required<Pick<ReviewPolicy, 'requirementsMinRounds' | 'requirementsMaxRounds' | 'codeMaxRounds' | 'autoExtendRounds' | 'maxRepairAttempts'>>;
 export declare function resolveReviewPolicy(policy: ReviewPolicy | undefined): Required<typeof DEFAULT_REVIEW_POLICY> & ReviewPolicy;
 export declare function isReviewPolicy(value: unknown): value is ReviewPolicy;
@@ -15,6 +15,8 @@ type ReviewTask = Pick<TeamTask, 'kind' | 'reviewedTaskId' | 'sourceTaskId' | 'a
 interface WriteChain {
     writes: TeamTask[];
     error?: string;
+    /** Task ids that prove the chain invalid; only present alongside `error`. */
+    blockedBy?: string[];
 }
 /**
  * Writes whose authorship disqualifies a reviewer: everything reachable from
@@ -65,6 +67,41 @@ export declare function reviewEligibilityError(team: TeamState, task: ReviewTask
  * fixes those.
  */
 export declare function reviewChainDead(team: TeamState, task: ReviewTask): boolean;
+/** Structural failure that already doomed a never-started verdict chain. */
+export interface VerdictChainFailure {
+    code: AutoCancelReason['code'];
+    reason: string;
+    blockedBy: string[];
+}
+/** One never-started verdict task the plugin cancelled, with its reason. */
+export interface OrphanVerdictCancellation {
+    taskId: string;
+    kind: 'review' | 'verification';
+    reason: AutoCancelReason;
+}
+/**
+ * The terminal fact that makes a never-started review/verification chain
+ * impossible to complete, or `undefined` when it can still run. Mirrors
+ * `reviewChainDead` and applies the same structural test to verification: a
+ * chain that already lost a judged write, a dependency or its authorship can
+ * never become ready.
+ *
+ * Still-running ancestors, roster troubles and a failed write already covered by
+ * a pending/completed repair are NOT terminal facts: those tasks are waiting or
+ * fixable and must not be auto-cancelled.
+ */
+export declare function verdictChainFailure(team: TeamState, task: TeamTask): VerdictChainFailure | undefined;
+/**
+ * Deterministically cancel never-started verdict tasks whose chain is already
+ * dead: `pending`, attempt 0, not handoff-quiescing, kind review/verification,
+ * and `verdictChainFailure` names a terminal fact with no live repair ahead of
+ * it. Running, already-attempted, waiting-on-live-upstream and repaired tasks
+ * are left exactly as they are. Dependencies are never rewritten: downstream
+ * pending work is the captain's to replan through `edit_plan`.
+ *
+ * Mutates the in-memory team only; the caller persists it under its lock.
+ */
+export declare function cancelOrphanVerdictTasks(team: TeamState, now?: number): OrphanVerdictCancellation[];
 /** Read-only, actionable scheduling diagnostic; never rotates an attempt. */
 export declare function reviewBlocker(team: TeamState, task: TeamTask): string | undefined;
 export declare function reviewedTargetOf(team: TeamState, task: TeamTask): TeamTask | undefined;
@@ -77,7 +114,9 @@ export declare function reviewedTargetOf(team: TeamState, task: TeamTask): TeamT
  * `duringDrift` any change observed between claim and close — partial or
  * moving coverage is never read as complete.
  */
-export declare function repairCoversDependency(tasks: readonly TeamTask[], task: TeamTask, dependencyId: string): boolean;
+export declare function repairCoversDependency(tasks: readonly TeamTask[], task: TeamTask, dependencyId: string, 
+/** Repair statuses that count as covering; default: only a completed repair is proof. */
+accepted?: readonly TaskStatus[]): boolean;
 /**
  * Dependencies still owed, ignoring a failed write a completed repair already
  * replaced. Equivalent to `unsatisfiedDependencies` for every other case.

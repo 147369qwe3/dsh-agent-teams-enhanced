@@ -5,7 +5,9 @@
 
 import {
   TERMINAL_TASK_STATUSES,
+  type AutoCancelReason,
   type ReviewPolicy,
+  type TaskStatus,
   type TeamState,
   type TeamTask,
 } from './types.ts'
@@ -69,6 +71,8 @@ type ReviewTask = Pick<TeamTask, 'kind' | 'reviewedTaskId' | 'sourceTaskId' | 'a
 interface WriteChain {
   writes: TeamTask[]
   error?: string
+  /** Task ids that prove the chain invalid; only present alongside `error`. */
+  blockedBy?: string[]
 }
 
 /**
@@ -86,18 +90,19 @@ export function authorLineage(team: TeamState, task: ReviewTask): WriteChain {
   const visited = new Set<string>()
   const writes: TeamTask[] = []
   let error: string | undefined
+  let blockedBy: string[] | undefined
   const walk = (id: string): void => {
     if (error !== undefined) return
-    if (visiting.has(id)) { error = `review source/dependency cycle at ${id}`; return }
+    if (visiting.has(id)) { error = `review source/dependency cycle at ${id}`; blockedBy = [...visiting]; return }
     if (visited.has(id)) return
     const item = byId.get(id)
-    if (item === undefined) { error = `review source/dependency ${id} does not exist`; return }
+    if (item === undefined) { error = `review source/dependency ${id} does not exist`; blockedBy = [id]; return }
     visiting.add(id)
     if (WRITE_KINDS.includes(taskKindOf(item))) writes.push(item)
-    if (taskKindOf(item) === 'repair' && item.sourceTaskId === undefined) error = `repair ${id} has no sourceTaskId`
+    if (taskKindOf(item) === 'repair' && item.sourceTaskId === undefined) { error = `repair ${id} has no sourceTaskId`; blockedBy = [id] }
     if (item.sourceTaskId !== undefined) {
       const source = byId.get(item.sourceTaskId)
-      if (source === undefined || !WRITE_KINDS.includes(taskKindOf(source))) error = `task ${id} has invalid source ${item.sourceTaskId}`
+      if (source === undefined || !WRITE_KINDS.includes(taskKindOf(source))) { error = `task ${id} has invalid source ${item.sourceTaskId}`; blockedBy = [id, item.sourceTaskId] }
       else walk(source.id)
     }
     if (item.reviewedTaskId !== undefined) walk(item.reviewedTaskId)
@@ -106,7 +111,7 @@ export function authorLineage(team: TeamState, task: ReviewTask): WriteChain {
     visited.add(id)
   }
   for (const id of [...(task.dependencies ?? []), ...(task.reviewedTaskId === undefined ? [] : [task.reviewedTaskId])]) walk(id)
-  return { writes, ...error === undefined ? {} : { error } }
+  return { writes, ...error === undefined ? {} : { error, ...(blockedBy === undefined ? {} : { blockedBy }) } }
 }
 
 /**
@@ -135,8 +140,8 @@ export function reviewedLineage(team: TeamState, task: ReviewTask): WriteChain {
     })
   if (explicit === undefined) return { writes: [] }
   const root = byId.get(explicit)
-  if (root === undefined) return { writes: [], error: `reviewed task ${explicit} does not exist` }
-  if (!WRITE_KINDS.includes(taskKindOf(root))) return { writes: [], error: `reviewed task ${explicit} must be an existing implementation/repair` }
+  if (root === undefined) return { writes: [], error: `reviewed task ${explicit} does not exist`, blockedBy: [explicit] }
+  if (!WRITE_KINDS.includes(taskKindOf(root))) return { writes: [], error: `reviewed task ${explicit} must be an existing implementation/repair`, blockedBy: [explicit] }
   const writes: TeamTask[] = []
   const seen = new Set<string>()
   let cursor: TeamTask | undefined = root
@@ -226,6 +231,110 @@ export function reviewChainDead(team: TeamState, task: ReviewTask): boolean {
     if ((item.attempt ?? 0) > 0 && item.writeAuthorsComplete !== true) return true
   }
   return false
+}
+
+/** Structural failure that already doomed a never-started verdict chain. */
+export interface VerdictChainFailure {
+  code: AutoCancelReason['code']
+  reason: string
+  blockedBy: string[]
+}
+
+/** One never-started verdict task the plugin cancelled, with its reason. */
+export interface OrphanVerdictCancellation {
+  taskId: string
+  kind: 'review' | 'verification'
+  reason: AutoCancelReason
+}
+
+/** Repairs that have not died: a pending/running/completed repair is still the plan. */
+const SETTLED_REPAIR_STATUSES: readonly TaskStatus[] = ['pending', 'claimed', 'in_progress', 'completed']
+
+/**
+ * The terminal fact that makes a never-started review/verification chain
+ * impossible to complete, or `undefined` when it can still run. Mirrors
+ * `reviewChainDead` and applies the same structural test to verification: a
+ * chain that already lost a judged write, a dependency or its authorship can
+ * never become ready.
+ *
+ * Still-running ancestors, roster troubles and a failed write already covered by
+ * a pending/completed repair are NOT terminal facts: those tasks are waiting or
+ * fixable and must not be auto-cancelled.
+ */
+export function verdictChainFailure(team: TeamState, task: TeamTask): VerdictChainFailure | undefined {
+  const kind = taskKindOf(task)
+  if (kind !== 'review' && kind !== 'verification') return undefined
+  const lineage = authorLineage(team, task)
+  if (lineage.error !== undefined) {
+    return { code: 'invalid-lineage', reason: lineage.error, blockedBy: lineage.blockedBy ?? [] }
+  }
+  for (const dependency of task.dependencies) {
+    const upstream = team.tasks.find(item => item.id === dependency)
+    if (upstream === undefined) continue
+    if (upstream.status !== 'failed' && upstream.status !== 'cancelled') continue
+    if (repairCoversDependency(team.tasks, task, dependency, SETTLED_REPAIR_STATUSES)) continue
+    return {
+      code: 'dead-dependency',
+      reason: `${kind} must not depend on ${upstream.status} task "${dependency}" and no live repair in this chain supersedes it`,
+      blockedBy: [dependency],
+    }
+  }
+  for (const item of lineage.writes) {
+    if (item.status === 'failed' || item.status === 'cancelled') {
+      if (supersedingRepair(item, lineage.writes) !== undefined) continue
+      if (repairCoversDependency(team.tasks, task, item.id, SETTLED_REPAIR_STATUSES)) continue
+      return {
+        code: 'dead-write',
+        reason: `judged write ${item.id} is ${item.status} and no repair in this chain supersedes it`,
+        blockedBy: [item.id],
+      }
+    }
+    if ((item.attempt ?? 0) > 0 && item.writeAuthorsComplete !== true) {
+      return {
+        code: 'incomplete-authors',
+        reason: `judged write ${item.id} has unknown historical write authors (attempt ${item.attempt ?? 0}); independent ${kind} is blocked`,
+        blockedBy: [item.id],
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Deterministically cancel never-started verdict tasks whose chain is already
+ * dead: `pending`, attempt 0, not handoff-quiescing, kind review/verification,
+ * and `verdictChainFailure` names a terminal fact with no live repair ahead of
+ * it. Running, already-attempted, waiting-on-live-upstream and repaired tasks
+ * are left exactly as they are. Dependencies are never rewritten: downstream
+ * pending work is the captain's to replan through `edit_plan`.
+ *
+ * Mutates the in-memory team only; the caller persists it under its lock.
+ */
+export function cancelOrphanVerdictTasks(team: TeamState, now: number = Date.now()): OrphanVerdictCancellation[] {
+  const cancelled: OrphanVerdictCancellation[] = []
+  // A cancelled verdict can itself be the dead upstream that strands the next
+  // verdict in a chain, so one pass in array order is not enough: iterate to a
+  // fixed point. Each task is cancelled at most once and no task is ever
+  // created here, so the loop terminates in at most `team.tasks.length` passes.
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const task of team.tasks) {
+      if (task.status !== 'pending' || (task.attempt ?? 0) !== 0 || task.reassigning === true) continue
+      const kind = taskKindOf(task)
+      if (kind !== 'review' && kind !== 'verification') continue
+      const failure = verdictChainFailure(team, task)
+      if (failure === undefined) continue
+      const reason: AutoCancelReason = { code: failure.code, reason: failure.reason, blockedBy: failure.blockedBy, at: now }
+      task.status = 'cancelled'
+      task.autoCancelReason = reason
+      if (task.output === undefined) task.output = `Auto-cancelled before start: ${failure.reason}`
+      task.updatedAt = now
+      cancelled.push({ taskId: task.id, kind, reason })
+      changed = true
+    }
+  }
+  return cancelled
 }
 
 /**
@@ -361,7 +470,13 @@ export function reviewedTargetOf(team: TeamState, task: TeamTask): TeamTask | un
  * moving coverage is never read as complete.
  */
 
-export function repairCoversDependency(tasks: readonly TeamTask[], task: TeamTask, dependencyId: string): boolean {
+export function repairCoversDependency(
+  tasks: readonly TeamTask[],
+  task: TeamTask,
+  dependencyId: string,
+  /** Repair statuses that count as covering; default: only a completed repair is proof. */
+  accepted: readonly TaskStatus[] = ['completed'],
+): boolean {
   const byId = new Map(tasks.map(item => [item.id, item]))
   const dependency = byId.get(dependencyId)
   if (dependency === undefined) return false
@@ -374,7 +489,7 @@ export function repairCoversDependency(tasks: readonly TeamTask[], task: TeamTas
   ])
   const candidates = [task, ...closure.map(id => byId.get(id)).filter((item): item is TeamTask => item !== undefined)]
   for (const candidate of candidates) {
-    if (taskKindOf(candidate) !== 'repair' || candidate.status !== 'completed') continue
+    if (taskKindOf(candidate) !== 'repair' || !accepted.includes(candidate.status)) continue
     let cursor: TeamTask | undefined = candidate
     const visited = new Set<string>()
     while (cursor !== undefined && !visited.has(cursor.id)) {

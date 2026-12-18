@@ -148,3 +148,24 @@ t2 是失败的验证任务，其后从未登记修复任务，因此这条阻�
 ## 若要修（未做）
 
 候选修法：`edit_plan` 的校验应当按被编辑的任务局部校验，而不是把整张图当作待提交的新契约；另外允许「评审对象已失败」时把评审任务自动转成 `superseded`/`cancelled`，而不是让它永久 pending。
+
+---
+
+# 追加 2026-12-18：孤悬评审/核验自动收敛已补上；上文两处措辞按现状更正
+
+范围：`verdict-gate-fixes` 团队 t1（实现、回归测试、`package.json`、本文件）。上文原文保留不动，这里只追加。
+
+## 改了什么
+
+1. **孤悬的 pending 评审/核验自动取消**：`agent_teams_update_task` 的终态更新在自动跟进图（`applyQualityFollowUp`）落定之后、写盘之前扫描整队，把「`pending`、`attempt 0`、非 `reassigning`、判定/核验链已被终态事实判死（依赖 failed/cancelled 任务且链上无进行中或已完成的修复/复审、作者谱系不完整等）」的 `review`/`verification` 置为 `cancelled`，同时写入结构化 `autoCancelReason`（`code`/`reason`/`blockedBy`/`at`）与说明性 `output`，给队长发一条邮箱通知，并在队长会话追加 `agent-teams/task-updated` 事件（每取消一条一条）。运行中、已尝试、正在 reassign、上游仍活、已被修复/复审覆盖的任务不动；**不自动改写下游依赖**，下游由队长随后用 `edit_plan` 改。
+2. **验证任务的 write-style `outOfScope` 不再否决继承的判定路径**：`startVerdictBinding` 的纳入范围只算判定对象（继承的被判定写入链）；任务自身 `inScope` 与 `outOfScope` 冲突照旧拒绝（`scripts/quality-gates-verdict-scope.test.mjs:292` 仍通过）。
+
+## 对上文两处措辞的更正（原文保留）
+
+- 第 1 条引用的 reassign 报错是当时那轮运行的转述。现在代码里的措辞是 `failed task t7 is already finished and its record is immutable; reassign cannot retry it. Open a new repair/review round for the work instead.`（并提示孤悬 pending 评审会在下一次终态更新时自动取消）。结论「失败任务不可重派、应开新一轮」不变。
+- 第 4 条「唯一出路是归档整团重开」当时说重了：除归档外，实际还存在一条 `update_task` 逃生——队长可直接把那条永远开不了工的 `pending`、`attempt 0` 评审/核验用 `update_task` 置为 `cancelled`，随后 `edit_plan` 就能改下游依赖。所以「唯一出路」应更正为「当时可手动 `update_task` 取消孤悬任务，或归档整团重开」。本次在此基础上补了自动收敛：失败/拒绝终态落盘的同一事务里就会取消这些永远开不了工的评审/核验，无需队长手动操作。新回归测试用一个「旧代码失败后留下的账本状态」夹具复现了锁死：`edit_plan` 被 `review must not depend on failed task "A"` 拒绝；同一夹具在新代码上先经 `update_task` 终态失败自动取消孤悬任务，随后两次 `update_task` 下游依赖成功。
+
+## 证据与边界
+
+- 新增回归测试 `scripts/quality-gates-orphan-convergence.test.mjs`（7 用例），已挂进 `verify:quality-gates`；`pnpm build` 与 `pnpm verify:quality-gates` 通过（详情见本轮任务报告）。
+- 只自动取消「`pending` + `attempt 0` + 非 `reassigning`」的 `review`/`verification`。本版扫描落点在 `update_task` 的终态更新；成员运行错误回调等不经 `update_task` 的失败路径留待后续，若需要覆盖全部路径应再补一轮。

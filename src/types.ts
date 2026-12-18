@@ -129,6 +129,24 @@ export interface CancelledWriteAudit {
   reason?: string
 }
 
+/** Terminal fact that proved a never-started verdict chain could not run. */
+export type AutoCancelCode = 'invalid-lineage' | 'dead-dependency' | 'dead-write' | 'incomplete-authors'
+
+/**
+ * Structured reason for a verdict task (review/verification) the plugin itself
+ * cancelled before it ever started. Recorded on the task so the cancellation
+ * is auditable without parsing `output`, and delivered to the captain.
+ */
+export interface AutoCancelReason {
+  code: AutoCancelCode
+  /** Human-readable terminal fact, naming the dead task ids. */
+  reason: string
+  /** Task ids whose terminal state made the chain impossible to complete. */
+  blockedBy: string[]
+  /** Epoch milliseconds of the automatic cancellation. */
+  at: number
+}
+
 /** One acceptance criterion result recorded at completion. */
 export interface AcceptanceResult {
   criterion: string
@@ -357,6 +375,11 @@ export interface TeamTask {
   writeBaseline?: { attempt: number; scope: string[]; snapshot: ArtifactSnapshot; owner: string; workspace?: string; attemptId?: string }
   /** Fail-closed cancellation audit, populated only after revocation and proven quiescence. */
   cancelledWriteAudit?: CancelledWriteAudit
+  /**
+   * Set only when the plugin auto-cancelled this never-started verdict task
+   * because its judged chain was already dead. Preserved on the record.
+   */
+  autoCancelReason?: AutoCancelReason
   /** Complete finding observations/notes/resolutions retained across retries. */
   findingHistory?: FindingHistoryEvent[]
   /** Capability for the current claimed/in-progress attempt. Members must present it when updating. */
