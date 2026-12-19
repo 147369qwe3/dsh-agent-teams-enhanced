@@ -151,10 +151,12 @@ check('execution prompt is injected into persona and assignment', assignment.inc
 // surfaces after someone installs the package (the row fails to load), never in
 // local link-installed development — hence this pre-publish gate.
 //
-// The fork's patch also carries an upstream override row whose `name` is a match
-// assertion against `@nanmicoder/dsh-agent-teams`. That literal is the *other*
-// package, so the first `name:` line in the file is deliberately not ours; the
-// assertion has to read the row under `insert:` instead.
+// The patch is insert-only: it must NOT emit a `disabled: true` override for the
+// upstream AgentTeams row. On a clean install that override matches nothing, and
+// on cordis 4.2.x the host's unmatched-patch warning path throws (`ctx.root` is
+// inject-only) and aborts the whole plugin tree — the old-host boot failure T1-A
+// fixed. A real conflict with an already-installed upstream is rejected at mount
+// time by src/activation-guard.ts instead of being silently disabled here.
 console.log('1/8 packaging contract')
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 const patchText = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
@@ -171,11 +173,16 @@ check(
   insertName === pkg.name,
   `patch inserts ${JSON.stringify(insertName)}, package.json has ${JSON.stringify(pkg.name)}`,
 )
+// Insert-only contract: exactly one insert op that mounts the fork row, and no
+// `disabled: true` override (nor an upstream `agent-teams` disable/match row)
+// that would match nothing on a clean install and abort the host on cordis 4.2.x.
+const insertOps = patchLines.filter(line => /^\s*-\s*insert:\s*$/.test(line))
 check(
-  'cordis.patch.yml disables the upstream AgentTeams row before inserting the fork',
-  patchLines.some(line => /^\s*-\s*id:\s*['"]?agent-teams['"]?\s*$/.test(line))
-    && patchLines.some(line => /^\s*name:\s*['"]@nanmicoder\/dsh-agent-teams['"]\s*$/.test(line))
-    && patchLines.some(line => /^\s*disabled:\s*true\s*$/.test(line))
+  'cordis.patch.yml inserts the fork without a disabled:true upstream override',
+  insertOps.length === 1
+    && !patchLines.some(line => /^\s*-\s*id:\s*['"]?agent-teams['"]?\s*$/.test(line))
+    && !patchLines.some(line => /^\s*name:\s*['"]@nanmicoder\/dsh-agent-teams['"]\s*$/.test(line))
+    && !patchLines.some(line => /^\s*disabled:\s*true\s*$/.test(line))
     && patchLines.some(line => /^\s*-\s*id:\s*['"]?agent-teams-enhanced['"]?\s*$/.test(line)),
 )
 check(
