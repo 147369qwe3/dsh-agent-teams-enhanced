@@ -56,16 +56,19 @@ export declare function hostMemberCreationApi(runtime: Context['subagents']): Me
 export declare function memberProviderCapability(runtime: Context['subagents'], provider: MemberProviderShape): string;
 /** The provider capability a member start actually needs, per host shape.
  *
- * A modern host starts members through `startActivation` and only routes a
- * provider to `manager.startLocal` when it declares `continuable === true`; it
- * never consults the legacy `prepareContinuable` seam. Demanding that seam there
- * rejected every provider the host could use — on a desktop DSH build
- * (`@deepseek-ai/dsh-subagent 0.3.0-rc.1`) `memberProvider: spawn` resolved, had
- * no legacy entry, and every member of an already-approved team failed to spawn.
+ * A modern host starts members through `startActivation` and routes a provider
+ * to `manager.startLocal` by testing whether it exposes the legacy
+ * `prepareContinuable` seam: `@deepseek-ai/dsh-subagent 0.2.1-rc.2` does
+ * `provider.prepareContinuable === void 0 ? startExternal : startLocal`. The
+ * `SubagentProvider` type has no `continuable` field, and the real spawn/fork
+ * providers only expose `prepareContinuable()`. A newer `continuable === true`
+ * is kept as forward compatibility. Requiring `continuable === true` alone
+ * rejected every real provider — every member of an already-approved team failed
+ * to spawn before any child session existed.
  *
- * A provider that only exposes `start` is not acceptable either: it would make the
- * member a one-shot external run with no child session id, and the first
- * `queueMemberPrompt` would fail. So the modern branch requires `continuable`.
+ * A provider that only exposes `start` is not acceptable either: the host would
+ * fall through to `startExternal`, making the member a one-shot external run
+ * with no child session id, and the first `queueMemberPrompt` would fail.
  */
 export declare function memberProviderRejection(runtime: Context['subagents'], provider: MemberProviderShape): MemberProviderRejection | undefined;
 export declare function startMember(runtime: Context['subagents'], spec: MemberStartSpec): Promise<{

@@ -183,7 +183,12 @@ export function memberProviderCapability(runtime: Context['subagents'], provider
   const hostApi = hostMemberCreationApi(runtime)
   if (hostApi === 'none') return 'no member creation API'
   if (hostApi === 'startActivation') {
-    if (provider.continuable === true) return 'continuable'
+    // A modern host routes a provider to manager.startLocal by testing whether
+    // `prepareContinuable` is present (0.2.1-rc.2: `provider.prepareContinuable
+    // === void 0 ? startExternal : startLocal`), so that method — not the newer
+    // `continuable` field — is the real capability. Accept either for forward
+    // compatibility.
+    if (typeof provider.prepareContinuable === 'function' || provider.continuable === true) return 'continuable'
     // The host would fall through to startExternal: the member would be a
     // one-shot run without a child session id. Name the shape, not the failure.
     return typeof provider.start === 'function' ? 'start-only' : 'not continuable'
@@ -194,16 +199,19 @@ export function memberProviderCapability(runtime: Context['subagents'], provider
 
 /** The provider capability a member start actually needs, per host shape.
  *
- * A modern host starts members through `startActivation` and only routes a
- * provider to `manager.startLocal` when it declares `continuable === true`; it
- * never consults the legacy `prepareContinuable` seam. Demanding that seam there
- * rejected every provider the host could use — on a desktop DSH build
- * (`@deepseek-ai/dsh-subagent 0.3.0-rc.1`) `memberProvider: spawn` resolved, had
- * no legacy entry, and every member of an already-approved team failed to spawn.
+ * A modern host starts members through `startActivation` and routes a provider
+ * to `manager.startLocal` by testing whether it exposes the legacy
+ * `prepareContinuable` seam: `@deepseek-ai/dsh-subagent 0.2.1-rc.2` does
+ * `provider.prepareContinuable === void 0 ? startExternal : startLocal`. The
+ * `SubagentProvider` type has no `continuable` field, and the real spawn/fork
+ * providers only expose `prepareContinuable()`. A newer `continuable === true`
+ * is kept as forward compatibility. Requiring `continuable === true` alone
+ * rejected every real provider — every member of an already-approved team failed
+ * to spawn before any child session existed.
  *
- * A provider that only exposes `start` is not acceptable either: it would make the
- * member a one-shot external run with no child session id, and the first
- * `queueMemberPrompt` would fail. So the modern branch requires `continuable`.
+ * A provider that only exposes `start` is not acceptable either: the host would
+ * fall through to `startExternal`, making the member a one-shot external run
+ * with no child session id, and the first `queueMemberPrompt` would fail.
  */
 export function memberProviderRejection(
   runtime: Context['subagents'],
@@ -214,7 +222,11 @@ export function memberProviderRejection(
     return { code: 'missing-creatable', requirement: 'a host member creation API (startActivation or startContinuable)', hostApi }
   }
   if (hostApi === 'startActivation') {
-    if (provider.continuable !== true) return { code: 'missing-creatable', requirement: 'provider.continuable', hostApi }
+    // Fail closed only when the provider has neither the seam the host tests
+    // for (prepareContinuable) nor the forward-compatible `continuable` flag.
+    if (provider.prepareContinuable === undefined && provider.continuable !== true) {
+      return { code: 'missing-creatable', requirement: 'provider.prepareContinuable', hostApi }
+    }
     return undefined
   }
   if (provider.prepareContinuable === undefined) return { code: 'missing-creatable', requirement: 'provider.prepareContinuable', hostApi }

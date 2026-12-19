@@ -25,9 +25,12 @@ import { readTeam, writeTeam } from '../lib/state.js'
  * `prepareContinuable`, which is exactly why the regression stayed invisible.
  *
  * Scope of the evidence here: the modern cases mirror the real host's creation
- * API (`startActivation` + `provider.continuable`). The legacy cases are fake
- * hosts only — this build has no `startContinuable` anywhere in its asar, so the
- * legacy branch is pinned by shape, not by a real end-to-end run.
+ * API (`startActivation`) and the real provider shape (`prepareContinuable`),
+ * because 0.2.1-rc.2 routes `startActivation` to `startLocal` exactly when
+ * `provider.prepareContinuable` is present. The `continuable === true` field is
+ * also accepted as forward compatibility. The legacy cases are fake hosts only —
+ * this build has no `startContinuable` anywhere in its asar, so the legacy
+ * branch is pinned by shape, not by a real end-to-end run.
  */
 
 const STATE_DIR = '.agent-teams'
@@ -41,6 +44,10 @@ const CAPTAIN = { id: 'captain' }
 const CAPTAIN_ONLY_FILTER = { deny: ['tools.write'] }
 
 const fullyCapableLegacyProvider = { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }
+
+// The real 0.2.1-rc.2 spawn/fork provider shape: no `continuable` field, only
+// `prepareContinuable()`, plus the capability flags the host reads.
+const realSpawnProvider = { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true }, inheritsParentContext: false }
 
 /** A modern host: only `startActivation`, and it records every activation. */
 function modernRuntime(providers) {
@@ -116,31 +123,36 @@ test('the host shape is read from the creation API, not from a provider field', 
 
 // ------------------------------------------------------- modern host verdicts
 
-test('a modern host requires provider.continuable and nothing legacy', async t => {
+test('a modern host accepts a prepareContinuable provider and refuses the rest', async t => {
   const runtime = { startActivation() {} }
 
-  await t.test('a continuable provider is accepted without any legacy seam', () => {
-    assert.equal(memberProviderRejection(runtime, { continuable: true }), undefined)
-    assert.equal(memberProviderRejection(runtime, { continuable: true, capabilities: { persona: true, toolFilter: true } }), undefined)
+  await t.test('the real spawn provider shape (prepareContinuable, no continuable) is accepted', () => {
+    // 0.2.1-rc.2 routes startActivation to manager.startLocal when
+    // provider.prepareContinuable is present; this is the real host shape.
+    assert.equal(memberProviderRejection(runtime, realSpawnProvider), undefined)
+    assert.equal(memberProviderCapability(runtime, realSpawnProvider), 'continuable')
   })
 
-  await t.test('a provider without continuable is refused even though it has the legacy capabilities', () => {
-    assert.deepEqual(memberProviderRejection(runtime, { prepareContinuable() {}, capabilities: { persona: true, toolFilter: true } }), {
-      code: 'missing-creatable',
-      requirement: 'provider.continuable',
-      hostApi: 'startActivation',
-    })
+  await t.test('a forward-compatible continuable provider is still accepted', () => {
+    assert.equal(memberProviderRejection(runtime, { continuable: true }), undefined)
+    assert.equal(memberProviderRejection(runtime, { continuable: true, capabilities: { persona: true, toolFilter: true } }), undefined)
+    assert.equal(memberProviderCapability(runtime, { continuable: true }), 'continuable')
   })
 
   await t.test('a start-only provider is refused instead of falling through to startExternal', () => {
     // startExternal yields a one-shot child with no session id; the first
     // queueMemberPrompt on it would fail. Refuse, do not degrade the member.
-    assert.equal(memberProviderRejection(runtime, { start() {} }).requirement, 'provider.continuable')
+    assert.deepEqual(memberProviderRejection(runtime, { start() {} }), {
+      code: 'missing-creatable',
+      requirement: 'provider.prepareContinuable',
+      hostApi: 'startActivation',
+    })
     assert.equal(memberProviderCapability(runtime, { start() {} }), 'start-only')
   })
 
   await t.test('an empty provider object is refused, not accepted', () => {
-    assert.equal(memberProviderRejection(runtime, {}).requirement, 'provider.continuable')
+    assert.equal(memberProviderRejection(runtime, {}).requirement, 'provider.prepareContinuable')
+    assert.equal(memberProviderCapability(runtime, {}), 'not continuable')
   })
 })
 
@@ -193,7 +205,7 @@ test('a host with no creation API refuses every provider', () => {
 
 test('a modern host really starts a continuable member and annotates the rest', async t => {
   await t.test('spawnMember creates exactly one child and records the id', async () => {
-    const { runtime, activations } = modernRuntime({ spawn: { continuable: true } })
+    const { runtime, activations } = modernRuntime({ spawn: realSpawnProvider })
     const { member } = await spawnInto(runtime)
 
     assert.equal(activations.length, 1)
@@ -233,7 +245,8 @@ test('a modern host refuses a non-continuable provider with an actionable error'
       const text = error.message
       // 1 configured value, 2 host API, 3 missing field, 4 annotated registry, 5 way out
       assert.match(text, /provider "spawn" cannot start members on this host \(startActivation, modern\)/)
-      assert.match(text, /missing: provider\.continuable \(this host routes a member to manager\.startLocal only for continuable providers/)
+      // The modern capability the host actually reads is prepareContinuable.
+      assert.match(text, /missing: provider\.prepareContinuable/)
       assert.match(text, /registered: spawn \(start-only\)/)
       // No registered provider can start members here, so the way out is to
       // mount a capable one rather than to point at an incapable sibling.
@@ -245,7 +258,7 @@ test('a modern host refuses a non-continuable provider with an actionable error'
   })
 
   await t.test('a sibling provider is offered as the way out', async () => {
-    const { runtime: mixed } = modernRuntime({ acp: { start() {} }, spawn: { continuable: true } })
+    const { runtime: mixed } = modernRuntime({ acp: { start() {} }, spawn: realSpawnProvider })
     await assert.rejects(
       spawnInto(mixed, { provider: 'acp', maxDepth: 0 }),
       (error) => {

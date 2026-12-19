@@ -2,6 +2,8 @@
 
 本文回答三件事：已批准团队 `mechanical-v01-closeout` 的成员为什么一个都没起来；`memberProvider` 的能力该按什么口径判定；已经 running 的团队怎样在不重建、不重新批准的前提下恢复。结论按源码、真实 `team.json` 和本机 DSH build 逐条给证据；推测的部分明确标为推测。
 
+> **修订（T1-B，2026-12-19）：现代 host 的能力判据改为 `prepareContinuable`。** 本文 §1–§6 是 t2 阶段的记录，其中"现代 host 只接受 `provider.continuable === true`"的口径已被 T1-B 推翻：真实 `@deepseek-ai/dsh-subagent 0.2.1-rc.2` 的 `startActivation` 用 `provider.prepareContinuable === void 0 ? startExternal : startLocal` 判定，provider 类型根本没有 `continuable` 字段。新契约以 `prepareContinuable` 方法存在为准，`continuable === true` 仅作前向兼容，详见 §7。
+
 ## 1. 定案
 
 **判 (b)：`spawn` 在本机 build 上是可续接的；失败来自插件里一条 legacy 能力校验，它在现代 host 上误炸。**
@@ -96,11 +98,11 @@ type MemberProviderRejection = {
 
 | host 形态 | 可创建成员的条件 | 缺什么时报什么 |
 | --- | --- | --- |
-| 现代（`typeof runtime.startActivation === 'function'`） | `provider.continuable === true`，或 `typeof provider.start === 'function'`（host 会回落 `startExternal`） | `missing-creatable`，`requirement: "provider.continuable"` |
+| 现代（`typeof runtime.startActivation === 'function'`） | `typeof provider.prepareContinuable === 'function'`，或 `provider.continuable === true`（前向兼容） | `missing-creatable`，`requirement: "provider.prepareContinuable"` |
 | legacy（仅有 `startContinuable`） | `prepareContinuable` + `capabilities.persona` + `capabilities.toolFilter` | 依次报 `missing-creatable` / `missing-persona` / `missing-tool-filter` |
 | 两者都没有 | 任何 provider 都不行 | `missing-creatable`，`hostApi: 'none'` |
 
-> t2 落地时收紧了第一行：现代 host 只接受 `provider.continuable === true`，"有 `start` 但 `continuable` 不为 true"的 provider 也 fail fast（理由见 §6.2）。所以上表第一行是契约原样，实际实现按 §6.1 的表走。
+> T1-B 更正：现代 host 的实际判据是 `prepareContinuable` 方法存在（宿主 `startActivation` 以此为 `startLocal`/`startExternal` 的分界），`continuable === true` 只保留作前向兼容。有 `start` 但既无 `prepareContinuable` 也无 `continuable === true` 的 provider 仍 fail fast（会退化成无会话 id 的一次性 `startExternal`，`queueMemberPrompt` 之后必炸）。见 §7。
 
 现代 host 上**不得**因为缺少 `prepareContinuable` 拒绝任何 provider——host 从不会调用它。legacy host 上**不得**因为缺 `continuable` 放行——host 需要的是 `prepareContinuable`。
 
@@ -226,7 +228,7 @@ legacy 形态在**本机**无法端到端实测（asar 里没有 `startContinuab
 
 | host | 拒绝条件 | `code` / `requirement` |
 | --- | --- | --- |
-| `startActivation`（modern） | `provider.continuable !== true` | `missing-creatable` / `provider.continuable` |
+| `startActivation`（modern） | `provider.prepareContinuable === undefined` 且 `provider.continuable !== true` | `missing-creatable` / `provider.prepareContinuable` |
 | `startContinuable`（legacy） | 无 `prepareContinuable` → 无 `capabilities.persona` → 无 `capabilities.toolFilter`，按此顺序只报第一条 | `missing-creatable` / `missing-persona` / `missing-tool-filter` |
 | 两者都没有 | 所有 provider | `missing-creatable` / `a host member creation API (startActivation or startContinuable)` |
 
@@ -234,7 +236,7 @@ legacy 形态在**本机**无法端到端实测（asar 里没有 `startContinuab
 
 ### 6.2 与契约的两处差异
 
-1. **现代 host 不再放行 `start`-only**（§2.1 表格那行的收紧）。`startActivation` 是托管激活：成员会话由其建立、由 `installContinuableMemberSetup` 续接；带 `start` 但 `continuable !== true` 的 provider 只能走一次性 `startExternal`，成员会退化成不能再收消息的外部运行，`queueMemberPrompt` 之后必炸。所以现代分支只认 `continuable === true`，宁可在派发前给出可操作错误。
+1. **现代 host 只认 `prepareContinuable`（`continuable === true` 仅前向兼容）**（§2.1 表格那行的口径）。`startActivation` 是托管激活：成员会话由其建立、由 `installContinuableMemberSetup` 续接；宿主据此判 `startLocal` 的字段就是 `prepareContinuable`。带 `start` 但既无 `prepareContinuable` 也无 `continuable === true` 的 provider 只能走一次性 `startExternal`，成员会退化成不能再收消息的外部运行，`queueMemberPrompt` 之后必炸。所以现代分支在派发前给出可操作错误，不放行 start-only。**（T1-B 更正：此条原写"只认 `continuable === true`"，与真实 0.2.1-rc.2 宿主不符，见 §7。）**
 2. **没有更强 provider 时不给"换成它"的建议**。§2.3 的示例句是 `fix: set memberProvider to "spawn"`；实现里只有在**确实存在另一个可创建成员的 provider** 时才这么建议，否则改成 `fix: no registered provider can start members on this host (startActivation); mount one that supports startActivation`——避免把人指向一个同样起不来的兄弟 provider。这一条被新增测试锁住（`a sibling provider is offered as the way out` / `the error carries all five facts`）。
 
 ### 6.3 报错五要素（真实串）
@@ -243,10 +245,12 @@ legacy 形态在**本机**无法端到端实测（asar 里没有 `startContinuab
 
 ```text
 agent-teams: provider "spawn" cannot start members on this host (startActivation, modern)
-  missing: provider.continuable (this host routes a member to manager.startLocal only for continuable providers)
+  missing: provider.prepareContinuable (...)
   registered: spawn (start-only)
   fix: no registered provider can start members on this host (startActivation); mount one that supports startActivation
 ```
+
+> T1-B 备注：现代 host 的 `missing:` 字段已由 `provider.continuable` 更正为 `provider.prepareContinuable`（见 §7）。括号内的解释文案由 `src/members.ts` 的 `memberProviderMissingHint` 生成，本任务未改该文件，它对现代 host 仍沿用 legacy 措辞——这是已知残留，需后续让该 hint 按 `hostApi` 分支。
 
 ```text
 agent-teams: provider "acp" is not registered on this host (startActivation, modern)
@@ -273,3 +277,23 @@ legacy 缺 seam 时第三行是 `missing: provider.prepareContinuable (startCont
 - 测试：`scripts/member-provider-capability.test.mjs`，30 条断言全过；modern 用例对应真机 `startActivation` 形态，legacy 用例是假 host（本机 asar 无 `startContinuable`，文件头已写明）。
 - 新脚本：`pnpm verify:member-provider-capability`（`node --test scripts/member-provider-capability.test.mjs`），已接进 `pnpm verify`，位置在 `verify:member-spawn-recovery` 之后，原有顺序未动。
 - 写测试时踩到的坑：`MemberToolFilter.deny` 不能为空（`src/state.ts:1405-1411` 要求非空名单，真实团队总会并入 captain-only deny 列表）。假 ctx 还要提供 `ctx.subagents`（不是裸 runtime）与 `ctx.on`（`installTeamScheduler` 会注册 `agent/status`），并在 `writeTeam` 前先 `mkdir` 团队目录。
+
+## 7. T1-B 更正：现代 host 判据改为 `prepareContinuable`
+
+### 7.1 为什么要改
+
+回归提交 `724c733`（2026-12-16）把现代（`startActivation`）分支的可创建判据写成 `provider.continuable === true`。真实 `@deepseek-ai/dsh-subagent 0.2.1-rc.2` 的 `startActivation` 用 `provider.prepareContinuable === void 0 ? startExternal : startLocal` 决定后端，`SubagentProvider` 类型没有 `continuable` 字段，真实 spawn/fork provider 只暴露 `prepareContinuable()`。结果每个真实 provider 都被判 `not continuable`，`spawnMember` 在成员创建前抛 `cannot start members … missing: provider.continuable`，`memberRequests=0`，后续派活/唤醒全部超时。诊断证据见 `reports/t1b-diagnosis.md`。
+
+### 7.2 更正后的契约（`src/harness-compat.ts`）
+
+- `memberProviderCapability` 现代分支：`typeof provider.prepareContinuable === 'function' || provider.continuable === true` → `continuable`；否则 `typeof provider.start === 'function'` → `start-only`；否则 `not continuable`。
+- `memberProviderRejection` 现代分支：仅当 `provider.prepareContinuable === undefined && provider.continuable !== true` 时返回 `{ code: 'missing-creatable', requirement: 'provider.prepareContinuable', hostApi }`；其余返回 `undefined`。
+- legacy（`startContinuable`）分支行为不变：仍要求 `prepareContinuable` + `capabilities.persona` + `capabilities.toolFilter`。
+
+### 7.3 测试
+
+`scripts/member-provider-capability.test.mjs` 的现代用例改用真实 spawn 形状 `{ prepareContinuable(){}, capabilities: { persona: true, toolFilter: true }, inheritsParentContext: false }` 断言接受；`{ start(){} }` 与 `{}` 仍拒绝且 `requirement` 为 `provider.prepareContinuable`；另保留 `{ continuable: true }` 前向兼容用例。这个新测试在旧代码（`724c733` 的 `provider.continuable` 判据）上会失败，可直接证明修复。
+
+### 7.4 已知残留（不在本任务范围）
+
+`src/members.ts` 的 `memberProviderMissingHint` 仍按 `requirement` 分支，`provider.prepareContinuable` 命中的是 legacy 措辞（`this legacy host creates members through startContinuable …`）。现代 host 上这条括号解释因此不准确。`src/members.ts` 不在 T1-B 的 inScope 内，未改动；建议后续让该 hint 按 `hostApi` 分支。
