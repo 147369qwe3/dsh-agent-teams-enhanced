@@ -28,6 +28,7 @@ export function registerDeleteTool(env: ToolEnv): void {
           deleted: { type: 'boolean', required: true },
           team_name: { type: 'string', required: true },
           archive_generation: { type: 'string' },
+          archive_warning: { type: 'string' },
           summary_path: { type: 'string' },
           kept_branches: { type: 'array', items: { type: 'string' } },
           worktree_cleanup: { type: 'string', enum: ['deleted', 'skipped', 'failed'] },
@@ -37,7 +38,7 @@ export function registerDeleteTool(env: ToolEnv): void {
       },
       render: (args, value) => [{
         type: 'text',
-        text: `Team "${value.team_name}" ended and archived.${value.summary_path === undefined ? '' : `\nArchive summary: ${value.summary_path}`}${value.kept_branches === undefined ? '' : `\nUnmerged worktree branches preserved: ${value.kept_branches.join(', ')}`}${value.worktree_cleanup === undefined ? '' : `\nWorktree copies: ${value.worktree_cleanup} (${value.worktree_cleanup_path ?? 'unknown path'})${value.worktree_cleanup_reason === undefined ? '' : ` — ${value.worktree_cleanup_reason}`}`}`,
+        text: `Team "${value.team_name}" ended and archived.${value.archive_warning === undefined ? '' : `\nArchive warning: ${value.archive_warning}`}${value.summary_path === undefined ? '' : `\nArchive summary: ${value.summary_path}`}${value.kept_branches === undefined ? '' : `\nUnmerged worktree branches preserved: ${value.kept_branches.join(', ')}`}${value.worktree_cleanup === undefined ? '' : `\nWorktree copies: ${value.worktree_cleanup} (${value.worktree_cleanup_path ?? 'unknown path'})${value.worktree_cleanup_reason === undefined ? '' : ` — ${value.worktree_cleanup_reason}`}`}`,
       }],
     },
     async execute(_args, exec) {
@@ -103,6 +104,7 @@ export function registerDeleteTool(env: ToolEnv): void {
         deleted: true,
         team_name: team.name,
         archive_generation: archived.location.generation,
+        ...archived.location.commitMarkerWarning === undefined ? {} : { archive_warning: archived.location.commitMarkerWarning },
         ...summaryPath === undefined ? {} : { summary_path: summaryPath },
         ...keptBranches.length === 0 ? {} : { kept_branches: keptBranches },
         ...worktreeCleanup === undefined ? {} : {

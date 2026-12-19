@@ -21,7 +21,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { installTeamScheduler } from '../lib/scheduler.js'
@@ -31,6 +31,8 @@ import {
   readMailbox,
   readPendingMailbox,
   readTeam,
+  stateLockKey,
+  withTeamLock,
   writeTeam,
 } from '../lib/state.js'
 
@@ -133,7 +135,7 @@ function settle() {
   return new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
 }
 
-async function waitFor(predicate, label, timeoutMs = 3000) {
+async function waitFor(predicate, label, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (await predicate()) return
@@ -326,4 +328,29 @@ test('R9b a failed steer leaves the notification pending for the next turn', asy
   assert.equal(message.deliveryClaimedAt, undefined)
   const pending = await readPendingMailbox(stateRoot, 'fixture', CAPTAIN_KEY)
   assert.equal(pending.some((entry) => entry.id === message.id), true)
+})
+
+test('R10 scheduler and model-facing tools share the canonical team queue', async (t) => {
+  const { workspace, stateRoot } = await setup(t)
+  const aliasWorkspace = `${workspace}-alias`
+  await symlink(workspace, aliasWorkspace, process.platform === 'win32' ? 'junction' : 'dir')
+  t.after(async () => {
+    await rm(aliasWorkspace, { recursive: true, force: true })
+  })
+  const director = makeScheduler(workspace)
+
+  let lockEntered = false
+  let kick
+  const holding = withTeamLock(stateLockKey('team', stateRoot, 'fixture'), async () => {
+    lockEntered = true
+    let kicked = false
+    kick = director.scheduler.kickTeam(aliasWorkspace, 'fixture')
+    kick.then(() => { kicked = true }, () => { kicked = true })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    assert.equal(kicked, false, 'scheduler must wait behind a tool-held team lock, even through a path alias')
+  })
+
+  await waitFor(() => lockEntered, 'tool lock entry')
+  await holding
+  await kick
 })

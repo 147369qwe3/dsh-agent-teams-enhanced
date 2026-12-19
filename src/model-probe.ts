@@ -5,8 +5,8 @@ import type { ExactRoute } from './model-directory.ts'
 import { WorkflowError } from './workflow-types.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename } from 'node:fs/promises'
-import { join } from 'node:path'
-import { findTeamByParticipant, readTeam, withTeamLock, writeTeam } from './state.ts'
+import { basename, join } from 'node:path'
+import { findTeamByParticipant, readTeam, stateLockKey, withTeamLock, writeTeam } from './state.ts'
 import { stateRootOf, workspaceOf, teamLockKey } from './tools-guards.ts'
 import type { ToolsConfig } from './tools-types.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -68,7 +68,7 @@ export async function probeModel(ctx: Context, owner: ProbeOwner, request: Probe
 async function durableProbe(ctx: Context, owner: ProbeOwner, request: ProbeRequest, signal?: AbortSignal): Promise<ModelProbeResult> {
  const store=await probeStore(ctx,owner);if(!store)return memoryProbe(ctx,owner,request,signal)
  assertStateWriter(store.root)
- return withTeamLock(store.file,async()=>{let rows:DurableProbe[]=[];try{const data=JSON.parse(await readFile(store.file,'utf8')) as {version:number;rows:DurableProbe[]};if(data.version!==1||!Array.isArray(data.rows))throw new Error('Invalid probe ledger');rows=data.rows}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw new WorkflowError('PROBE_LEDGER_UNAVAILABLE','Probe accounting cannot be recovered.',409)}
+  return withTeamLock(stateLockKey('probe',store.root,basename(store.file)),async()=>{let rows:DurableProbe[]=[];try{const data=JSON.parse(await readFile(store.file,'utf8')) as {version:number;rows:DurableProbe[]};if(data.version!==1||!Array.isArray(data.rows))throw new Error('Invalid probe ledger');rows=data.rows}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw new WorkflowError('PROBE_LEDGER_UNAVAILABLE','Probe accounting cannot be recovered.',409)}
  const payload=JSON.stringify([request.provider,request.model,request.reasoningEffort]),prior=rows.find(r=>r.result.requestId===request.requestId)
  if(prior){if(prior.payload!==payload)throw new WorkflowError('REQUEST_ID_CONFLICT','Request ID already names another route.',409);if(prior.result.requestStatus==='running'){prior.result.requestStatus='interrupted';prior.result.endedAt=Date.now();prior.result.cleanupStatus='unconfirmed';await saveProbes(store.file,rows)}await accountProbe(ctx,store.root,prior);return prior.result}
  if(request.confirmed!==true||!request.provider?.trim()||!request.model?.trim()||!/^[\w-]{1,128}$/u.test(request.requestId))throw new WorkflowError('PROBE_CONFIRMATION_REQUIRED','Explicit exact route required.')

@@ -10,7 +10,7 @@ import {
   type TeamTask,
 } from './types.ts'
 
-import { environmentRecoveryContractError, hasEnvironmentRecovery } from './environment-recovery.ts'
+import { environmentRecoveryLineageError, hasEnvironmentRecovery } from './environment-recovery.ts'
 import { taskEvidenceError } from './qg-create-completion.ts'
 import { contractStaleness, splitArtifactDrift } from './qg-drift.ts'
 import { FOLLOW_UP_VISIBLE_STATUSES, OPEN_FOLLOW_UP_STATUSES, VERDICT_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
@@ -494,18 +494,10 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
     // chain. A prior green verdict or the writer's own checks cannot replace it.
     const lineage = reviewedLineage(team, { kind: 'verification', sourceTaskId: item.id }).writes
     for (const write of lineage) {
-      const source = lineage.find(previous => previous.id === write.sourceTaskId)
-      if (taskKindOf(write) === 'repair' && !(write.sourceFindingIds?.length) && write.sourceGateTaskId === undefined
-        && source?.environmentFailure !== undefined && !hasEnvironmentRecovery(source)) {
-        blockers.push(`${write.id}: environment recovery source ${source.id} has no verified effective-directory attestation; do not reuse a v4 source-only recovery`)
-      }
+      const contractError = environmentRecoveryLineageError(team.tasks, write.sourceTaskId, write)
+      if (contractError !== undefined) blockers.push(`${write.id}: ${contractError}`)
     }
     if (lineage.some(hasEnvironmentRecovery)) {
-      for (const write of lineage) {
-        const source = lineage.find(previous => previous.id === write.sourceTaskId)
-        const contractError = source === undefined ? undefined : environmentRecoveryContractError(source, write)
-        if (contractError !== undefined) blockers.push(`${write.id}: ${contractError}`)
-      }
       const requiredCommands = [...new Set(lineage.flatMap(write => write.verify ?? []))]
       const verification = quality.find(candidate => taskKindOf(candidate) === 'verification'
         && candidate.status === 'completed' && (candidate.attempt ?? 0) > 0

@@ -219,6 +219,7 @@ export declare const zh: {
     'plan.conflictKeep': string;
     'plan.conflictTake': string;
     'plan.failed': string;
+    'plan.discardArchiveWarning': string;
     'team.stats.members': string;
     'team.stats.completed': string;
     'team.stats.messages': string;
@@ -472,6 +473,7 @@ export declare const en: {
     'plan.conflictKeep': string;
     'plan.conflictTake': string;
     'plan.failed': string;
+    'plan.discardArchiveWarning': string;
     'team.stats.members': string;
     'team.stats.completed': string;
     'team.stats.messages': string;

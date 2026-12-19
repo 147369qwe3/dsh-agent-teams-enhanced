@@ -140,6 +140,10 @@ test('writeArchivedSummary writes the given text verbatim and reports its path',
   const workspace = await mkdtemp(join(tmpdir(), 'archive-write-'))
   try {
     await mkdir(join(workspace, 'archive', 'd'), { recursive: true })
+    // A summary is part of a committed archive record. An incomplete directory
+    // must not gain a sidecar that makes it look complete.
+    await assert.rejects(writeArchivedSummary(workspace, 'd', '# orphan\n'), /missing team\.json/u)
+    await writeFile(join(workspace, 'archive', 'd', 'team.json'), JSON.stringify(teamState()), 'utf8')
     const path = await writeArchivedSummary(workspace, 'd', '# hello\n')
     assert.equal(path, join(workspace, 'archive', 'd', 'summary.md'))
     assert.equal(await readFile(path, 'utf8'), '# hello\n')

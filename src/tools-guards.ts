@@ -1,4 +1,3 @@
-import { assertStateWriter } from './state-writer.ts'
 /**
  * tools-guards: 由 tools.ts 机械拆分而来（行为逐字保留）。
  */
@@ -7,7 +6,7 @@ import { readArtifactScope } from './artifacts.ts'
 import { classifyScopePath, parseScopeEntry } from './qg-paths.ts'
 import { forkLineageNote, leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
 import { artifactDrift, bindReviewToRevision, isDocumentationPath, isGeneratedPath, isSemanticPath, isVersionMetadataPath, reviewChainDead, verdictScopePatterns } from './quality-gates.ts'
-import { CAPTAIN_KEY, findTeamByCaptain, findTeamByParticipant, readTeam, taskKindOf } from './state.ts'
+import { CAPTAIN_KEY, findTeamByCaptain, findTeamByParticipant, readTeam, stateLockKey, taskKindOf } from './state.ts'
 import { type ToolsConfig } from './tools-types.ts'
 import { type TeamMember, type TeamState, type TeamTask } from './types.ts'
 import { type Context } from '@deepseek-ai/cordis'
@@ -43,7 +42,7 @@ export function preflightStateRootOf(exec: ToolRunContext, config: ToolsConfig):
 /** Process-local lock key scoped by workspace state root and team id. */
 
 export function teamLockKey(stateRoot: string, teamId: string): string {
-  return `team:${stateRoot}:${teamId}`
+  return stateLockKey('team', stateRoot, teamId)
 }
 
 /**
@@ -166,8 +165,7 @@ export function bindClosingVerdict(workspace: string, team: TeamState, task: Tea
 /** Process-local lock key enforcing one active team per captain session. */
 
 export function captainLockKey(stateRoot: string, captainId: string): string {
-  assertStateWriter(stateRoot)
-  return `captain:${stateRoot}:${captainId}`
+  return stateLockKey('captain', stateRoot, captainId)
 }
 
 /** The team this captain currently leads, or a loud failure. */

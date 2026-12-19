@@ -23,7 +23,9 @@ const FAIL_CMD = `"${process.execPath}" -e "process.exit(3)"`
 
 async function tempDir(t, prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  // Git may still be releasing Windows directory handles when a test ends.
+  // Retry only this fixture cleanup; a real cleanup failure remains visible.
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
   return dir
 }
 

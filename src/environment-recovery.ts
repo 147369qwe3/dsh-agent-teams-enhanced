@@ -55,6 +55,37 @@ export function environmentRecoveryContractError(
   return undefined
 }
 
+/**
+ * A repair may name an earlier repair as its source. The original failed
+ * environment contract therefore remains binding through the whole source
+ * chain, not only on the immediate parent. A legacy environment failure
+ * without v5 directory evidence cannot regain a continuation path through a
+ * finding or gate parameter either.
+ */
+export function environmentRecoveryLineageError(
+  tasks: readonly TeamTask[],
+  sourceTaskId: string | undefined,
+  next: Pick<TeamTask, 'inScope' | 'outOfScope' | 'acceptance' | 'verify' | 'nonGoals' | 'verifyWrites' | 'deliverables' | 'rerunCwd'>,
+): string | undefined {
+  const seen = new Set<string>()
+  let currentId = sourceTaskId
+  while (currentId !== undefined) {
+    if (seen.has(currentId)) return `environment recovery source lineage contains a cycle at ${currentId}`
+    seen.add(currentId)
+    const current = tasks.find(task => task.id === currentId)
+    if (current === undefined) return undefined
+    if (current.environmentFailure !== undefined) {
+      if (!hasEnvironmentRecovery(current)) {
+        return `environment recovery source ${current.id} has no verified effective-directory attestation; do not reuse a v4 source-only recovery`
+      }
+      const error = environmentRecoveryContractError(current, next)
+      if (error !== undefined) return error
+    }
+    currentId = current.sourceTaskId
+  }
+  return undefined
+}
+
 /** Read the effective directory from the host, never from session identity metadata. */
 export function recoveryExecutionDirectory(contexts: readonly unknown[], session: unknown): string | undefined {
   for (const context of contexts) {

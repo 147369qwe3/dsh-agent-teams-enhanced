@@ -197,6 +197,7 @@ export function registerCreateTool(env: ToolEnv): void {
           if (existing !== undefined) {
             throw new Error(`team id "${teamId}" is taken by another captain —pick a different team name`)
           }
+          let created: { committed: true; state: TeamState }
           if (profileName === undefined && inlinePlan === undefined) {
             const state: TeamState = {
               name: teamName,
@@ -210,54 +211,58 @@ export function registerCreateTool(env: ToolEnv): void {
               ...staged ? { phase: 'staged' as const, planReviewState: 'awaiting_review' as const } : {},
             }
             await createTeamDir(stateRoot, state)
-            return { committed: true as const, state }
+            created = { committed: true, state }
+          } else {
+            created = await initializeProfileTeam({
+              ctx,
+              config,
+              memberSelections: env.memberSelections,
+              captain,
+              exec,
+              stateRoot,
+              teamName,
+              teamId,
+              profileName: profileName ?? 'inline-plan',
+              inlinePlan,
+              isolation: args.isolation,
+              description: args.description,
+              staged,
+            })
           }
-          return initializeProfileTeam({
-            ctx,
-            config,
-            memberSelections: env.memberSelections,
-            captain,
-            exec,
-            stateRoot,
-            teamName,
-            teamId,
-            profileName: profileName ?? 'inline-plan',
-            inlinePlan,
-            isolation: args.isolation,
-            description: args.description,
-            staged,
-          })
+          // Opt-in flags apply to both creation paths (bare and profile/inline).
+          // Apply them inside the team queue so a concurrent creator/editor
+          // cannot be overwritten by a stale post-create object. The first kick
+          // happens only after this callback returns, so no member can act yet.
+          let flagsChanged = false
+          if (args.rerun_checks === true && created.state.rerunChecks !== true) {
+            created.state.rerunChecks = true
+            flagsChanged = true
+          }
+          if (args.isolation === 'worktree' && created.state.isolation !== 'worktree') {
+            created.state.isolation = 'worktree'
+            flagsChanged = true
+          }
+          if (args.rerun_timeout_ms !== undefined) {
+            if (created.state.rerunTimeoutMs !== rerunTimeoutMs) {
+              created.state.rerunTimeoutMs = rerunTimeoutMs
+              flagsChanged = true
+            }
+          }
+          if (rerunCwdPatch !== undefined) {
+            if (created.state.rerunCwd !== rerunCwdPatch) {
+              created.state.rerunCwd = rerunCwdPatch
+              flagsChanged = true
+            }
+          }
+          if (worktreeInclude.length > 0 && created.state.isolationInclude === undefined) {
+            created.state.isolationInclude = worktreeInclude
+            flagsChanged = true
+          }
+          if (flagsChanged) await writeTeam(stateRoot, created.state)
+          return created
         })
       })
       if (created.committed) {
-        // Opt-in flags apply to both creation paths (bare and profile/inline).
-        // Written before the first kick, so no member can act on the team yet.
-        let flagsChanged = false
-        if (args.rerun_checks === true && created.state.rerunChecks !== true) {
-          created.state.rerunChecks = true
-          flagsChanged = true
-        }
-        if (args.isolation === 'worktree' && created.state.isolation !== 'worktree') {
-          created.state.isolation = 'worktree'
-          flagsChanged = true
-        }
-        if (args.rerun_timeout_ms !== undefined) {
-          if (created.state.rerunTimeoutMs !== rerunTimeoutMs) {
-            created.state.rerunTimeoutMs = rerunTimeoutMs
-            flagsChanged = true
-          }
-        }
-        if (rerunCwdPatch !== undefined) {
-          if (created.state.rerunCwd !== rerunCwdPatch) {
-            created.state.rerunCwd = rerunCwdPatch
-            flagsChanged = true
-          }
-        }
-        if (worktreeInclude.length > 0 && created.state.isolationInclude === undefined) {
-          created.state.isolationInclude = worktreeInclude
-          flagsChanged = true
-        }
-        if (flagsChanged) await writeTeam(stateRoot, created.state)
         try {
           await scheduler.kickTeam(workspace, created.state.id, await liveLeadAnchorAgent(ctx, created.state, captain))
         } catch (error: unknown) {

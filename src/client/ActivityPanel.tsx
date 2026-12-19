@@ -566,7 +566,7 @@ export function TeamSection({ team: inputTeam, fetchActivity, modelDirectory, on
   const selectArchive = async (generation: string): Promise<void> => {
     if (!fetchActivity) return
     archiveRequest.current?.abort()
-    if (generation === inputTeam.archiveGeneration) { setSelectedArchive(undefined); setArchiveError(''); return }
+    if (generation === inputTeam.archiveGeneration) { setSelectedArchive(undefined); setArchiveError(''); setArchiveLoading(false); return }
     const controller = new AbortController(); archiveRequest.current = controller
     setArchiveLoading(true); setArchiveError('')
     try {

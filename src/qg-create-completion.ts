@@ -29,7 +29,7 @@ import { validateContractCoherence } from './qg-contract.ts'
 import { authorLineage, reviewEligibilityError, supersedes } from './qg-review-chain.ts'
 import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList } from './qg-shared.ts'
 import { findingRevision } from './qg-findings.ts'
-import { environmentRecoveryContractError, hasEnvironmentRecovery } from './environment-recovery.ts'
+import { environmentRecoveryLineageError, hasEnvironmentRecovery } from './environment-recovery.ts'
 
 /** 完成门禁文案里对默认排除规则的称呼（#177）。 */
 const DEFAULT_RULE_LABEL: Record<DefaultExclusionRule, string> = {
@@ -173,10 +173,8 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
     if (source === undefined || !WRITE_KINDS.includes(taskKindOf(source))) {
       return { ok: false, error: `task ${input.sourceTaskId} has invalid source ${input.sourceTaskId} (a repair must fix an implementation or a repair, not a ${taskKindOf(source)} task)` }
     }
-    if (environmentRecovery && recoverySource !== undefined) {
-      const recoveryError = environmentRecoveryContractError(recoverySource, input)
-      if (recoveryError !== undefined) return { ok: false, error: recoveryError }
-    }
+    const recoveryError = environmentRecoveryLineageError(team.tasks, input.sourceTaskId, input)
+    if (recoveryError !== undefined) return { ok: false, error: recoveryError }
     if (hasGate) {
       const gate = team.tasks.find((item) => item.id === input.sourceGateTaskId)
       if (gate === undefined) {

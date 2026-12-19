@@ -446,6 +446,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   const discardStagedTeam: AgentTeamsRuntime['discardStagedTeam'] = async (captain, teamId) => {
     const workspace = workspaceOf(captain)
     const stateRoot = stateRootOf(workspace, config)
+    let archiveWarning: string | undefined
     const discarded = await withTeamLock(teamLockKey(stateRoot, teamId), async () => {
       const fresh = await requireFreshCaptainTeam(ctx, stateRoot, teamId, captain.id)
       requireStagedTeam(fresh)
@@ -454,15 +455,17 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       })
       // A staged plan owns no child sessions. Archiving releases the captain
       // immediately while retaining the rejected graph for later inspection.
-      await archiveTeamDir(stateRoot, fresh.id)
+      const archived = await archiveTeamDir(stateRoot, fresh.id)
+      archiveWarning = archived.commitMarkerWarning
       return { teamId: fresh.id, teamName: fresh.name }
     })
+    if (archiveWarning !== undefined) ctx.logger.warn(`agent-teams: ${archiveWarning}`)
     // Preserve this control fact for the next genuine user turn, then abort the
     // still-running Captain turn. Without both operations a late model step can
     // observe the missing active team and incorrectly create it again.
     try {
       captain.inject(createUserMessage({
-        content: [{ type: 'text', text: stagedPlanDiscardContext(discarded.teamName) }],
+        content: [{ type: 'text', text: stagedPlanDiscardContext(discarded.teamName, archiveWarning) }],
         source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(captain)),
       }))
     } catch (error: unknown) {
@@ -472,7 +475,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       ctx.logger.warn(`agent-teams: failed to inject discard context for "${discarded.teamId}": ${String(error)}`)
     }
     captain.cancel({ kind: 'user' }, { keepInbox: true })
-    return { teamId: discarded.teamId }
+    return { teamId: discarded.teamId, ...archiveWarning === undefined ? {} : { archive_warning: archiveWarning } }
   }
 
   const env = { ctx, config, auditor, scheduler, dispatchMember, updatePlanBatch, updateStagedPlanBatch, updateStagedPlan, approveStagedTeam, continueStagedPlanning, discardStagedTeam } as ToolEnv

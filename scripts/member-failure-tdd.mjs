@@ -11,14 +11,17 @@ import { apply as installRetry } from '@deepseek-ai/dsh-llm-retry'
 import { installMemberSelectionRuntime } from '../lib/members.js'
 import { installTeamScheduler } from '../lib/scheduler.js'
 import { readCurrentMailbox } from '../lib/mailbox.js'
-import { appendMailbox, beginTaskAttempt, createMessage, createTeamDir, readTeam, readMailbox, readUnreadMailbox, withTeamLock, writeTeam } from '../lib/state.js'
+import { appendMailbox, beginTaskAttempt, createMessage, createTeamDir, readTeam, readMailbox, readUnreadMailbox, stateLockKey, withTeamLock, writeTeam } from '../lib/state.js'
 
 const deliveryHarness = process.argv.includes('--delivery-harness')
 const modernHarness = deliveryHarness || process.argv.includes('--modern-harness')
 const hostQueue = Symbol.for(deliveryHarness ? 'dsh.subagent.deliverPrompt' : 'dsh.subagent.queuePrompt')
 
 async function eventually(predicate) {
-  for (let i = 0; i < 100; i++) {
+  // The predicate reads durable state and may wait behind another process's
+  // lock. Windows antivirus and indexers can make that take seconds without
+  // indicating a scheduling failure.
+  for (let i = 0; i < 500; i++) {
     if (await predicate()) return
     await delay(10)
   }
@@ -229,7 +232,7 @@ await test('disposed setup cannot resume fallback after the team lock is release
   const h = await fixture(t, { fallback: { provider: 'backup', model: 'backup-model' }, nativeRecovery: true })
   const entered = Promise.withResolvers()
   const release = Promise.withResolvers()
-  const lock = withTeamLock(`team:${h.stateRoot}:team`, async () => {
+  const lock = withTeamLock(stateLockKey('team', h.stateRoot, 'team'), async () => {
     entered.resolve()
     await release.promise
   })
@@ -344,7 +347,7 @@ await test('a queued error cannot fail a newer attempt created before it gets th
   let release
   let locked
   const ready = new Promise(resolve => { locked = resolve })
-  const lock = withTeamLock(`team:${h.stateRoot}:team`, async () => {
+  const lock = withTeamLock(stateLockKey('team', h.stateRoot, 'team'), async () => {
     locked()
     await new Promise(resolve => { release = resolve })
     const team = await h.state()
@@ -356,7 +359,7 @@ await test('a queued error cannot fail a newer attempt created before it gets th
   h.terminal()
   release()
   await lock
-  await withTeamLock(`team:${h.stateRoot}:team`, async () => {})
+  await withTeamLock(stateLockKey('team', h.stateRoot, 'team'), async () => {})
   assert.equal((await h.state()).tasks[0].status, 'in_progress')
   assert.equal((await h.state()).tasks[0].attemptId, 'a2')
   assert.equal((await h.mailbox()).length, 0)
@@ -426,7 +429,7 @@ for (const [label, reason, continues] of [
     if (continues) h.turnEvent('step/start', { turn: 1, step: 2 })
     h.turnEvent('turn/end', { turn: 1, reason: { kind: reason } })
     h.settleSilently()
-    await withTeamLock(`team:${h.stateRoot}:team`, async () => {})
+    await withTeamLock(stateLockKey('team', h.stateRoot, 'team'), async () => {})
     assert.equal((await h.state()).tasks[0].status, 'in_progress')
     assert.equal((await h.mailbox()).length, 0)
   })
@@ -444,7 +447,7 @@ for (const [label, update] of [
     await writeTeam(h.stateRoot, team)
     h.turnEvent('turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
     h.settleSilently()
-    await withTeamLock(`team:${h.stateRoot}:team`, async () => {})
+    await withTeamLock(stateLockKey('team', h.stateRoot, 'team'), async () => {})
     assert.deepEqual((await h.state()).tasks[0], team.tasks[0])
     assert.equal((await h.mailbox()).length, 0)
   })

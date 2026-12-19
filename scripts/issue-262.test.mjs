@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { assembleTeamSnapshot } from '../lib/snapshot.js'
 import { beginTaskAttempt, taskVisualState, writeTeam, readTeam } from '../lib/state.js'
 import { zh, en } from '../lib/client/locales.js'
+import { stagedPlanDiscardContext } from '../lib/tools-lifecycle.js'
 
 const hook = registerHooks({ resolve(specifier, context, next) {
   let source
@@ -95,4 +96,13 @@ test('claimed precedence and mixed failed work do not masquerade as blocked or s
   const html = render(team)
   assert.match(html, /Claimed: t1/)
   assert.doesNotMatch(html, /automatic loop has stopped/)
+})
+
+test('discard warning reaches the model-facing context without changing the discard decision', () => {
+  const normal = stagedPlanDiscardContext('review-draft')
+  assert.doesNotMatch(normal, /final commit marker could not be finalized/)
+  const warned = stagedPlanDiscardContext('review-draft', 'rename failed')
+  assert.match(warned, /final commit marker could not be finalized: rename failed/)
+  assert.match(warned, /Do not call agent_teams_create/)
+  assert.match(warned, /must not be retried as a discard/)
 })

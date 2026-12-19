@@ -8,7 +8,7 @@ import { firstTurnWithoutOutput, hasEnvironmentRecovery, isEnvironmentFailure, s
 import { installMemberSelectionRuntime } from '../lib/members.js'
 import { snapshotWorkspacePaths } from '../lib/artifacts.js'
 import { createTeamDir, readTeam, writeTeam } from '../lib/state.js'
-import { validateCreateTask, evaluateQualityCompletion } from '../lib/quality-gates.js'
+import { validateCreateTask, evaluateQualityCompletion, amendTaskContract } from '../lib/quality-gates.js'
 import { canDeclareDelivery } from '../lib/qg-delivery.js'
 
 const failure = { code: 'PI_AI_ERROR', message: 'sandbox setup failed: SetNamedSecurityInfoW (Win32 5)' }
@@ -83,11 +83,68 @@ test('a recovered write still requires a fresh passing independent review', () =
   assert.equal(final.ok, true, JSON.stringify(final))
   const legacy = structuredClone(failed); delete legacy.environmentFailure.directoryEvidenceVersion
   assert.equal(canDeclareDelivery(teamOf([legacy, repair, verification, review]), audit).ok, false)
+  // A finding id supplied by the captain does not upgrade a v4 failure into a
+  // repairable source. The delivery gate checks the environment lineage itself.
+  const laundered = { ...repair, sourceFindingIds: ['does-not-exist'] }
+  assert.equal(canDeclareDelivery(teamOf([legacy, laundered, verification, review]), audit).ok, false)
   for (const change of [{ assignee: 'writer' }, { reviewedAttempt: 0 }, { commandsRun: [] }, { reviewedArtifacts: [] }]) {
     assert.equal(canDeclareDelivery(teamOf([failed, repair, { ...verification, ...change }, review]), audit).ok, false)
   }
   assert.equal(canDeclareDelivery(teamOf([failed, repair, verification, { ...review, assignee: 'writer' }]), audit).ok, false)
   assert.equal(evaluateQualityCompletion(repair, { status: 'completed', commandsRun: [{ command: 'node --test', status: 'blocked' }] }).ok, false)
+})
+
+test('legacy environment failures cannot be laundered into a repair through findings or a gate', () => {
+  const legacy = source()
+  delete legacy.environmentFailure.directoryEvidenceVersion
+  const laundered = {
+    ...repairInput,
+    sourceFindingIds: ['does-not-exist'],
+    acceptance: ['trivial'],
+    verify: ['echo unchecked'],
+    rerunCwd: 'elsewhere',
+  }
+  const result = validateCreateTask(teamOf([legacy]), laundered)
+  assert.equal(result.ok, false)
+  assert.match(String(result.error), /no verified effective-directory attestation/u)
+  // The same shape from a verified v5 source is admitted (and still bound).
+  assert.equal(validateCreateTask(teamOf([source()]), {
+    ...repairInput,
+    sourceFindingIds: ['does-not-exist'],
+  }).ok, true)
+})
+
+test('a chained repair preserves the original verified environment contract', () => {
+  const recovered = {
+    id: 't2', subject: 'recover', kind: 'repair', status: 'completed', sourceTaskId: 't1',
+    dependencies: [], assignee: 'writer', attempt: 1, createdAt: 3, updatedAt: 4,
+    inScope: ['app.ts'], outOfScope: ['secrets/'], nonGoals: ['no release'], acceptance: ['works'], verify: ['node --test'],
+  }
+  const team = teamOf([source(), recovered])
+  for (const change of [
+    { acceptance: ['trivial'] },
+    { verify: ['echo unchecked'] },
+    { rerunCwd: 'elsewhere' },
+    { inScope: ['other.ts'] },
+  ]) {
+    const child = {
+      ...repairInput, subject: 'follow-up repair', sourceTaskId: 't2', sourceFindingIds: ['f1'],
+      ...change,
+    }
+    const result = validateCreateTask(team, child)
+    assert.equal(result.ok, false, JSON.stringify(change))
+    assert.match(String(result.error), /environment recovery must preserve/u)
+
+    // The same lineage rule applies when an existing child is amended.
+    const pending = {
+      ...repairInput, id: 't3', subject: 'pending repair', status: 'pending',
+      sourceTaskId: 't2', sourceFindingIds: ['f1'], attempt: 0, createdAt: 5, updatedAt: 6,
+    }
+    const amended = amendTaskContract(teamOf([source(), recovered, pending]), pending,
+      change, 'captain', 'try to weaken the inherited recovery contract')
+    assert.equal(amended.ok, false, JSON.stringify(change))
+    assert.match(String(amended.error), /environment recovery must preserve/u)
+  }
 })
 
 // Drive the real terminal error listener and whenIdle boundary, including lock-time races.

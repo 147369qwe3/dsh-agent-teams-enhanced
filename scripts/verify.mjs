@@ -1632,18 +1632,18 @@ try {
   await rm(restoreWorkspace, { recursive: true, force: true })
 }
 
-console.log('8/8 state-file atomic write hardening (Windows EPERM fallback)')
+console.log('9/9 state-file atomic write guarantees (Windows fail-closed on a held target)')
 // The durable state files (team.json, mailboxes, retired index) are replaced
 // through `atomicWriteText` = write-temp + rename. On Windows a rename over an
 // existing target throws EPERM while another process holds it open without
-// FILE_SHARE_DELETE; the hardened path retries the rename a few times and then
-// degrades to a direct overwrite (content-equivalent because the temp file was
-// fully written). These checks pin that behavior through the injectable seam
-// and, on Windows, against a real cross-process handle lock.
+// FILE_SHARE_DELETE. Retry briefly, but never overwrite the live target in
+// place: a torn JSON file is worse than a visible failed write. These checks
+// pin that behavior through the injectable seam and, on Windows, against a
+// real cross-process handle lock.
 const atomicStateRoot = await mkdtemp(join(tmpdir(), 'dsh-agent-teams-atomic-'))
 try {
   const {
-    replaceFileAtomicOrDirect,
+    replaceFileAtomic,
     writeTeam,
   } = await import('../lib/state.js')
   const epermError = () => Object.assign(
@@ -1652,56 +1652,42 @@ try {
   )
 
   let renameCalls = 0
-  let fallbackWrites = 0
   let fallbackRemovals = 0
-  let fallbackContent = ''
   const fallbackTarget = join(atomicStateRoot, 'forced', 'team.json')
-  await replaceFileAtomicOrDirect('forced.tmp', fallbackTarget, '{"fallback":1}', {
-    rename: async () => { renameCalls += 1; throw epermError() },
-    writeFile: async (_file, content) => { fallbackWrites += 1; fallbackContent = content },
-    remove: async () => { fallbackRemovals += 1 },
-  }, { retryDelayMs: 1 })
+  let persistentError
+  try {
+    await replaceFileAtomic('forced.tmp', fallbackTarget, {
+      rename: async () => { renameCalls += 1; throw epermError() },
+      remove: async () => { fallbackRemovals += 1 },
+    }, { retryDelayMs: 1 })
+  } catch (error) {
+    persistentError = error
+  }
   check(
-    'persistent EPERM exhausts the rename retries (1 initial + 3 retries)',
-    renameCalls === 4,
+    'persistent EPERM exhausts the rename retries (1 initial + 20 retries)',
+    renameCalls === 21,
     `renameCalls = ${renameCalls}`,
   )
   check(
-    'persistent EPERM falls back to a direct overwrite of the target',
-    fallbackWrites === 1 && fallbackContent === '{"fallback":1}',
-    `fallbackWrites = ${fallbackWrites}`,
+    'persistent EPERM fails with the original error, not an AggregateError',
+    persistentError instanceof Error && persistentError.code === 'EPERM' && !(persistentError instanceof AggregateError),
+    String(persistentError),
   )
-  check('the temp file is removed after the fallback write', fallbackRemovals === 1)
+  check('the temp file is removed after the failed atomic write', fallbackRemovals === 1)
 
   let transientCalls = 0
-  let transientWrites = 0
-  await replaceFileAtomicOrDirect('transient.tmp', join(atomicStateRoot, 'transient', 'team.json'), '{"retried":2}', {
+  await replaceFileAtomic('transient.tmp', join(atomicStateRoot, 'transient', 'team.json'), {
     rename: async () => {
       transientCalls += 1
       if (transientCalls <= 2) throw epermError()
     },
-    writeFile: async (file, content) => { transientWrites += 1; await writeFile(file, content) },
     remove: async () => undefined,
   }, { retryDelayMs: 1 })
   check(
-    'a transient EPERM recovers via rename retries without the fallback',
-    transientCalls === 3 && transientWrites === 0,
-    `renameCalls = ${transientCalls}, fallbackWrites = ${transientWrites}`,
+    'a transient EPERM recovers via rename retries',
+    transientCalls === 3,
+    `renameCalls = ${transientCalls}`,
   )
-
-  let aggregateThrown = false
-  let dualRemovals = 0
-  try {
-    await replaceFileAtomicOrDirect('dual.tmp', join(atomicStateRoot, 'dual', 'team.json'), 'x', {
-      rename: async () => { throw epermError() },
-      writeFile: async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }) },
-      remove: async () => { dualRemovals += 1 },
-    }, { retryDelayMs: 1 })
-  } catch (error) {
-    aggregateThrown = error instanceof AggregateError
-  }
-  check('failure of both the atomic and the direct path raises AggregateError', aggregateThrown)
-  check('the temp file is removed even after a dual failure', dualRemovals === 1)
 
   if (process.platform === 'win32') {
     // Real cross-process lock: hold team.json with FileShare.ReadWrite (no
@@ -1747,23 +1733,47 @@ try {
       holder.stdout.on('data', onData)
       holder.on('exit', onExit)
     })
+    const stopHolder = async () => {
+      if (holder.exitCode !== null || holder.signalCode !== null) return
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 5_000)
+        holder.once('exit', () => { clearTimeout(timer); resolve() })
+        holder.kill()
+      })
+    }
     try {
       if (held) {
+        const before = await readFile(lockedJson, 'utf8')
         lockedTeam.members.push({ id: 'sess-new', name: 'member', joinedAt: Date.now(), status: 'idle' })
-        await writeTeam(atomicStateRoot, lockedTeam)
-        const persisted = JSON.parse(await readFile(lockedJson, 'utf8'))
+        let lockError
+        try { await writeTeam(atomicStateRoot, lockedTeam) } catch (error) { lockError = error }
+        const after = await readFile(lockedJson, 'utf8')
         const leftovers = (await readdir(join(atomicStateRoot, lockedTeam.id))).filter(name => name.endsWith('.tmp'))
         check(
-          'writeTeam survives a real Windows lock without FILE_SHARE_DELETE',
-          persisted.members.length === 1 && leftovers.length === 0,
-          `members = ${persisted.members.length}, tmp leftovers = ${leftovers.join(', ') || 'none'}`,
+          'writeTeam rejects a target held without FILE_SHARE_DELETE instead of overwriting it',
+          lockError instanceof Error && ['EPERM', 'EACCES', 'EBUSY'].includes(lockError.code),
+          String(lockError),
+        )
+        check('a failed writeTeam leaves the previous team.json byte-identical', after === before)
+        check('a failed writeTeam removes its temp file', leftovers.length === 0, `tmp leftovers = ${leftovers.join(', ') || 'none'}`)
+        await stopHolder()
+        let retryError
+        try { await writeTeam(atomicStateRoot, lockedTeam) } catch (error) { retryError = error }
+        const persisted = JSON.parse(await readFile(lockedJson, 'utf8'))
+        const retryLeftovers = (await readdir(join(atomicStateRoot, lockedTeam.id))).filter(name => name.endsWith('.tmp'))
+        check(
+          'writeTeam succeeds after the real Windows handle lock is released',
+          retryError === undefined && persisted.members.length === 1 && retryLeftovers.length === 0,
+          retryError === undefined
+            ? `members = ${persisted.members.length}, tmp leftovers = ${retryLeftovers.join(', ') || 'none'}`
+            : String(retryError),
         )
       }
       // Archive moves the whole team directory with `rename(source, target)`.
       // The same Windows delete-sharing EPERM applies when a file below the
       // directory is momentarily locked, so it retries the rename. Release
       // the real lock only after observing the first OS rename rejection;
-      // PowerShell startup/scheduling must not race a 150 ms retry budget.
+      // PowerShell startup/scheduling must not race the bounded rename retry budget.
       const { archiveTeamDir } = await import('../lib/state.js')
       const transientTeam = {
         name: 'Transient Lock Team',
@@ -1862,13 +1872,7 @@ try {
         }
       }
     } finally {
-      holder.kill()
-      if (holder.exitCode === null && holder.signalCode === null) {
-        await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 5_000)
-          holder.once('exit', () => { clearTimeout(timer); resolve() })
-        })
-      }
+      await stopHolder()
     }
   } else {
     check('real Windows lock integration skipped on this platform', true)

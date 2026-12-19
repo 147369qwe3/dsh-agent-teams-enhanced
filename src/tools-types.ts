@@ -96,7 +96,7 @@ export interface AgentTeamsRuntime {
   updateStagedPlanBatch(captain: Agent, teamId: string, mutations: readonly StagedPlanMutation[], signal?: AbortSignal): Promise<TeamState>
   approveStagedTeam(captain: Agent, teamId: string, signal?: AbortSignal): Promise<{ teamId: string; members: number; tasks: number }>
   continueStagedPlanning(captain: Agent, teamId: string): Promise<{ teamId: string; alreadyWaiting: boolean }>
-  discardStagedTeam(captain: Agent, teamId: string): Promise<{ teamId: string }>
+  discardStagedTeam(captain: Agent, teamId: string): Promise<{ teamId: string; archive_warning?: string }>
 }
 
 /** The caller agent, or a loud failure for non-agent callers. */

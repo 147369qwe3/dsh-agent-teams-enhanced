@@ -19,7 +19,7 @@ process.on('message',async ({id,action})=>{try {
  else if(action==='preflight')await s.writePreflightLedger(root,{drafts:{},approvals:{}});
  else if(action==='retire')await s.recordRetiredMemberIds(root,['m']);
  else if(action==='archive')await s.archiveTeamDir(root,'t');
- else await s.withTeamLock('team:'+root+':t',async()=>{const t=await s.readTeam(root,'t');t.taskSeq++;await s.writeTeam(root,t)});
+  else await s.withTeamLock(s.stateLockKey('team',root,'t'),async()=>{const t=await s.readTeam(root,'t');t.taskSeq++;await s.writeTeam(root,t)});
  process.send({id,ok:true});
  }catch(e){process.send({id,ok:false,error:e.message})}});
 process.send({ready:true});`
@@ -108,4 +108,41 @@ test('simultaneous first writers have one winner, including before any team exis
   assert.equal(results.filter(result => result.ok).length, 1)
   assert.match(results.find(result => !result.ok).error, /occupied|ownership operation/)
   assert.equal(JSON.parse(await readFile(join(directory, 't', 'team.json'), 'utf8')).id, 't')
+})
+
+test('structured lock scopes serialize aliases of one state root', async t => {
+  const { withTeamLock, stateLockKey } = await import('../lib/state.js')
+  const directory = await root(t)
+  const shapes = [
+    ['team', 'team-1'],
+    ['captain', 'captain:C:\\workspace\\session:one'],
+    ['archive', 'team-1'],
+    ['probe', 'ledger.json'],
+    ['preflight', ''],
+    ['retired-members', ''],
+  ]
+  for (const [name, suffix] of shapes) {
+    await t.test(name, async () => {
+      const actual = join(directory, `actual-${name}`), alias = join(directory, `alias-${name}`)
+      await mkdir(actual)
+      await symlink(actual, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      let value = 0
+      let started
+      const firstStarted = new Promise(resolve => { started = resolve })
+      const first = withTeamLock(stateLockKey(name, actual, suffix), async () => {
+        value = 0
+        started()
+        await new Promise(resolve => setTimeout(resolve, 60))
+        value += 1
+        return value
+      })
+      await firstStarted
+      const second = withTeamLock(stateLockKey(name, alias, suffix), async () => {
+        value += 1
+        return value
+      })
+      assert.equal(await second, 2)
+      assert.equal(await first, 1)
+    })
+  }
 })

@@ -103,6 +103,7 @@ export interface AgentTeamsRuntime {
     }>;
     discardStagedTeam(captain: Agent, teamId: string): Promise<{
         teamId: string;
+        archive_warning?: string;
     }>;
 }
 /** The caller agent, or a loud failure for non-agent callers. */

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { canDeclareDelivery, reviewCoverageIssue } from './qg-delivery.ts'
 import { auditTeamWorkspace } from './workspace-audit.ts'
-import { readTeam, withTeamLock, writeTeam } from './state.ts'
+import { readTeam, stateLockKey, withTeamLock, writeTeam } from './state.ts'
 import { sessionLeadsTeamAsync } from './lineage.ts'
 import type { EscalationResolution, TeamState } from './types.ts'
 
@@ -55,7 +55,7 @@ export function registerEscalationResolutionCommand(ctx: Context, stateDir: stri
         const workspace = agent.session.header.cwd
         if (!workspace) throw new Error('Owner workspace is unavailable')
         const root = join(workspace, stateDir)
-        const result = await withTeamLock(`team:${root}:${request.teamId}`, async () => {
+        const result = await withTeamLock(stateLockKey('team', root, request.teamId), async () => {
           const team = await readTeam(root, request.teamId)
           if (!team || !await sessionLeadsTeamAsync(ctx, team, agent.id)) throw new Error('Team is not owned by this session')
           const existing = team.escalationResolutions?.find(item => item.commandId === invocation.commandId)
@@ -96,7 +96,7 @@ export function registerEscalationResolutionCommand(ctx: Context, stateDir: stri
     const workspace = agent.session.header.cwd
     if (!workspace) throw new Error('Owner workspace disappeared')
     const root = join(workspace, stateDir)
-    await withTeamLock(`team:${root}:${request.teamId}`, async () => {
+    await withTeamLock(stateLockKey('team', root, request.teamId), async () => {
       const team = await readTeam(root, request.teamId)
       if (!team || !await sessionLeadsTeamAsync(ctx, team, agent.id)) throw new Error('Owner changed')
       const prior = team.escalationResolutions?.find(item => item.commandId === commandId)

@@ -17,7 +17,7 @@ import { assertStateWriter } from './state-writer.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { validateControlledRun } from './workflow-types.ts'
 import { validMetricsState } from './run-metrics.ts'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, renameSync } from 'node:fs'
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemberToolFilter } from './tool-policies.ts'
@@ -97,6 +97,32 @@ export const AUDIT_FILE_ROTATE_BYTES = 512 * 1024
 /** In-process per-team mutation queues (promise chains). */
 const locks = new Map<string, Promise<unknown>>()
 
+export type StateLockScope = 'team' | 'archive' | 'captain' | 'probe' | 'preflight' | 'retired-members'
+const STATE_LOCK_PREFIX = '@agent-teams-state-lock:'
+
+/**
+ * Mark a queue as belonging to a state root. The JSON frame avoids guessing a
+ * root boundary from ':' delimiters: session ids and paths may both contain
+ * colons (notably Windows drive letters). An opaque string without this exact
+ * frame remains an ordinary process-local lock key.
+ */
+export function stateLockKey(scope: StateLockScope, stateRoot: string, suffix = ''): string {
+  return STATE_LOCK_PREFIX + JSON.stringify([scope, stateRoot, suffix])
+}
+
+function parseStateLockKey(key: string): { scope: StateLockScope; root: string; suffix: string } | undefined {
+  if (!key.startsWith(STATE_LOCK_PREFIX)) return undefined
+  try {
+    const value: unknown = JSON.parse(key.slice(STATE_LOCK_PREFIX.length))
+    if (!Array.isArray(value) || value.length !== 3 || value.some(item => typeof item !== 'string')) return undefined
+    const [scope, root, suffix] = value as [StateLockScope, string, string]
+    if (!['team', 'archive', 'captain', 'probe', 'preflight', 'retired-members'].includes(scope) || root === '') return undefined
+    return { scope, root, suffix }
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Serialize mutations of one team across the whole process.
  * @param key - the team id (or any mutation scope).
@@ -104,20 +130,25 @@ const locks = new Map<string, Promise<unknown>>()
  * @returns the mutation's result.
  */
 export async function withTeamLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  // Only structured mutation scopes carry a root; arbitrary queue names are
-  // still supported. Team ids are path components and cannot contain ':'.
-  const root = key.startsWith('team:') ? key.slice(5, key.lastIndexOf(':'))
-    : key.startsWith('preflight:') ? key.slice(10)
-    : key.startsWith('retired-members:') ? key.slice(16) : undefined
-  if (root) assertStateWriter(root)
-  const previous = locks.get(key) ?? Promise.resolve()
+  // Structured mutation scopes carry a state root. Canonicalize that root
+  // before using the key as a process-local queue name: otherwise two aliases
+  // (for example a junction and its target) share ownership but run their
+  // read-modify-write callbacks concurrently. Arbitrary queue names remain
+  // opaque process-local keys and never create or claim a state directory.
+  let queueKey = key
+  const structured = parseStateLockKey(key)
+  if (structured !== undefined) {
+    assertStateWriter(structured.root)
+    queueKey = stateLockKey(structured.scope, realpathSync(structured.root), structured.suffix)
+  }
+  const previous = locks.get(queueKey) ?? Promise.resolve()
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
   const tail = previous.then(() => gate)
-  locks.set(key, tail)
+  locks.set(queueKey, tail)
   await previous
   try {
-    if (root) assertStateWriter(root)
+    if (structured !== undefined) assertStateWriter(structured.root)
     return await fn()
   } finally {
     release()
@@ -125,7 +156,7 @@ export async function withTeamLock<T>(key: string, fn: () => Promise<T>): Promis
     // teams do not leave one resolved promise chained forever (the same
     // cleanup discipline as the scheduler's serializeMember). A successor
     // that already appended itself owns the map slot; keep its entry.
-    if (locks.get(key) === tail) locks.delete(key)
+    if (locks.get(queueKey) === tail) locks.delete(queueKey)
   }
 }
 
@@ -688,7 +719,7 @@ export async function readRetiredMemberIds(stateRoot: string): Promise<Set<strin
 export async function recordRetiredMemberIds(stateRoot: string, memberIds: readonly string[]): Promise<void> {
   const additions = memberIds.filter(id => id !== '')
   if (additions.length === 0) return
-  await withTeamLock(`retired-members:${stateRoot}`, async () => {
+  await withTeamLock(stateLockKey('retired-members', stateRoot), async () => {
     const retired = await readRetiredMemberIds(stateRoot)
     for (const id of additions) retired.add(id)
     await mkdir(stateRoot, { recursive: true })
@@ -1193,12 +1224,14 @@ function stripLeadingBom(value: string): string {
   return value.charCodeAt(0) === 0xFEFF ? value.slice(1) : value
 }
 
-/** Rename attempts before falling back to a direct overwrite. */
-const ATOMIC_RENAME_RETRIES = 3
-/** Pause between rename attempts, giving a briefly-locking owner time to finish. */
-const ATOMIC_RENAME_RETRY_DELAY_MS = 50
+/** Rename retries before failing the state write. */
+const ATOMIC_RENAME_RETRIES = 20
+/** Initial pause between rename attempts, giving a briefly-locking owner time to finish. */
+const ATOMIC_RENAME_RETRY_DELAY_MS = 25
+/** Ceiling for the growing pause; a persistently held target still fails closed promptly. */
+const ATOMIC_RENAME_MAX_RETRY_DELAY_MS = 250
 /**
- * Rename error codes worth retrying before the direct-write fallback. On
+ * Rename error codes worth retrying before failing the write. On
  * Windows, replacing an existing file whose target is momentarily held open
  * without FILE_SHARE_DELETE surfaces as EPERM (or EACCES/EBUSY variants);
  * EEXIST/ENOTEMPTY cover other "target busy" edge shapes.
@@ -1215,40 +1248,38 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Filesystem primitives used by {@link replaceFileAtomicOrDirect}; injectable for tests. */
+/** Filesystem primitives used by {@link replaceFileAtomic}; injectable for tests. */
 export interface AtomicReplacePrimitives {
   rename: (from: string, to: string) => Promise<void>
-  writeFile: (file: string, content: string) => Promise<void>
   remove: (file: string) => Promise<void>
 }
 
-/** Tuning knobs for {@link replaceFileAtomicOrDirect} (defaults match production). */
+/** Tuning knobs for {@link replaceFileAtomic} (defaults match production). */
 export interface AtomicReplaceOptions {
-  /** Rename attempts before the direct-write fallback (default 3). */
+  /** Rename retries before failing the write (default 20). */
   retries?: number
-  /** Delay between rename attempts in ms (default 50). */
+  /** Initial delay between rename attempts in ms (default 25; grows linearly up to 250). */
   retryDelayMs?: number
 }
 
 /**
- * Replace `file` with `content`, preferring an atomic same-directory rename of
- * an already-written temp file.
+ * Replace `file` with an already-written same-directory temp file, without
+ * ever exposing a partially overwritten target.
  *
  * On Windows, `rename(tmp, file)` over an existing target throws EPERM while
  * any other process keeps the target open without FILE_SHARE_DELETE (editors,
- * indexers, antivirus scans, preview panes). By that point the payload has
- * already been fully written to the temp file, so a direct overwrite of the
- * target is a content-equivalent degraded path: retry the rename a few times
- * (transient locks clear quickly), then write the target in place. Every path
- * removes the temp file; when both the atomic rename and the direct write
- * fail, the combined error surfaces as an {@link AggregateError}.
+ * indexers, antivirus scans, preview panes, or another team's state reader).
+ * Retry with a bounded growing pause so a transient lock can clear without
+ * holding the team lock through an unbounded wait. If the target remains
+ * locked, fail the operation and remove the temp file. Writing over the live
+ * target would expose a torn JSON file to the next reader, so there is
+ * deliberately no direct-overwrite fallback.
  *
- * @returns nothing once the file has been replaced by one of the two paths.
+ * @returns nothing once the target has been atomically replaced.
  */
-export async function replaceFileAtomicOrDirect(
+export async function replaceFileAtomic(
   temporary: string,
   file: string,
-  content: string,
   primitives: AtomicReplacePrimitives,
   options: AtomicReplaceOptions = {},
 ): Promise<void> {
@@ -1260,31 +1291,19 @@ export async function replaceFileAtomicOrDirect(
       return
     } catch (error: unknown) {
       if (isRetryableRenameError(error) && attempt < retries) {
-        await sleep(retryDelayMs)
+        await sleep(Math.min(retryDelayMs * (attempt + 1), ATOMIC_RENAME_MAX_RETRY_DELAY_MS))
         continue
       }
-      let fallbackError: unknown
-      try {
-        await primitives.writeFile(file, content)
-      } catch (writeError: unknown) {
-        fallbackError = writeError
-      }
       await primitives.remove(temporary).catch(() => undefined)
-      if (fallbackError !== undefined) {
-        throw new AggregateError(
-          [error, fallbackError],
-          `failed to replace "${file}" atomically (${String(error)}) or by direct write (${String(fallbackError)})`,
-        )
-      }
-      return
+      throw error
     }
   }
 }
 
 /**
- * Atomically replace one UTF-8 state file from a same-directory temp file,
- * degrading to a direct overwrite when the atomic rename cannot proceed
- * (see {@link replaceFileAtomicOrDirect} for the Windows EPERM rationale).
+ * Atomically replace one UTF-8 state file from a same-directory temp file.
+ * A target held open without delete sharing fails closed with the original
+ * filesystem error; its previous complete bytes remain in place.
  */
 async function atomicWriteText(file: string, content: string, commit?: TeamWriteCommit): Promise<void> {
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
@@ -1302,17 +1321,14 @@ async function atomicWriteText(file: string, content: string, commit?: TeamWrite
   const commitIfActive = (replace: () => void): boolean => {
     if (commit?.signal.aborted) return false
     replace()
-    // An effect failure is not a filesystem failure. Do not let the Windows
-    // retry/direct overwrite run the effect again.
+    // An effect failure is not a filesystem failure. Do not let a rename
+    // retry run the effect again.
     try { commit?.onCommit() } catch (error) { effectFailure = { error } }
     return true
   }
-  await replaceFileAtomicOrDirect(temporary, file, content, {
+  await replaceFileAtomic(temporary, file, {
     rename: commit === undefined ? (from, to) => rename(from, to) : async (from, to) => {
       if (!commitIfActive(() => renameSync(from, to))) await remove(from).catch(() => undefined)
-    },
-    writeFile: commit === undefined ? (target, payload) => writeFile(target, payload, 'utf8') : async (target, payload) => {
-      commitIfActive(() => writeFileSync(target, payload, 'utf8'))
     },
     remove,
   })
@@ -1381,7 +1397,7 @@ export async function withPreflightLedger<T>(
 ): Promise<T> {
   // One ledger file is shared by every captain in a workspace, so serialize
   // all writes to it (not just one owner's) to avoid lost updates.
-  return withTeamLock(`preflight:${stateRoot}`, async () => {
+  return withTeamLock(stateLockKey('preflight', stateRoot), async () => {
     const ledger = await readPreflightLedger(stateRoot)
     const result = await mutate(ledger)
     await writePreflightLedger(stateRoot, ledger)
@@ -1936,8 +1952,8 @@ export async function removeTeamDir(stateRoot: string, teamId: string): Promise<
  * `rename` with the same transient retry policy as the state-file atomic
  * write, for paths (like archiving a whole team directory) where there is no
  * content-equivalent direct-write degradation on Windows. A short-lived
- * delete-sharing lock on any file below the renamed path is retried a few
- * times before the error propagates.
+ * delete-sharing lock on any file below the renamed path uses the same bounded
+ * growing pause before the error propagates.
  * @param from - source path.
  * @param to - destination path.
  */
@@ -1948,7 +1964,7 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
       return
     } catch (error: unknown) {
       if (isRetryableRenameError(error) && attempt < ATOMIC_RENAME_RETRIES) {
-        await sleep(ATOMIC_RENAME_RETRY_DELAY_MS)
+        await sleep(Math.min(ATOMIC_RENAME_RETRY_DELAY_MS * (attempt + 1), ATOMIC_RENAME_MAX_RETRY_DELAY_MS))
         continue
       }
       throw error
@@ -1961,6 +1977,8 @@ export interface ArchiveGeneration {
   generation: string
   /** Parent of the archived `<teamId>/` directory, suitable for readTeam/mailbox readers. */
   stateRoot: string
+  /** The archive committed, but the marker needed to detect later loss could not be finalized. */
+  commitMarkerWarning?: string
 }
 
 function assertArchiveSegment(value: string): void {
@@ -1972,34 +1990,148 @@ function generationStateRoot(stateRoot: string, teamId: string, generation: stri
   if (!/^\d{13}-[a-f0-9-]{36}$/u.test(generation)) throw new Error('invalid archive generation')
   return join(stateRoot, 'archive', '.generations', teamId, generation)
 }
+function archiveCommitMarker(stateRoot: string, teamId: string): string {
+  return join(stateRoot, `.committed-${teamId}`)
+}
+
+/**
+ * Bind an archive draft to the team instance that produced it. A later team
+ * that merely reuses the same id is not proof that the draft's source is still
+ * live; treating it as such could discard the only evidence of a lost archive.
+ */
+function archiveSourceFingerprint(team: Pick<TeamState, 'id' | 'createdAt' | 'captainSessionId'>): string {
+  return createHash('sha256')
+    .update(JSON.stringify([team.id, team.createdAt, team.captainSessionId]))
+    .digest('hex')
+}
+
+async function readLiveArchiveIdentity(stateRoot: string, teamId: string): Promise<string | undefined> {
+  let raw: string
+  try { raw = await readFile(join(stateRoot, teamId, 'team.json'), 'utf8') }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined
+    throw error
+  }
+  let candidate: unknown
+  try { candidate = JSON.parse(stripLeadingBom(raw)) }
+  catch { return undefined }
+  if (typeof candidate !== 'object' || candidate === null) return undefined
+  const team = candidate as Partial<TeamState>
+  if (team.id !== teamId || typeof team.createdAt !== 'number' || typeof team.captainSessionId !== 'string') return undefined
+  return archiveSourceFingerprint(team as Pick<TeamState, 'id' | 'createdAt' | 'captainSessionId'>)
+}
+
+async function archiveMarkerCommitted(stateRoot: string, locationRoot: string, teamId: string): Promise<boolean> {
+  let text: string
+  try { text = await readFile(archiveCommitMarker(locationRoot, teamId), 'utf8') }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
+  // A marker from an older build contained the generation name. Unknown marker
+  // content fails closed: it must never silently downgrade a damaged archive.
+  if (text === 'committed\n') return true
+  const prepared = text.startsWith('prepared:') ? text.slice('prepared:'.length).trim() : undefined
+  if (prepared === undefined || !/^[a-f0-9]{64}$/u.test(prepared)) return true
+  // Only the exact live instance that prepared this marker proves the rename
+  // did not happen. A missing source or a new team reusing the id fails closed.
+  return await readLiveArchiveIdentity(stateRoot, teamId) !== prepared
+}
+
+/**
+ * A crash after writing a prepared marker but before the move leaves an
+ * uncommitted draft. Retry under the team lock discards only drafts whose
+ * source directory is still live and whose team directory never arrived;
+ * committed generations and damaged records are never treated as disposable.
+ */
+async function clearAbandonedArchiveDrafts(stateRoot: string, archiveRoot: string, teamId: string, sourceIdentity: string): Promise<void> {
+  const preparedMarker = `prepared:${sourceIdentity}\n`
+  let flatPresent = false
+  try { await stat(join(archiveRoot, teamId)); flatPresent = true }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  if (!flatPresent) {
+    try {
+      if (await readFile(archiveCommitMarker(archiveRoot, teamId), 'utf8') === preparedMarker) {
+        await rm(archiveCommitMarker(archiveRoot, teamId), { force: true })
+      }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  }
+  let entries
+  try { entries = await readdir(join(archiveRoot, '.generations', teamId), { withFileTypes: true }) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
+  for (const entry of entries.filter(entry => entry.isDirectory() && /^\d{13}-[a-f0-9-]{36}$/u.test(entry.name))) {
+    const root = generationStateRoot(stateRoot, teamId, entry.name)
+    try {
+      if (await readFile(archiveCommitMarker(root, teamId), 'utf8') !== preparedMarker) continue
+      try { await stat(join(root, teamId)); continue }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+      await rm(root, { recursive: true, force: true })
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  }
+}
 
 /** Old flat archives stay in place; newer generations have independent directories. */
 export async function listArchiveGenerations(stateRoot: string, teamId: string): Promise<ArchiveGeneration[]> {
   assertArchiveSegment(teamId)
   const result: ArchiveGeneration[] = []
-  try { await stat(join(stateRoot, 'archive', teamId, 'team.json')); result.push({ generation: 'original', stateRoot: join(stateRoot, 'archive') }) }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  const archiveRoot = join(stateRoot, 'archive')
+  let originalPresent = false
   try {
-    const entries = await readdir(join(stateRoot, 'archive', '.generations', teamId), { withFileTypes: true })
+    const directory = await stat(join(archiveRoot, teamId))
+    if (!directory.isDirectory()) throw new Error('invalid archive generation directory: original')
+    originalPresent = true
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  if (!originalPresent) {
+    originalPresent = await archiveMarkerCommitted(stateRoot, archiveRoot, teamId)
+  }
+  if (originalPresent) result.push({ generation: 'original', stateRoot: archiveRoot })
+  try {
+    const entries = await readdir(join(archiveRoot, '.generations', teamId), { withFileTypes: true })
     for (const entry of entries.filter(entry => entry.isDirectory() && /^\d{13}-[a-f0-9-]{36}$/u.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name))) {
       const root = generationStateRoot(stateRoot, teamId, entry.name)
+      let present = false
       try {
         const directory = await stat(join(root, teamId))
         if (!directory.isDirectory()) throw new Error(`invalid archive generation directory: ${entry.name}`)
-        result.push({ generation: entry.name, stateRoot: root })
+        present = true
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+      // No team directory and no commit marker is an interrupted pre-rename
+      // preparation: there is no committed generation there. A committed
+      // generation whose team directory was later lost must fail closed.
+      if (!present) {
+        present = await archiveMarkerCommitted(stateRoot, root, teamId)
+        if (!present) continue
+      }
+      result.push({ generation: entry.name, stateRoot: root })
     }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   return result
+}
+
+async function assertArchivedRecord(root: string, teamId: string, generation: string): Promise<void> {
+  try {
+    const directory = await stat(join(root, teamId))
+    if (!directory.isDirectory()) throw new Error(`archive generation ${generation} is incomplete: missing team directory`)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`archive generation ${generation} is incomplete: missing team directory`)
+    throw error
+  }
+  try {
+    const record = await stat(join(root, teamId, 'team.json'))
+    if (!record.isFile()) throw new Error(`archive generation ${generation} is incomplete: missing team.json`)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`archive generation ${generation} is incomplete: missing team.json`)
+    throw error
+  }
 }
 
 /** Archive without replacing any historical generation. No mutable index is required. */
 export async function archiveTeamDir(stateRoot: string, teamId: string): Promise<ArchiveGeneration> {
   assertStateWriter(stateRoot)
   assertArchiveSegment(teamId)
-  return withTeamLock(`archive:${stateRoot}:${teamId}`, async () => {
+  return withTeamLock(stateLockKey('archive', stateRoot, teamId), async () => {
     const archiveRoot = join(stateRoot, 'archive')
     await mkdir(archiveRoot, { recursive: true })
+    const sourceIdentity = await readLiveArchiveIdentity(stateRoot, teamId)
+    if (sourceIdentity === undefined) throw new Error(`cannot verify live team "${teamId}" before archiving`)
+    await clearAbandonedArchiveDrafts(stateRoot, archiveRoot, teamId, sourceIdentity)
     const generations = await listArchiveGenerations(stateRoot, teamId)
     // Retain the original flat layout for the first generation, including old readers.
     // An occupied but damaged flat directory is never treated as disposable.
@@ -2014,14 +2146,31 @@ export async function archiveTeamDir(stateRoot: string, teamId: string): Promise
       location = { generation, stateRoot: generationStateRoot(stateRoot, teamId, generation) }
       await mkdir(location.stateRoot, { recursive: true })
     }
-    // A crash before rename leaves the live source in place; a crash after it
-    // leaves the complete archive discoverable, even without a summary/index.
-    try { await renameWithRetry(join(stateRoot, teamId), join(location.stateRoot, teamId)) }
+    const marker = archiveCommitMarker(location.stateRoot, teamId)
+    // Prepare the marker before the atomic rename so a failure to create it
+    // cannot leave an already-committed archive without loss-detection evidence.
+    try { await writeFile(marker, `prepared:${sourceIdentity}\n`, { encoding: 'utf8', flag: 'wx' }) }
     catch (error) {
       if (location.generation !== 'original') await rmdir(location.stateRoot).catch(() => undefined)
       throw error
     }
-    return location
+    // A crash before rename leaves the live source in place; a crash after it
+    // leaves the complete archive discoverable, even without a summary/index.
+    try { await renameWithRetry(join(stateRoot, teamId), join(location.stateRoot, teamId)) }
+    catch (error) {
+      await rm(marker, { force: true }).catch(() => undefined)
+      if (location.generation !== 'original') await rmdir(location.stateRoot).catch(() => undefined)
+      throw error
+    }
+    // The rename committed the archive. If finalization fails, the prepare
+    // marker still makes a later missing directory fail closed while there is
+    // no live team, and the warning records why the marker stayed provisional.
+    let commitMarkerWarning: string | undefined
+    try { await writeFile(marker, 'committed\n', { encoding: 'utf8' }) }
+    catch (error) {
+      commitMarkerWarning = `archive generation ${location.generation} was committed, but its commit marker could not be finalized: ${String(error)}`
+    }
+    return commitMarkerWarning === undefined ? location : { ...location, commitMarkerWarning }
   })
 }
 
@@ -2029,7 +2178,9 @@ export async function archiveTeamDir(stateRoot: string, teamId: string): Promise
 export async function writeArchivedSummary(stateRoot: string, teamId: string, text: string, generation?: string): Promise<string> {
   assertStateWriter(stateRoot)
   const selected = generation ?? (await listArchiveGenerations(stateRoot, teamId)).at(-1)?.generation ?? 'original'
-  const file = join(generationStateRoot(stateRoot, teamId, selected), teamId, 'summary.md')
+  const root = generationStateRoot(stateRoot, teamId, selected)
+  await assertArchivedRecord(root, teamId, selected)
+  const file = join(root, teamId, 'summary.md')
   await writeFile(file, text, { encoding: 'utf8', flag: 'wx' })
   return file
 }
@@ -2038,7 +2189,9 @@ export async function writeArchivedSummary(stateRoot: string, teamId: string, te
 export async function readArchivedTeam(stateRoot: string, teamId: string, generation?: string): Promise<TeamState | undefined> {
   const selected = generation ?? (await listArchiveGenerations(stateRoot, teamId)).at(-1)?.generation
   if (selected === undefined) return undefined
-  return readTeam(generationStateRoot(stateRoot, teamId, selected), teamId)
+  const root = generationStateRoot(stateRoot, teamId, selected)
+  await assertArchivedRecord(root, teamId, selected)
+  return readTeam(root, teamId)
 }
 
 export async function listArchivedTeamIds(stateRoot: string): Promise<string[]> {

@@ -232,10 +232,11 @@ export function stagedPlanApprovedContext(teamName: string): string {
 
 /** Context queued after the human rejects a staged plan. */
 
-export function stagedPlanDiscardContext(teamName: string): string {
+export function stagedPlanDiscardContext(teamName: string, archiveWarning?: string): string {
   return [
     `The user discarded the staged AgentTeams plan "${teamName}" from the pre-run review UI.`,
     'That decision is final for this draft: it has been archived, no members were created, and no tasks may run.',
+    ...(archiveWarning === undefined ? [] : [`The plan is archived, but its final commit marker could not be finalized: ${archiveWarning}. Tell the user the archive itself succeeded; if its directory is later lost or damaged, it may no longer be recoverable or distinguishable from an uncommitted draft. The warning must not be retried as a discard.`]),
     'Do not call agent_teams_create, agent_teams_approve, or recreate a replacement team merely because the old team is no longer active.',
     'Wait for a later explicit user request. If the next user message is unrelated to AgentTeams, answer it normally and do not start a team.',
   ].join('\n')
@@ -263,4 +264,3 @@ export function stagedPlanFeedbackContext(teamName: string): string {
  * worse than the reminder — but a kind=work task with such a subject is told
  * once, at creation, that no gate will bind it and no verdict may be recorded.
  */
-

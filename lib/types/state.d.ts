@@ -39,6 +39,14 @@ export declare const CONSULT_TRACE_FILE = "consult-trace.jsonl";
  * just before this", which is the question these files exist for.
  */
 export declare const AUDIT_FILE_ROTATE_BYTES: number;
+export type StateLockScope = 'team' | 'archive' | 'captain' | 'probe' | 'preflight' | 'retired-members';
+/**
+ * Mark a queue as belonging to a state root. The JSON frame avoids guessing a
+ * root boundary from ':' delimiters: session ids and paths may both contain
+ * colons (notably Windows drive letters). An opaque string without this exact
+ * frame remains an ordinary process-local lock key.
+ */
+export declare function stateLockKey(scope: StateLockScope, stateRoot: string, suffix?: string): string;
 /**
  * Serialize mutations of one team across the whole process.
  * @param key - the team id (or any mutation scope).
@@ -349,35 +357,34 @@ export declare function acknowledgeMailbox(stateRoot: string, teamId: string, ag
 /** Acceptance by Harness is not evidence that a model step consumed input. */
 export declare function markMailboxDelivered(stateRoot: string, teamId: string, agentKey: string, ids: readonly string[]): Promise<void>;
 export declare function discardMailboxMessages(stateRoot: string, teamId: string, agentKey: string, ids: readonly string[]): Promise<void>;
-/** Filesystem primitives used by {@link replaceFileAtomicOrDirect}; injectable for tests. */
+/** Filesystem primitives used by {@link replaceFileAtomic}; injectable for tests. */
 export interface AtomicReplacePrimitives {
     rename: (from: string, to: string) => Promise<void>;
-    writeFile: (file: string, content: string) => Promise<void>;
     remove: (file: string) => Promise<void>;
 }
-/** Tuning knobs for {@link replaceFileAtomicOrDirect} (defaults match production). */
+/** Tuning knobs for {@link replaceFileAtomic} (defaults match production). */
 export interface AtomicReplaceOptions {
-    /** Rename attempts before the direct-write fallback (default 3). */
+    /** Rename retries before failing the write (default 20). */
     retries?: number;
-    /** Delay between rename attempts in ms (default 50). */
+    /** Initial delay between rename attempts in ms (default 25; grows linearly up to 250). */
     retryDelayMs?: number;
 }
 /**
- * Replace `file` with `content`, preferring an atomic same-directory rename of
- * an already-written temp file.
+ * Replace `file` with an already-written same-directory temp file, without
+ * ever exposing a partially overwritten target.
  *
  * On Windows, `rename(tmp, file)` over an existing target throws EPERM while
  * any other process keeps the target open without FILE_SHARE_DELETE (editors,
- * indexers, antivirus scans, preview panes). By that point the payload has
- * already been fully written to the temp file, so a direct overwrite of the
- * target is a content-equivalent degraded path: retry the rename a few times
- * (transient locks clear quickly), then write the target in place. Every path
- * removes the temp file; when both the atomic rename and the direct write
- * fail, the combined error surfaces as an {@link AggregateError}.
+ * indexers, antivirus scans, preview panes, or another team's state reader).
+ * Retry with a bounded growing pause so a transient lock can clear without
+ * holding the team lock through an unbounded wait. If the target remains
+ * locked, fail the operation and remove the temp file. Writing over the live
+ * target would expose a torn JSON file to the next reader, so there is
+ * deliberately no direct-overwrite fallback.
  *
- * @returns nothing once the file has been replaced by one of the two paths.
+ * @returns nothing once the target has been atomically replaced.
  */
-export declare function replaceFileAtomicOrDirect(temporary: string, file: string, content: string, primitives: AtomicReplacePrimitives, options?: AtomicReplaceOptions): Promise<void>;
+export declare function replaceFileAtomic(temporary: string, file: string, primitives: AtomicReplacePrimitives, options?: AtomicReplaceOptions): Promise<void>;
 /** One captain's outstanding preflight draft, persisted across restarts. */
 export interface PreflightDraftRecord {
     goal: string;
@@ -429,6 +436,8 @@ export interface ArchiveGeneration {
     generation: string;
     /** Parent of the archived `<teamId>/` directory, suitable for readTeam/mailbox readers. */
     stateRoot: string;
+    /** The archive committed, but the marker needed to detect later loss could not be finalized. */
+    commitMarkerWarning?: string;
 }
 /** Old flat archives stay in place; newer generations have independent directories. */
 export declare function listArchiveGenerations(stateRoot: string, teamId: string): Promise<ArchiveGeneration[]>;

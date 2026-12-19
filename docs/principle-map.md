@@ -110,7 +110,7 @@
 #### 8. make-operations-idempotent — 已覆盖
 
 - **原意**：凡是操作，都收敛到正确状态，跑几次、从哪开始都一样；自愈锁、按内容清理、收敛启动。测试就问三事：跑两次？崩在任意点？重跑是否同一终态？
-- **落点**：命令式副作用按 `commandId` 去重：`src/escalation-resolution.ts:61`/`:102`（同一 `commandId` 再来，返回既有记录，不重复落盘）、`:27`（决策摘要绑当前 team+audit 字节，防止同一命令换个内容重放）；账本按事件 id 重放：`src/state.ts:462`（`reconcileFindingLedger`）；写入是临时文件 + rename：`src/state.ts:446`、`:1269`（`atomicWriteText`），`:1228` 有直写回退。
+- **落点**：命令式副作用按 `commandId` 去重：`src/escalation-resolution.ts:61`/`:102`（同一 `commandId` 再来，返回既有记录，不重复落盘）、`:27`（决策摘要绑当前 team+audit 字节，防止同一命令换个内容重放）；账本按事件 id 重放：`src/state.ts:462`（`reconcileFindingLedger`）；写入是临时文件 + rename：`src/state.ts:446`、`:1269`（`atomicWriteText`）。Windows 目标被独占打开时重试 rename，仍失败就保留旧文件并报错，不再原地直写。
 - **判定**：已覆盖。
 - **差在哪**：无。去重键是内容（`commandId` + 摘要），不是「跑过一遍」的标记。
 

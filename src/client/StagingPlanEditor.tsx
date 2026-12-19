@@ -40,10 +40,10 @@ function useDismissSuccess(
   }, [feedback, setFeedback])
 }
 
-async function mutatePlan(payload: Record<string, unknown>, approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>): Promise<void> {
+async function mutatePlan(payload: Record<string, unknown>, approveStagedPlan?: (sessionId: string, teamId: string) => Promise<void>): Promise<Record<string, unknown>> {
   if (payload.action === 'approve' && approveStagedPlan !== undefined) {
     await approveStagedPlan(String(payload.sessionId ?? ''), String(payload.teamId ?? ''))
-    return
+    return {}
   }
   const response = await fetch(PLAN_URL, {
     method: 'POST',
@@ -51,7 +51,14 @@ async function mutatePlan(payload: Record<string, unknown>, approveStagedPlan?: 
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  if (response.ok) return
+  if (response.ok) {
+    try {
+      const body = await response.json()
+      return typeof body === 'object' && body !== null ? body as Record<string, unknown> : {}
+    } catch {
+      return {}
+    }
+  }
   let message = `HTTP ${response.status}`
   try {
     const body = await response.json() as { error?: unknown }
@@ -763,11 +770,15 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
     setBusy(true)
     setFeedback(undefined)
     try {
-      await mutatePlan({
+      const result = await mutatePlan({
         sessionId: team.captainSessionId,
         teamId: team.teamId,
         action: 'discard',
       })
+      const warning = typeof result.archive_warning === 'string' && result.archive_warning.trim() !== ''
+        ? result.archive_warning
+        : undefined
+      if (warning !== undefined) window.alert(t('plan.discardArchiveWarning', { message: warning }))
       onDiscarded()
     } catch (error: unknown) {
       setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })

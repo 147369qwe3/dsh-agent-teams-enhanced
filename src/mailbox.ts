@@ -1,7 +1,7 @@
 /** Durable delivery receipts and execution-generation filtering at step admission. */
 import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
-import { acknowledgeMailbox, appendConsultTrace, CAPTAIN_KEY, discardMailboxMessages, findTeamByCaptain, readMailbox, readUnreadMailbox, readTeam, sanitizeKey, withTeamLock } from './state.ts'
+import { acknowledgeMailbox, appendConsultTrace, CAPTAIN_KEY, discardMailboxMessages, findTeamByCaptain, readMailbox, readUnreadMailbox, readTeam, sanitizeKey, stateLockKey, withTeamLock } from './state.ts'
 import type { TeamMessage, TeamState } from './types.ts'
 import { sessionOwnEvents, successfulSubagentSettlement } from './harness-compat.ts'
 import { leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
@@ -46,7 +46,7 @@ export async function readCurrentMailboxLocked(root: string, team: TeamState, re
 
 /** Fallback reads must enforce the same current-generation rule as live admission. */
 export async function readCurrentMailbox(root: string, teamId: string, recipient: string, onMalformed?: (line: number) => void): Promise<TeamMessage[]> {
-  return withTeamLock(`team:${root}:${teamId}`, async () => {
+  return withTeamLock(stateLockKey('team', root, teamId), async () => {
     const team = await readTeam(root, teamId)
     return team === undefined ? [] : readCurrentMailboxLocked(root, team, recipient, onMalformed)
   })
@@ -89,7 +89,7 @@ export function installMailboxAdmission(ctx: Context, stateDir: string): void {
       // Narrow containment: only AgentTeams state reads degrade silently.
       try {
         const owned = await findTeamByCaptain(root, payload.agent.id, await leadIdentityOfAsync(ctx, payload.agent.session))
-        if (owned !== undefined) await withTeamLock(`team:${root}:${owned.id}`, async () => {
+        if (owned !== undefined) await withTeamLock(stateLockKey('team', root, owned.id), async () => {
           const team = await readTeam(root, owned.id)
           if (team === undefined || !(await sessionLeadsTeamAsync(ctx, team, payload.agent.id)) || team.halted) return
           const reports = await readMailbox(root, team.id, CAPTAIN_KEY)
@@ -127,7 +127,7 @@ export function installMailboxAdmission(ctx: Context, stateDir: string): void {
     for (const batch of batches.values()) {
       const { receipt } = batch
       try {
-        await withTeamLock(`team:${root}:${receipt.teamId}`, async () => {
+        await withTeamLock(stateLockKey('team', root, receipt.teamId), async () => {
           const team = await readTeam(root, receipt.teamId)
           if (team === undefined) return
           // Captain mail is admitted for any lead session of the team: after a

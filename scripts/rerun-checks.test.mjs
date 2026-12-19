@@ -10,7 +10,7 @@ import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { registerAgentTeamsTools } from '../lib/tools.js'
-import { createTeamDir, readTeam } from '../lib/state.js'
+import { createTeamDir, readTeam, stateLockKey, withTeamLock, writeTeam } from '../lib/state.js'
 import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
 import { resolveRerunCwd } from '../lib/rerun.js'
 
@@ -142,6 +142,39 @@ test('create carries rerun_checks into the durable team and the result', async (
   assert.equal(result.rerun_checks, true)
   const saved = await readTeam(stateRoot, result.team_id)
   assert.equal(saved.rerunChecks, true)
+})
+
+test('create flags are committed in the team queue before a queued editor runs', async (t) => {
+  const { stateRoot, call } = await fixture(t, { withTeam: false })
+  const key = stateLockKey('team', stateRoot, 'race-create')
+  let releaseHold
+  const holding = withTeamLock(key, () => new Promise((resolve) => { releaseHold = resolve }))
+  const creating = call('agent_teams_create', {
+    name: 'race-create',
+    description: 'original',
+    rerun_checks: true,
+  })
+  // Let create pass its captain lookup and join the team queue behind the hold.
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  let editorEntered
+  const entered = new Promise((resolve) => { editorEntered = resolve })
+  const editing = withTeamLock(key, async () => {
+    editorEntered()
+    const team = await readTeam(stateRoot, 'race-create')
+    assert.ok(team, 'create must commit the team before a queued editor reads it')
+    // Hold the stale object long enough for a post-lock create writer to race.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    team.description = 'winner'
+    await writeTeam(stateRoot, team)
+  })
+  releaseHold()
+  await holding
+  await entered
+  await creating
+  await editing
+  const saved = await readTeam(stateRoot, 'race-create')
+  assert.equal(saved.rerunChecks, true)
+  assert.equal(saved.description, 'winner')
 })
 
 test('durable guard accepts a well-formed rerun record and rejects malformed ones', () => {

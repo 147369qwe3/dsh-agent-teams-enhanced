@@ -45,7 +45,7 @@ import { clearConsultToolLimit, setConsultToolLimit, consultUsageBaseline, setCo
 import { sumAssistantUsage, sessionOwnEvents } from './harness-compat.ts'
 import { MEMBER_TOOL_NAMES } from './tool-names.ts'
 import { contractStaleness, pendingWriteDependencies, reviewBlocker, taskKindOf, reviewEligibilityError } from './quality-gates.ts'
-import { recordMemberDispatchFailure, startVerdictBinding } from './tools-guards.ts'
+import { recordMemberDispatchFailure, startVerdictBinding, teamLockKey } from './tools-guards.ts'
 import { WRITE_KINDS } from './qg-kinds.ts'
 import { digestWorkspacePaths, snapshotWorkspacePaths } from './artifacts.ts'
 import { selectNextReadyTask, selectOwnedOpenTask } from './scheduler-selection.ts'
@@ -203,10 +203,6 @@ export function formatDependencyOutputs(items: readonly DependencyOutput[]): str
 
 function stateRootOf(workspace: string, config: SchedulerConfig): string {
   return join(workspace, config.stateDir)
-}
-
-function teamLockKey(stateRoot: string, teamId: string): string {
-  return `team:${stateRoot}:${teamId}`
 }
 
 function liveCaptain(ctx: Context, captainSessionId: string, supplied?: Agent): Agent | undefined {

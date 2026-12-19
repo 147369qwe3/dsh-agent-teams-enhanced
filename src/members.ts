@@ -26,7 +26,7 @@ import { memberUsesWorktree, worktreePath } from './worktree.ts'
 import { firstTurnWithoutOutput, isEnvironmentFailure, sameCompleteSnapshot, recoveryExecutionDirectory, recoveryBaselineDirectory } from './environment-recovery.ts'
 import { expertBrief, resolveExpert } from './experts.ts'
 import { agentTeamsSource, observedSessionFormatVersion, outputLimitTurn, type SessionFormatBearer, guardSubagentCreation, startMember, usesManagedActivations, memberProviderRejection, memberProviderCapability, hostMemberCreationApi, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, startMemberWithLenientFilter, steerMemberPrompt, sessionOwnEvents, type MemberProviderShape } from './harness-compat.ts'
-import { markMailboxDelivered, appendMailbox, CAPTAIN_KEY, createMessage, readRetiredMemberIds, readTeamSync, readTeam, releaseMailboxDelivery, withTeamLock, writeTeam } from './state.ts'
+import { markMailboxDelivered, appendMailbox, CAPTAIN_KEY, createMessage, readRetiredMemberIds, readTeamSync, readTeam, releaseMailboxDelivery, stateLockKey, withTeamLock, writeTeam } from './state.ts'
 import { mailboxPrompt } from './mailbox.ts'
 import { nearestLiveLead } from './lineage.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
@@ -331,7 +331,7 @@ export async function failMemberOpenAttempt(
   observed: FailedMemberAttempt,
 ): Promise<boolean> {
   const summary = `${failure.message} (code ${failure.code})`
-  const lockKey = `team:${stateRoot}:${teamId}`
+  const lockKey = stateLockKey('team', stateRoot, teamId)
   const prepared = await withTeamLock(lockKey, async () => {
     const team = await readTeam(stateRoot, teamId)
     if (team === undefined || team.halted === true || team.captainSessionId !== observed.captainSessionId) return
@@ -409,7 +409,7 @@ async function commitFallbackRoute(
   ctx: Context,
   activate: () => void,
 ): Promise<boolean> {
-  return withTeamLock(`team:${stateRoot}:${teamId}`, async () => {
+  return withTeamLock(stateLockKey('team', stateRoot, teamId), async () => {
     const team = await readTeam(stateRoot, teamId)
     if (signal.aborted || team === undefined || team.captainSessionId !== child.session.header.parentSession || team.halted === true) return false
     const member = team.members.find(candidate => candidate.name === memberName && candidate.id === child.id)
@@ -600,7 +600,7 @@ export function installMemberSelectionRuntime(
     // exact durable membership on every proposed step, including cold resume.
     const disposeAdmission = childCtx.on('agent/pre-step', async (payload, next) => {
       if (payload.agent.id !== child.id) return next()
-      const admitted = await withTeamLock(`team:${stateRoot}:${teamId}`, async () => {
+      const admitted = await withTeamLock(stateLockKey('team', stateRoot, teamId), async () => {
         const team = await readTeam(stateRoot, teamId)
         return team?.captainSessionId === parentSessionId && team.phase !== 'staged' && team.halted !== true
           && team.members.some(member => member.id === child.id && member.name === memberName && member.status !== 'removed' && member.stopping !== true)
@@ -677,7 +677,7 @@ export function installMemberSelectionRuntime(
         // lifecycle and kick explicitly even if its idle event was missed.
         // Never force an active Agent's status to idle or retry the failed task.
         await child.whenIdle()
-        await withTeamLock(`team:${stateRoot}:${teamId}`, async () => {
+        await withTeamLock(stateLockKey('team', stateRoot, teamId), async () => {
           const team = await readTeam(stateRoot, teamId)
           const current = team?.members.find(item => item.id === child.id && item.name === memberName && item.status !== 'removed')
           if (team?.captainSessionId !== parentSessionId || current === undefined || child.status !== 'idle') return
