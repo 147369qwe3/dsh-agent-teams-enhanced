@@ -7,8 +7,8 @@
  *    `dsh plugin add` mounts a row that points at the wrong specifier;
  * 2. a template pair disagrees about a policy or a profile and one silently
  *    wins, so a shipped team runs a policy nobody chose;
- * 3. a reference inside the merged config dangles â€” a member selects a policy
- *    that does not exist, a seed task names a member that does not exist â€” and
+ * 3. a reference inside the merged config dangles â€?a member selects a policy
+ *    that does not exist, a seed task names a member that does not exist â€?and
  *    the failure only appears when an operator creates the team.
  *
  * The YAML is parsed with the host's own `yaml` package rather than a
@@ -32,6 +32,8 @@ import {
   mergeTemplates,
   renderPatch,
 } from './cordis-patch.mjs'
+import { assertNoTeamToolConflict, findOccupiedTeamTools } from '../src/activation-guard.ts'
+import { TEAM_TOOL_NAMES } from '../src/tool-names.ts'
 
 const root = new URL('../', import.meta.url)
 const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'))
@@ -81,20 +83,19 @@ test('the checked-in patch is exactly what the generator renders from the curren
   assert.ok(checkedIn.includes(pkg.name), 'the insert row must name this package')
 })
 
-test('the patch disables the upstream row by id and name, then inserts one independent fork row', () => {
+test('the patch inserts only the fork row and never emits an upstream disable override', () => {
   const document = parse(checkedIn)
   assert.ok(Array.isArray(document), 'a bundle patch is a top-level sequence of layer operations')
-  assert.equal(document.length, 2)
+  assert.equal(document.length, 1, 'the only layer operation is the insert; no upstream disable row')
 
-  // An override's `name` is a match assertion, not a rename, so the upstream
-  // row has to be disabled â€” a fork that only changed `name` would be skipped.
-  assert.deepEqual(document[0], {
-    id: UPSTREAM_ROW.id,
-    name: UPSTREAM_ROW.name,
-    disabled: true,
-  })
+  // Regression: an unmatched `disabled: true` override crashes cordis 4.2.x
+  // hosts during patch application (the host reads ctx.root, which is
+  // inject-only there), before this plugin's apply() ever runs. The patch must
+  // not carry such an override.
+  assert.equal(document[0].disabled, undefined)
+  assert.doesNotMatch(checkedIn, /^\s*disabled:\s*true\s*$/mu, 'no disable override may ship')
 
-  const insert = document[1].insert
+  const insert = document[0].insert
   assert.ok(Array.isArray(insert))
   assert.equal(insert.length, 1, 'exactly one row is inserted; the fork must not add hidden rows')
   assert.equal(insert[0].id, FORK_ROW_ID)
@@ -102,8 +103,24 @@ test('the patch disables the upstream row by id and name, then inserts one indep
   assert.equal(insert[0].name, pkg.name)
 })
 
+test('with the upstream bundle installed the activation guard refuses the mount instead of a disable override', () => {
+  // The bundle patch no longer disables the upstream row (that override crashes
+  // cordis 4.2.x hosts). Mutual exclusion is now enforced at mount time: a
+  // running upstream implementation already owns the agent_teams_* names, so the
+  // fork's apply() throws before it registers anything. This is the replacement
+  // for the removed disable override, so it is pinned here beside the patch shape.
+  const upstreamRunning = { get: name => (TEAM_TOOL_NAMES.includes(name) ? { name } : undefined) }
+  assert.deepEqual(findOccupiedTeamTools(upstreamRunning, TEAM_TOOL_NAMES), [...TEAM_TOOL_NAMES])
+  assert.throws(
+    () => assertNoTeamToolConflict(upstreamRunning, TEAM_TOOL_NAMES),
+    (error) => error instanceof Error && error.message.includes(UPSTREAM_ROW.name),
+  )
+  // A clean profile (upstream not installed) mounts: nothing conflicts.
+  assert.doesNotThrow(() => assertNoTeamToolConflict({ get: () => undefined }, TEAM_TOOL_NAMES))
+})
+
 test('the fork row carries an explicit config instead of relying on plugin defaults', () => {
-  const config = parse(checkedIn)[1].insert[0].config
+  const config = parse(checkedIn)[0].insert[0].config
   assert.equal(config.stateDir, FORK_STATE_DIR)
   assert.notEqual(config.stateDir, '.agent-teams', 'the fork must never read upstream team state')
   assert.equal(config.memberProvider, 'spawn')
@@ -127,7 +144,7 @@ test('the merged tool policies are the union of the templates, with no stray ent
   for (const { config } of templates) {
     for (const name of Object.keys(config.toolPolicies ?? {})) declared.add(name)
   }
-  const merged = parse(checkedIn)[1].insert[0].config.toolPolicies
+  const merged = parse(checkedIn)[0].insert[0].config.toolPolicies
   assert.deepEqual(Object.keys(merged).sort(), [...declared].sort())
   // The read-only policy is the load-bearing one: reviewers and analysts must
   // not gain write or shell tools from a merge accident.
@@ -275,10 +292,8 @@ test('the rendered patch is byte-stable and free of machine-specific text', () =
 test('the insert row follows the package name, so a rename cannot ship a stale specifier', () => {
   const merged = mergeTemplates(templates)
   const renamed = parse(renderPatch({ packageName: '@example/other-fork', merged }))
-  assert.equal(renamed[1].insert[0].name, '@example/other-fork')
-  // The upstream disable row is a match against the *other* package and must
-  // not follow the rename.
-  assert.deepEqual(renamed[0], { id: UPSTREAM_ROW.id, name: UPSTREAM_ROW.name, disabled: true })
+  assert.equal(renamed.length, 1, 'a rename does not reintroduce a disable row')
+  assert.equal(renamed[0].insert[0].name, '@example/other-fork')
 })
 
 test('forkConfig sets every field the templates cannot supply', () => {
@@ -298,7 +313,7 @@ test('forkConfig sets every field the templates cannot supply', () => {
 })
 
 test('tiered policies are merged without write or captain-only tools', () => {
-  const merged = parse(checkedIn)[1].insert[0].config.toolPolicies
+  const merged = parse(checkedIn)[0].insert[0].config.toolPolicies
   assert.deepEqual(merged['at-plan-only'], { allow: ['read', 'glob', 'grep'] })
   assert.deepEqual(merged['at-verify-run'], { allow: ['read', 'glob', 'grep', 'pwsh'] })
   for (const tool of ['write', 'edit', 'agent_teams_create', 'subagent', 'send_message']) {
