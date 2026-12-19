@@ -73,6 +73,8 @@ export declare const zh: {
     'team.discarded': string;
     'format.listSeparator': string;
     'task.status.pending': string;
+    'task.status.handoff': string;
+    'task.detail.handoff': string;
     'task.status.claimed': string;
     'task.status.inProgress': string;
     'task.status.completed': string;
@@ -247,6 +249,7 @@ export declare const zh: {
     'assignment.discarded': string;
     'assignment.empty': string;
     'archive.label': string;
+    'archive.generation': string;
     'archive.discardedLabel': string;
 };
 /** AgentTeams namespace key union. */
@@ -323,6 +326,8 @@ export declare const en: {
     'team.discarded': string;
     'format.listSeparator': string;
     'task.status.pending': string;
+    'task.status.handoff': string;
+    'task.detail.handoff': string;
     'task.status.claimed': string;
     'task.status.inProgress': string;
     'task.status.completed': string;
@@ -497,6 +502,7 @@ export declare const en: {
     'assignment.discarded': string;
     'assignment.empty': string;
     'archive.label': string;
+    'archive.generation': string;
     'archive.discardedLabel': string;
 };
 /** Translation function consumed by pure view helpers. */

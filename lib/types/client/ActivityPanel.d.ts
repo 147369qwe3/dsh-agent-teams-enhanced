@@ -24,8 +24,9 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import { type ActivityTeam } from './activity-monitor.ts';
 import type { AgentTeamsCardData } from './agent-teams-card-definition.ts';
 import type { AgentTeamsTranslate } from './locales.ts';
-export declare function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, onNavigate, t, historic, workspace }: {
+export declare function TeamSection({ team: inputTeam, fetchActivity, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, onNavigate, t, historic, workspace }: {
     readonly team: ActivityTeam;
+    readonly fetchActivity?: import('./activity-monitor.ts').ActivityPollingRuntime['fetchState'];
     readonly modelDirectory?: ModelDirectory;
     readonly onContinuePlanning?: () => void;
     readonly onDiscarded?: () => void;

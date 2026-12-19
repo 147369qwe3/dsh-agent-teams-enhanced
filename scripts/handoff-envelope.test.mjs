@@ -2,11 +2,14 @@
 // 覆盖：schema 校验、持久化、bare reassign 清除、派工提示词注入、durable 守卫。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import fs from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerAgentTeamsTools } from '../lib/tools.js'
-import { createTeamDir, readTeam } from '../lib/state.js'
+import { createTeamDir, readTeam, writeTeam } from '../lib/state.js'
 import { assignmentPrompt } from '../lib/scheduler.js'
 import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
 
@@ -53,7 +56,7 @@ async function fixture(t) {
     }],
   })
   const call = (name, args) => definitions.get(name).execute(args, { agent: captain, signal: new AbortController().signal })
-  return { workspace, stateRoot, call, definitions }
+  return { workspace, stateRoot, call, definitions, restart: () => registerAgentTeamsTools(ctx, { stateDir: '.agent-teams', memberProvider: 'spawn', memberMaxDepth: 1, maxMembers: 8, profiles: {} }) }
 }
 
 test('handoff brief is validated, persisted, and cleared by a bare reassign', async (t) => {
@@ -162,4 +165,72 @@ test('durable guard accepts a well-formed handoff and rejects malformed ones', (
   assert.equal(hasValidQualityTaskFields({ handoff: { at: -1, done: 'x' } }), false)
   assert.equal(hasValidQualityTaskFields({ handoff: 'text' }), false)
   assert.equal(hasValidQualityTaskFields({}), true)
+})
+
+
+test('captain takeover can be retried after a temporary pre-write snapshot failure', async t => {
+  const { workspace, stateRoot, call } = await fixture(t)
+  const team = await readTeam(stateRoot, 'handoff-demo')
+  Object.assign(team.tasks[0], { kind: 'implementation', inScope: ['app.txt'], acceptance: ['works'], verify: ['node --version'] })
+  await writeFile(join(workspace, 'app.txt'), 'original')
+  await writeTeam(stateRoot, team)
+  const open = fs.openSync
+  fs.openSync = function(path, ...args) {
+    if (path === join(workspace, 'app.txt')) throw Object.assign(new Error('injected temporary read denial'), { code: 'EACCES' })
+    return open.call(this, path, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(call('agent_teams_reassign_task', { task_id: 't1', assignee: 'captain' }), /pre-write scope is incomplete/)
+  } finally { fs.openSync = open; syncBuiltinESMExports() }
+  const blocked = (await readTeam(stateRoot, 'handoff-demo')).tasks[0]
+  assert.equal(blocked.status, 'pending')
+  assert.equal(blocked.attemptId, undefined)
+  assert.equal(blocked.reassigning, false)
+  assert.match(blocked.output, /takeover preparation failed/)
+  const retried = await call('agent_teams_reassign_task', { task_id: 't1', assignee: 'captain' })
+  assert.equal(retried.assignee, 'captain')
+  const ready = (await readTeam(stateRoot, 'handoff-demo')).tasks[0]
+  assert.equal(ready.status, 'in_progress')
+  assert.ok(ready.attemptId)
+  assert.equal(ready.reassigning, false)
+})
+
+
+test('cold retry of a never-started takeover resumes a saved handoff preparation journal', async t => {
+  const h = await fixture(t)
+  const write = fsPromises.writeFile
+  const target = join(h.stateRoot, 'handoff-demo', 'team.json')
+  fsPromises.writeFile = async (path, content, ...args) => {
+    if (typeof path === 'string' && path.startsWith(target + '.') && typeof content === 'string'
+      && JSON.parse(content).tasks[0].status === 'in_progress') throw Object.assign(new Error('injected interruption before final install'), { code: 'EIO' })
+    return write(path, content, ...args)
+  }
+  syncBuiltinESMExports()
+  try { await assert.rejects(h.call('agent_teams_reassign_task', { task_id: 't1', assignee: 'captain' }), /injected interruption/) }
+  finally { fsPromises.writeFile = write; syncBuiltinESMExports() }
+  const saved = (await readTeam(h.stateRoot, 'handoff-demo')).tasks[0]
+  assert.equal(saved.reassigning, true)
+  assert.ok(saved.handoffPreparation)
+  assert.equal(saved.attemptId, undefined)
+  const oldLease = saved.handoffId
+  h.restart()
+  await h.call('agent_teams_reassign_task', { task_id: 't1', assignee: 'captain' })
+  const current = (await readTeam(h.stateRoot, 'handoff-demo')).tasks[0]
+  assert.equal(current.status, 'in_progress')
+  assert.ok(current.attemptId)
+  assert.notEqual(current.attemptId, oldLease)
+  assert.equal(current.handoffPreparation, undefined)
+  assert.equal(current.attempt, 1)
+})
+
+test('a missing or mismatched handoff preparation never licenses an unknown writer restart', async t => {
+  const h = await fixture(t)
+  for (const journal of [undefined, { version: 1, handoffId: 'different', assignee: 'captain' }]) {
+    const team = await readTeam(h.stateRoot, 'handoff-demo')
+    Object.assign(team.tasks[0], { status: 'pending', assignee: 'captain', reassigning: true, handoffId: 'lease', handoffPreparation: journal })
+    await writeTeam(h.stateRoot, team)
+    await assert.rejects(h.call('agent_teams_reassign_task', { task_id: 't1', assignee: 'captain' }), /already being reassigned/)
+    assert.equal((await readTeam(h.stateRoot, 'handoff-demo')).tasks[0].attemptId, undefined)
+  }
 })

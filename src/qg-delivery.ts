@@ -10,6 +10,7 @@ import {
   type TeamTask,
 } from './types.ts'
 
+import { environmentRecoveryContractError, hasEnvironmentRecovery } from './environment-recovery.ts'
 import { taskEvidenceError } from './qg-create-completion.ts'
 import { contractStaleness, splitArtifactDrift } from './qg-drift.ts'
 import { FOLLOW_UP_VISIBLE_STATUSES, OPEN_FOLLOW_UP_STATUSES, VERDICT_KINDS, isQualityKind, taskKindOf } from './qg-kinds.ts'
@@ -489,6 +490,37 @@ export function canDeclareDelivery(team: TeamState, audit: DeliveryAudit = {}): 
   const coversWrite = (review: TeamTask, id: string): boolean => reviewedLineage(team, review).writes.some(write => write.id === id)
   const validReviews = reviews.filter(item => item.status === 'completed' && item.verdict === 'pass' && coverageOf(item) === undefined)
   for (const item of implementations.filter(item => item.status === 'completed')) {
+    // Environment recovery must close a fresh verification -> independent review
+    // chain. A prior green verdict or the writer's own checks cannot replace it.
+    const lineage = reviewedLineage(team, { kind: 'verification', sourceTaskId: item.id }).writes
+    for (const write of lineage) {
+      const source = lineage.find(previous => previous.id === write.sourceTaskId)
+      if (taskKindOf(write) === 'repair' && !(write.sourceFindingIds?.length) && write.sourceGateTaskId === undefined
+        && source?.environmentFailure !== undefined && !hasEnvironmentRecovery(source)) {
+        blockers.push(`${write.id}: environment recovery source ${source.id} has no verified effective-directory attestation; do not reuse a v4 source-only recovery`)
+      }
+    }
+    if (lineage.some(hasEnvironmentRecovery)) {
+      for (const write of lineage) {
+        const source = lineage.find(previous => previous.id === write.sourceTaskId)
+        const contractError = source === undefined ? undefined : environmentRecoveryContractError(source, write)
+        if (contractError !== undefined) blockers.push(`${write.id}: ${contractError}`)
+      }
+      const requiredCommands = [...new Set(lineage.flatMap(write => write.verify ?? []))]
+      const verification = quality.find(candidate => taskKindOf(candidate) === 'verification'
+        && candidate.status === 'completed' && (candidate.attempt ?? 0) > 0
+        && candidate.assignee !== undefined && team.members.some(member => member.name === candidate.assignee)
+        && lineage.every(write => write.writeAuthorsComplete === true
+          && write.assignee !== candidate.assignee && !write.writeAuthors?.includes(candidate.assignee!))
+        && dependencyClosureContains(team.tasks, candidate.dependencies, item.id)
+        && reviewedLineage(team, candidate).writes.some(write => write.id === item.id)
+        && requiredCommands.every(command => candidate.commandsRun?.some(result => result.command.trim() === command.trim()
+          && result.status === 'passed' && (result.exitCode === undefined || result.exitCode === 0)))
+        && taskEvidenceError(candidate) === undefined && reviewCoverageIssue(team, candidate, audit) === undefined
+        && validReviews.some(review => coversWrite(review, item.id)
+          && dependencyClosureContains(team.tasks, review.dependencies, candidate.id)))
+      if (verification === undefined) blockers.push(`${item.id}: environment recovery requires fresh independent verification of its verify contract and a passing independent review that depends on it`)
+    }
     if (validReviews.some(review => coversWrite(review, item.id))) continue
     const reasons = [...new Set(reviews
       .filter(review => review.status === 'completed' && coversWrite(review, item.id))
@@ -781,7 +813,7 @@ export function deliveryReport(team: TeamState, result: DeliveryResult, audit: D
     : `交付不成立：${result.blockers.length} 条硬阻断未解决${implicated === '' ? '' : `，涉及 ${implicated}`}`
 
   const commandsRun = team.tasks.flatMap((task) => task.commandsRun ?? [])
-  const passingCommands = commandsRun.filter((command) => command.status === 'passed').length
+  const commandCount = (status: string): number => commandsRun.filter(command => command.status === status).length
   const tasksWithCommands = team.tasks.filter((task) => (task.commandsRun?.length ?? 0) > 0).length
   const evidence = [
     `tasks: 共 ${team.tasks.length} 个，完成 ${completed.length} / 失败 ${team.tasks.filter((task) => task.status === 'failed').length} / 其他未终态 ${team.tasks.filter((task) => task.status !== 'completed' && task.status !== 'failed' && task.status !== 'cancelled').length} / 取消 ${team.tasks.filter((task) => task.status === 'cancelled').length}`,
@@ -791,7 +823,7 @@ export function deliveryReport(team: TeamState, result: DeliveryResult, audit: D
     writes.length === 0
       ? 'writes: 本次无完成的写入任务'
       : `writes: ${writes.map((task) => `${task.id} (${task.changedPaths?.length ?? 0} path(s))`).join('; ')}`,
-    `commands: ${passingCommands} passed, ${commandsRun.length - passingCommands} failed across ${tasksWithCommands} task(s)`,
+    `commands: ${commandCount('passed')} passed, ${commandCount('failed')} failed, ${commandCount('not_run')} not_run, ${commandCount('blocked')} blocked across ${tasksWithCommands} task(s)`,
     `findings: ${liveFindings.length} unresolved, ${allFindings.length - liveFindings.length} closed by a passing review`,
   ]
 

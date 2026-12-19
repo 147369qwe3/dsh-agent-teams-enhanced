@@ -3,6 +3,7 @@
  * 公开面仍由 quality-gates.ts 统一转发；本模块的额外 export 仅供内部模块间引用。
  */
 
+import { environmentRecoveryContractError } from './environment-recovery.ts'
 import {
   TERMINAL_TASK_STATUSES,
   type TaskRevision,
@@ -140,6 +141,11 @@ export function amendTaskContract(
     // task can override an inherited team rerunCwd with "run at the root".
     next['rerunCwd'] = resolved.relative === '' ? '.' : resolved.relative
     previous['rerunCwd'] = task.rerunCwd
+  }
+  const recoverySource = team.tasks.find(item => item.id === task.sourceTaskId)
+  if (recoverySource !== undefined) {
+    const recoveryError = environmentRecoveryContractError(recoverySource, { ...task, ...next })
+    if (recoveryError !== undefined) return { ok: false, error: recoveryError }
   }
   const reviewPassed = team.tasks.some((item) => (
     (taskKindOf(item) === 'review' || taskKindOf(item) === 'requirements')

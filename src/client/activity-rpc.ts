@@ -10,6 +10,7 @@ export function createActivityRpcFetch(rpc: Pick<ClientConnectionRpc, 'call'>): 
       session: url.searchParams.get('session') ?? undefined,
       summary: url.searchParams.get('summary') === '1',
       archived: url.searchParams.get('archived') === '1',
+      generation: url.searchParams.get('generation') ?? undefined,
       ifNoneMatch: init.headers?.['if-none-match'],
     }, init.signal)
     if (!result.ok) throw new Error(`Activity RPC failed: ${result.error.code}`)

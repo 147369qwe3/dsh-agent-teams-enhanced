@@ -136,6 +136,8 @@ interface FailedMemberAttempt {
     readonly memberId: string;
     readonly task?: Pick<TeamTask, 'id' | 'attempt' | 'attemptId'>;
     readonly openAttemptOnly?: boolean;
+    readonly environmentBeforeOutput?: boolean;
+    readonly executionDirectory?: string;
 }
 /** How a final member turn failure relates to the durable record. */
 export type MemberFailureDisposition = 

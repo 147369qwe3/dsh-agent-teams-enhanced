@@ -157,7 +157,7 @@ export interface AcceptanceResult {
 /** One verification command result recorded at completion. */
 export interface CommandResult {
   command: string
-  status: 'passed' | 'failed'
+  status: 'passed' | 'failed' | 'not_run' | 'blocked'
   exitCode?: number
   evidence?: string
 }
@@ -375,6 +375,18 @@ export interface TeamTask {
   writeBaseline?: { attempt: number; scope: string[]; snapshot: ArtifactSnapshot; owner: string; workspace?: string; attemptId?: string }
   /** Fail-closed cancellation audit, populated only after revocation and proven quiescence. */
   cancelledWriteAudit?: CancelledWriteAudit
+  /** Host-only attestation: first turn failed before any assistant/tool output. */
+  environmentFailure?: {
+    /** Absent on v4 records, which cannot authorize source-only recovery. */
+    directoryEvidenceVersion?: 1
+    attempt: number
+    attemptId: string
+    memberId: string
+    code: string
+    message: string
+    workspace: string
+    at: number
+  }
   /**
    * Set only when the plugin auto-cancelled this never-started verdict task
    * because its judged chain was already dead. Preserved on the record.
@@ -388,6 +400,8 @@ export interface TeamTask {
   handoffId?: string
   /** Previous activation retained until a handoff drain succeeds (retryable). */
   handoffFromMemberId?: string
+  /** Bound journal for a never-started task with no old activation to drain. */
+  handoffPreparation?: { version: 1; handoffId: string; assignee: string }
   /** A handoff is quiescing the old owner; the scheduler must not dispatch it yet. */
   reassigning?: boolean
   /** Quality-gate kind. Missing values are treated as `work`. */

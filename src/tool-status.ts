@@ -3,6 +3,7 @@
  * 闭包变量经 ToolEnv 传入；memberSelections 为晚绑定字段。
  */
 
+import { hasEnvironmentRecovery } from './environment-recovery.ts'
 import { compareMemberCapabilitySnapshot } from './capability-snapshot.ts'
 import { readBuildIdentity } from './build-identity.ts'
 import { consultEnvelopeForMember, consultReferenceIds, filterConsultMessages } from './consult.ts'
@@ -127,6 +128,7 @@ export function registerStatusTool(env: ToolEnv): void {
         dependencies: task.dependencies,
         attempt: task.attempt ?? 0,
         attempt_id: task.attemptId ?? '',
+        ...(hasEnvironmentRecovery(task) ? { environment_recovery: `Host attested first-turn failure before assistant output or tool calls; create kind=repair with sourceTaskId=${task.id}, preserving inScope, acceptance and verify. Keep this failed record; require fresh verification and independent review.` } : {}),
         reassigning: task.reassigning === true,
         kind: taskKindOf(task),
         ...task.round === undefined ? {} : { round: task.round },

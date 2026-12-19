@@ -54,7 +54,7 @@ import { registerStatusTool } from './tool-status.ts'
 import { registerResumeTool } from './tool-resume.ts'
 import { registerDeleteTool } from './tool-delete.ts'
 import { registerLandTool } from './tool-land.ts'
-import { ensureWorktree, memberUsesWorktree, worktreeBranch } from './worktree.ts'
+import { ensureWorktree, memberUsesWorktree, worktreeBranch, worktreePath } from './worktree.ts'
 
 export { steerCaptainReport } from './members.ts'
 export type { ToolsConfig, StagedPlanMutation, AgentTeamsRuntime } from './tools-types.ts'
@@ -193,7 +193,11 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         let spawnText = text
         const workspace = workspaceOf(captain)
         if (memberUsesWorktree(team, member)) {
-          spawnCwd = await ensureWorktree(workspace, root, teamId, memberName, team.isolationInclude ?? [])
+          try {
+            spawnCwd = await ensureWorktree(workspace, root, teamId, memberName, team.isolationInclude ?? [])
+          } catch (error) {
+            throw new Error(`Could not prepare independent copy for member "${memberName}" under "${root}". ${error instanceof Error ? error.message : String(error)}. If this reports EACCES, EPERM, access denied or Win32 5, check access to both the copy directory and the main repository Git metadata. Stop and preserve the branch; do not grant broad permissions or change ACLs automatically.`)
+          }
           spawnText = `${text}\n\n[Worktree isolation] You are working in an independent git copy at ${spawnCwd} (branch ${worktreeBranch(teamId, memberName)}). Report workspace-relative paths as usual against that copy root. Your branch lands in the main workspace only through agent_teams_land, after verification re-runs there. Before you report a task complete, commit your work on that branch (git add -A && git commit -m "..."): landing refuses a copy with uncommitted changes, and uncommitted work is never landed.`
         } else if (team.isolation === 'worktree') {
           spawnCwd = workspace
@@ -221,6 +225,9 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       let reason = String(error)
       if (error instanceof Error && typeof error.stack === 'string' && error.stack !== '') reason = error.stack
       ctx.logger.warn(`agent-teams: member dispatch failed for ${memberName}: ${String(error)}`)
+      if (/SetNamedSecurityInfoW|EACCES|EPERM|access.denied|Win32 5/i.test(reason)) {
+        reason += `\nPermission diagnosis: check the member copy under "${root}" and the main repository Git metadata. Preserve existing work and branches; do not change ACLs or grant broad permissions automatically. A readable Git tree does not prove it is writable or that member activation can start. Read-only report: node scripts/diagnose-worktree-access.mjs --workspace "${workspaceOf(captain)}" --copy "${worktreePath(root, teamId, memberName)}".`
+      }
       await recordSpawnError(reason)
       return false
     }

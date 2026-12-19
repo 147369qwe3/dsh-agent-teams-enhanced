@@ -62,7 +62,8 @@ export function isAcceptanceResult(value: unknown): value is AcceptanceResult {
 export function isCommandResult(value: unknown): value is CommandResult {
   if (!isRecord(value)) return false
   return nonemptyString(value['command'])
-    && (value['status'] === 'passed' || value['status'] === 'failed')
+    && (['passed', 'failed', 'not_run', 'blocked'].includes(value['status'] as string))
+    && (!['not_run', 'blocked'].includes(value['status'] as string) || value['exitCode'] === undefined)
     && (value['exitCode'] === undefined || (Number.isSafeInteger(value['exitCode'])))
     && (value['evidence'] === undefined || typeof value['evidence'] === 'string')
 }
@@ -218,6 +219,11 @@ export function isTaskHandoff(value: unknown): boolean {
 }
 
 export function hasValidQualityTaskFields(value: Record<string, unknown>): boolean {
+  if (value['environmentFailure'] !== undefined) {
+    const proof = value['environmentFailure']
+    if (!isRecord(proof) || (proof['directoryEvidenceVersion'] !== undefined && proof['directoryEvidenceVersion'] !== 1) || !['attemptId', 'memberId', 'code', 'message', 'workspace'].every(key => nonemptyString(proof[key]))
+      || proof['attempt'] !== 1 || !Number.isSafeInteger(proof['at']) || (proof['at'] as number) <= 0) return false
+  }
   if (value['writeAuthorsComplete'] !== undefined && typeof value['writeAuthorsComplete'] !== 'boolean') return false
   if (value['writeAuthors'] !== undefined && (!Array.isArray(value['writeAuthors']) || !value['writeAuthors'].every(nonemptyString) || new Set(value['writeAuthors']).size !== value['writeAuthors'].length)) return false
   if (value['kind'] !== undefined && !(TASK_KINDS as readonly string[]).includes(value['kind'] as string)) return false

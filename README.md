@@ -21,7 +21,7 @@
 
 `@local/dsh-agent-teams-enhanced` is a private local build derived from the upstream AgentTeams release [v0.1.30](./release-notes/v0.1.30.md) by NanmiCoder. It turns the current DeepSeek Harness session into a captain that can assemble durable sub-agents, split a goal into dependency-aware tasks, and coordinate work through direct messages.
 
-Ask in natural language. The plugin provides the team protocol, 14 coordination tools, persistent state, an automatic shared-task scheduler, and a live Web UI—without requiring a separate workflow engine.
+Ask in natural language. The plugin provides the team protocol, 23 team tools, persistent state, an automatic shared-task scheduler, and a live Web UI—without requiring a separate workflow engine.
 
 It is installed from a local tarball, never from a registry. Its host row is `agent-teams-enhanced` and its state lives in `.agent-teams-enhanced`, so it cannot share a process with the upstream `agent-teams` row. See [ENHANCED.md](./ENHANCED.md) for what the fork changes and how to install it.
 
@@ -79,7 +79,7 @@ dsh plugin --profile web add ./local-dsh-agent-teams-enhanced-0.1.30-enhanced.29
 
 Replace `web` with your active CLI profile. **Stop and restart that profile's Harness process, then refresh the browser.** Installing the plugin does not upgrade Harness; the host and plugin have independent `latest` channels.
 
-The tarball carries the merged `cordis.patch.yml`, which disables the upstream `agent-teams` row and inserts `agent-teams-enhanced` in its place. If the upstream bundle is still enabled, the guard described in [ENHANCED.md](./ENHANCED.md) refuses to mount and names the conflicting row instead of starting a second copy of the same fourteen tools.
+The tarball carries the merged `cordis.patch.yml`, which disables the upstream `agent-teams` row and inserts `agent-teams-enhanced` in its place. If the upstream bundle is still enabled, the guard described in [ENHANCED.md](./ENHANCED.md) refuses to mount and names the conflicting row instead of starting a second copy of the same team tools.
 
 ### Install into a profile on this machine
 
@@ -164,7 +164,7 @@ Team state is stored under `<workspace>/.agent-teams-enhanced/`; the Web panel r
 
 Member creation is zero-interaction by default: a member on the captain's current LLM route snapshots that provider, model, and reasoning effort, while a member on a requested alternative route snapshots the target model's default effort; later continuations restore the resolved snapshot. Only an explicit heterogeneous-team request (for example, “backend on provider A/model X, frontend on provider B/model Y”) supplies a member-specific `provider` + `model`; there is no per-member model or reasoning prompt.
 
-Captain sessions keep the concise core protocol and the original 14 native team tools from their first request. All business tools are directly available; no loading tool or extra activation call is needed. Configured profiles retain their bounded directory in the fixed system prompt. Creating, approving, continuing or ending a team does not rewrite the system prompt or tool schemas. Core rules remain available after history compaction or discarded code-mode tool results. Members receive four team tools, fixed member instructions, and their ordinary coding/research tools. Web approval wakes the captain with a control message; later member reports wake it again. See the [fixed protocol and benchmark contract](./docs/progressive-loading.md).
+Captain sessions keep the concise core protocol and 23 team tools from their first request. All business tools are directly available; no loading tool or extra activation call is needed. Configured profiles retain their bounded directory in the fixed system prompt. Creating, approving, continuing or ending a team does not rewrite the system prompt or tool schemas. Core rules remain available after history compaction or discarded code-mode tool results. Members receive four team tools, fixed member instructions, and their ordinary coding/research tools. Web approval wakes the captain with a control message; later member reports wake it again. See the [fixed protocol and benchmark contract](./docs/progressive-loading.md).
 
 ## Slash command
 

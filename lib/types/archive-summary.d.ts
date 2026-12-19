@@ -19,4 +19,7 @@ import type { TeamState } from './types.ts';
  * @param archivedAt - archive timestamp, defaults to now.
  * @returns Markdown text, bounded to `MAX_SUMMARY_CHARS`.
  */
-export declare function archiveSummaryMarkdown(team: TeamState, archivedAt?: Date): string;
+export declare function archiveSummaryMarkdown(team: TeamState, archivedAt?: Date, archive?: {
+    path: string;
+    generation: string;
+}): string;

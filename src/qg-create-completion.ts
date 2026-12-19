@@ -29,6 +29,7 @@ import { validateContractCoherence } from './qg-contract.ts'
 import { authorLineage, reviewEligibilityError, supersedes } from './qg-review-chain.ts'
 import { contractKeyError, dependencyClosureContains, findingKey, nonemptyString, nonemptyStringList } from './qg-shared.ts'
 import { findingRevision } from './qg-findings.ts'
+import { environmentRecoveryContractError, hasEnvironmentRecovery } from './environment-recovery.ts'
 
 /** 完成门禁文案里对默认排除规则的称呼（#177）。 */
 const DEFAULT_RULE_LABEL: Record<DefaultExclusionRule, string> = {
@@ -150,14 +151,16 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
   if (kind === 'repair') {
     const hasFindings = nonemptyStringList(input.sourceFindingIds)
     const hasGate = nonemptyString(input.sourceGateTaskId)
-    // A repair is grounded in exactly one of two ways: the findings a gate
-    // published, or a gate that failed without publishing any. Both leave a
+    // Repairs normally cite findings or a failed gate. A host-attested
+    // pre-output environment failure is the only source-only exception. Both leave a
     // shell ("sourceTaskId only") unrepairable in the other's terms, so that
     // shape is refused here rather than discovered at completion.
     if (!nonemptyString(input.sourceTaskId)) {
       return { ok: false, error: 'repair tasks require sourceTaskId (the implementation/repair being fixed) together with at least one sourceFindingId or a sourceGateTaskId naming the failed verification/integration it takes over' }
     }
-    if (!hasFindings && !hasGate) {
+    const recoverySource = team.tasks.find(item => item.id === input.sourceTaskId)
+    const environmentRecovery = recoverySource !== undefined && hasEnvironmentRecovery(recoverySource)
+    if (!hasFindings && !hasGate && !environmentRecovery) {
       return { ok: false, error: 'repair tasks require at least one sourceFindingId, or a sourceGateTaskId naming the failed verification/integration it takes over; sourceTaskId alone fixes nothing' }
     }
     if (!team.tasks.some((item) => item.id === input.sourceTaskId)) {
@@ -169,6 +172,10 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
     const source = team.tasks.find((item) => item.id === input.sourceTaskId)
     if (source === undefined || !WRITE_KINDS.includes(taskKindOf(source))) {
       return { ok: false, error: `task ${input.sourceTaskId} has invalid source ${input.sourceTaskId} (a repair must fix an implementation or a repair, not a ${taskKindOf(source)} task)` }
+    }
+    if (environmentRecovery && recoverySource !== undefined) {
+      const recoveryError = environmentRecoveryContractError(recoverySource, input)
+      if (recoveryError !== undefined) return { ok: false, error: recoveryError }
     }
     if (hasGate) {
       const gate = team.tasks.find((item) => item.id === input.sourceGateTaskId)
@@ -325,7 +332,7 @@ function evidenceError<T extends { status: string }>(
     const key = keyOf(item).trim()
     if (seen.has(key)) return `${label} duplicate evidence: ${key}`
     if (!expected.has(key)) return `${label} unknown evidence: ${key}`
-    if (item.status !== 'passed') return `${label} failed evidence: ${key}`
+    if (item.status !== 'passed') return `${label} ${item.status} evidence: ${key}`
     seen.add(key)
   }
   const missing = [...expected].filter(key => !seen.has(key))

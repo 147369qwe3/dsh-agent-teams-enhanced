@@ -3,7 +3,8 @@
 // 验收失败回滚、归档清理保留未合并分支、create 前置检查、durable 守卫。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, readFile, access, chmod, mkdir } from 'node:fs/promises'
+import fsPromises, { mkdtemp, rm, writeFile, readFile, access, chmod, mkdir } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -332,7 +333,10 @@ test('a member can land newly completed work after an earlier successful land de
       assert.equal(beforeSecondLand.state, 'NO_MERGE')
       assert.deepEqual(beforeSecondLand.unstamped, ['t2'])
       const second = await call('agent_teams_land', { member: 'worker-a' })
-      assert.equal(second.landed_tasks, 2)
+      assert.equal(second.landed_tasks, 1)
+      const previousTask = (await readTeam(stateRoot, 'wt-demo')).tasks.find(task => task.id === 't1')
+      assert.equal(previousTask.landedCommit, first.commit)
+      assert.equal(previousTask.landedAt, landedAt)
       assert.notEqual(second.commit, first.commit)
       const afterSecondLand = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
       assert.equal(afterSecondLand.state, 'LANDED_CONFIRMED')
@@ -762,4 +766,159 @@ test('land_status reports LEDGER_UNREADABLE and land fails closed on corrupt sta
   await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /invalid AgentTeams state/u)
   assert.equal(await git(workspace, ['rev-parse', 'HEAD']), headBefore)
   assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+})
+
+
+test('actual post-merge ledger I/O failure preserves merge and refuses a second land', async t => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(copy, 'file.txt', 'merged before ledger failure\n')
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  const target = join(stateRoot, 'wt-demo', 'team.json')
+  const ledgerBefore = await readFile(target, 'utf8')
+  const originalWrite = fsPromises.writeFile
+  let faults = 0
+  fsPromises.writeFile = async (file, ...args) => {
+    if (typeof file === 'string' && file.startsWith(target + '.') && file.endsWith('.tmp')) {
+      faults++
+      throw Object.assign(new Error('injected ledger disk I/O failure'), { code: 'EIO' })
+    }
+    return originalWrite(file, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /merged Git.*team state could not be confirmed.*injected ledger disk I\/O failure/s)
+  } finally {
+    fsPromises.writeFile = originalWrite
+    syncBuiltinESMExports()
+  }
+  assert.equal(faults, 1)
+  const merged = await git(workspace, ['rev-parse', 'HEAD'])
+  assert.notEqual(merged, before)
+  assert.equal(await git(workspace, ['rev-list', '--count', '--merges', `${before}..HEAD`]), '1')
+  assert.equal(await readFile(target, 'utf8'), ledgerBefore)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'merged before ledger failure\n')
+  const status = await call('agent_teams_land_status', { member: 'worker-a' })
+  assert.equal(status.state, 'MERGED_UNSTAMPED')
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /reconciliation required/)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), merged)
+  assert.equal(await readFile(target, 'utf8'), ledgerBefore)
+  assert.ok(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]))
+})
+
+test('land refuses a missing member copy instead of treating inspection failure as clean', async t => {
+  const { workspace, stateRoot } = await toolFixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(copy, 'file.txt', 'committed\n')
+  await writeFile(join(copy, 'uncommitted.txt'), 'must remain visible as unknown work\n')
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  await fsPromises.rename(copy, copy + '.offline')
+  try {
+    const result = await landMemberBranch(workspace, stateRoot, 'wt-demo', 'worker-a')
+    assert.equal(result.ok, false)
+    assert.match(result.reason, /inspect.*member copy|member copy.*inspect/)
+    assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+    assert.equal(await readFile(join(copy + '.offline', 'uncommitted.txt'), 'utf8'), 'must remain visible as unknown work\n')
+  } finally { await fsPromises.rename(copy + '.offline', copy) }
+})
+
+test('land refuses an expected nonzero verification result before merging', async t => {
+  const { workspace, stateRoot, call } = await toolFixture(t, { verificationCmd: FAIL_CMD })
+  const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(copy, 'file.txt', 'not verified\n')
+  const team = await readTeam(stateRoot, 'wt-demo')
+  team.tasks[0].commandsRun = [{ command: FAIL_CMD, status: 'failed', exitCode: 3 }]
+  await writeTeam(stateRoot, team)
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /invalid verification evidence/)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+  assert.equal((await readTeam(stateRoot, 'wt-demo')).tasks[0].landedCommit, undefined)
+})
+
+test('a later completed task without new branch commits cannot invent another land cohort', async t => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(copy, 'file.txt', 'first cohort\n')
+  await call('agent_teams_land', { member: 'worker-a' })
+  const team = await readTeam(stateRoot, 'wt-demo')
+  const next = { ...team.tasks[0], id: 't2', subject: 'later verification', createdAt: Date.now(), updatedAt: Date.now() }
+  delete next.landedAt; delete next.landedCommit
+  team.tasks.push(next); team.taskSeq = 2
+  await writeTeam(stateRoot, team)
+  const ledger = await readFile(join(stateRoot, 'wt-demo', 'team.json'), 'utf8')
+  const head = await git(workspace, ['rev-parse', 'HEAD'])
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /no new commits/)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), head)
+  assert.equal(await readFile(join(stateRoot, 'wt-demo', 'team.json'), 'utf8'), ledger)
+})
+
+for (const mode of ['missing git marker', 'wrong branch', 'different repository']) {
+  test(`land refuses copy ownership mismatch: ${mode}`, async t => {
+    const { workspace, stateRoot } = await toolFixture(t)
+    const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+    await commitIn(copy, 'file.txt', 'member work\n')
+    const before = await git(workspace, ['rev-parse', 'HEAD'])
+    if (mode === 'missing git marker') await fsPromises.rename(join(copy, '.git'), join(copy, '.git.saved'))
+    else if (mode === 'wrong branch') await git(copy, ['checkout', '-b', 'unrelated'])
+    else {
+      await fsPromises.rename(copy, copy + '.saved')
+      await mkdir(copy)
+      await initRepo(copy)
+      await git(copy, ['checkout', '-b', worktreeBranch('wt-demo', 'worker-a')])
+    }
+    const result = await landMemberBranch(workspace, stateRoot, 'wt-demo', 'worker-a')
+    assert.equal(result.ok, false)
+    assert.match(result.reason, /cannot inspect member copy/)
+    assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+  })
+}
+
+test('a genuine second land stamps only new tasks and preserves the earlier cohort history', async t => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(copy, 'file.txt', 'first round\n')
+  const first = await call('agent_teams_land', { member: 'worker-a' })
+  const team = await readTeam(stateRoot, 'wt-demo')
+  const original = structuredClone(team.tasks[0])
+  const next = { ...original, id: 't2', subject: 'second round verification', createdAt: Date.now(), updatedAt: Date.now() }
+  delete next.landedAt; delete next.landedCommit
+  team.tasks.push(next); team.taskSeq = 2
+  await writeTeam(stateRoot, team)
+  await commitIn(copy, 'file.txt', 'second round\n')
+  const second = await call('agent_teams_land', { member: 'worker-a' })
+  assert.notEqual(second.commit, first.commit)
+  assert.equal(second.landed_tasks, 1)
+  const final = await readTeam(stateRoot, 'wt-demo')
+  assert.deepEqual(final.tasks[0], original)
+  assert.equal(final.tasks[1].landedCommit, second.commit)
+  assert.deepEqual(final.landCohorts, [{ commit: first.commit, taskIds: ['t1'] }, { commit: second.commit, taskIds: ['t2'] }])
+  assert.equal((await call('agent_teams_land_status', { member: 'worker-a' })).state, 'LANDED_CONFIRMED')
+})
+
+test('an unreadable Git history is not reported as NO_MERGE', async t => {
+  const { workspace, stateRoot } = await toolFixture(t)
+  const parent = await git(workspace, ['rev-parse', 'HEAD'])
+  await commitIn(workspace, 'later-main.txt', 'main history\n')
+  const object = join(workspace, '.git', 'objects', parent.slice(0, 2), parent.slice(2))
+  await fsPromises.rename(object, object + '.saved')
+  try {
+    await assert.rejects(inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, []), /git log failed/)
+  } finally { await fsPromises.rename(object + '.saved', object) }
+})
+
+test('a hook edit that prevents merge abort is preserved and reported as unconfirmed rollback', async t => {
+  const { workspace, stateRoot } = await toolFixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(copy, 'file.txt', 'member change\n')
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  const hook = join(workspace, '.git', 'hooks', 'pre-merge-commit')
+  await writeFile(hook, '#!/bin/sh\nprintf "hook edit\\n" > file.txt\nexit 1\n')
+  await chmod(hook, 0o755)
+  const result = await landMemberBranch(workspace, stateRoot, 'wt-demo', 'worker-a')
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /rollback is unconfirmed/)
+  assert.doesNotMatch(result.reason, /was rolled back|was aborted|workspace is untouched/)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'hook edit\n')
+  assert.ok(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]))
 })

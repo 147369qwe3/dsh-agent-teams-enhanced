@@ -44,6 +44,7 @@ export interface ActivityTask {
     readonly subject: string;
     readonly description?: string;
     readonly status: string;
+    readonly reassigning?: boolean;
     readonly state: 'blocked' | 'open' | 'claimed' | 'running' | 'completed' | 'failed' | 'cancelled';
     readonly assignee: string;
     readonly model?: string;
@@ -70,6 +71,8 @@ export interface ActivityMessage {
 export interface ActivityTeam {
     readonly workspace: string;
     readonly teamId: string;
+    readonly archiveGeneration?: string;
+    readonly archiveGenerations?: readonly string[];
     readonly name: string;
     readonly description?: string;
     readonly captainSessionId: string;

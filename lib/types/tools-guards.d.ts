@@ -1,6 +1,3 @@
-/**
- * tools-guards: 由 tools.ts 机械拆分而来（行为逐字保留）。
- */
 import { CAPTAIN_KEY } from './state.ts';
 import { type ToolsConfig } from './tools-types.ts';
 import { type TeamMember, type TeamState, type TeamTask } from './types.ts';

@@ -138,7 +138,7 @@ export function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirect
           <h3>{t('workspace.emptyTitle')}</h3><p>{t('workspace.emptyBody')}</p>
           <button onClick={backToChat}>{t('workspace.back')}</button>
         </section> : <>
-          <TeamSection key={`${sessionId}:${selected.teamId}`} team={selected} workspace historic={history}
+          <TeamSection key={`${sessionId}:${selected.teamId}`} team={selected} fetchActivity={fetchActivity} workspace historic={history}
             modelDirectory={selected.phase === 'staged' ? modelDirectories.directoryFor(sessionId) : undefined}
             onContinuePlanning={backToChat} onDiscarded={backToChat} approveStagedPlan={approveStagedPlan} onNavigate={openMember} t={t} />
         </>}

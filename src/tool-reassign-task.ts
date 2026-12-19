@@ -115,11 +115,6 @@ export async function reassignTaskApplication(env: ToolEnv, captain: import('@de
         }
         const reviewError = reviewEligibilityError(fresh, task, target)
         if (reviewError !== undefined) throw new Error(reviewError)
-        if (task.reassigning === true) {
-          const previousMember = fresh.members.find(member => member.id === task.handoffFromMemberId && member.stopping === true)
-          if (task.assignee !== target || previousMember === undefined) throw new Error(`task ${task.id} is already being reassigned`)
-          return { previousAssignee: previousMember.name, previousMember: { ...previousMember }, handoffId: task.handoffId }
-        }
         const targetMember = target === CAPTAIN_KEY ? undefined : requireMember(fresh, target)
         if (target === CAPTAIN_KEY) {
           const busy = captainOpenTask(fresh, task.id)
@@ -139,6 +134,19 @@ export async function reassignTaskApplication(env: ToolEnv, captain: import('@de
             throw new Error(`member "${targetMember.name}" is busy with ${busy.id}; finish or reassign it first`)
           }
         }
+        if (task.reassigning === true) {
+          const previousMember = fresh.members.find(member => member.id === task.handoffFromMemberId && member.stopping === true)
+          const journal = task.handoffPreparation
+          const noOldActivation = journal?.version === 1 && journal.handoffId === task.handoffId
+            && journal.assignee === target && task.status === 'pending' && task.attemptId === undefined
+            && (task.attempt ?? 0) === 0 && task.handoffFromMemberId === undefined
+          if (task.assignee !== target || (previousMember === undefined && !noOldActivation)) {
+            throw new Error(`task ${task.id} is already being reassigned; its original activation or preparation journal must be confirmed before retry`)
+          }
+          if (task.toolPolicy !== undefined) await validateTaskToolPolicyDurably(ctx, stateRoot, config, captain, fresh, task, 'reassign', target)
+          return { previousAssignee: previousMember?.name ?? '', previousMember: previousMember === undefined ? undefined : { ...previousMember }, handoffId: task.handoffId }
+        }
+        const neverStarted = task.status === 'pending' && task.attemptId === undefined && (task.attempt ?? 0) === 0
         const previousAssignee = task.assignee ?? ''
         const previousMember = (task.status !== 'claimed' && task.status !== 'in_progress')
           || task.assignee === undefined || task.assignee === CAPTAIN_KEY
@@ -149,6 +157,9 @@ export async function reassignTaskApplication(env: ToolEnv, captain: import('@de
           await validateTaskToolPolicyDurably(ctx, stateRoot, config, captain, fresh, task, 'reassign', target)
         }
         invalidateTaskAttempt(task, target, true)
+        if (neverStarted && previousMember === undefined && task.handoffId !== undefined) {
+          task.handoffPreparation = { version: 1, handoffId: task.handoffId, assignee: target }
+        }
         if (handoffBrief === undefined) delete task.handoff
         else task.handoff = { ...handoffBrief, ...previousAssignee === '' ? {} : { from: previousAssignee }, at: Date.now() }
         if (previousMember !== undefined) {
@@ -184,19 +195,29 @@ export async function reassignTaskApplication(env: ToolEnv, captain: import('@de
           const previous = fresh.members.find(member => member.id === revoked.previousMember?.id)
           if (previous !== undefined) delete previous.stopping
           delete task.handoffFromMemberId
+          delete task.handoffPreparation
         }
         if (quiescenceError === undefined && target === CAPTAIN_KEY) {
-          if (WRITE_KINDS.includes(taskKindOf(task))) {
-            const scope = task.inScope ?? []
-            if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
-            const snapshot = snapshotWorkspacePaths(workspace, scope, task.scopeSyntax)
-            if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
-              throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
+          try {
+            if (WRITE_KINDS.includes(taskKindOf(task))) {
+              const scope = task.inScope ?? []
+              if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
+              const snapshot = snapshotWorkspacePaths(workspace, scope, task.scopeSyntax)
+              if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
+                throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
+              }
+              setWriteBaseline(task, snapshot, scope, CAPTAIN_KEY, workspace)
+              await writeTeam(stateRoot, fresh)
             }
-            setWriteBaseline(task, snapshot, scope, CAPTAIN_KEY)
+            startVerdictBinding(workspace, fresh, task)
+          } catch (preparationError) {
+            // Old capabilities are revoked and any member drain is confirmed.
+            // A failed snapshot must not leave a permanent handoff lease: save
+            // the pending state, without granting a new capability, then fail.
+            task.output = `Captain takeover preparation failed: ${preparationError instanceof Error ? preparationError.message : String(preparationError)}`
             await writeTeam(stateRoot, fresh)
+            throw preparationError
           }
-          startVerdictBinding(workspace, fresh, task)
           beginTaskAttempt(task, CAPTAIN_KEY)
           // Bind the controller lease in the same commit as the new attempt,
           // before an unrelated idle event can observe a half-created dispatch.

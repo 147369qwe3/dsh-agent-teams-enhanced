@@ -1,3 +1,4 @@
+import { assertStateWriter } from './state-writer.ts'
 /**
  * Team state persistence and pure team-logic rules.
  *
@@ -17,7 +18,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { validateControlledRun } from './workflow-types.ts'
 import { validMetricsState } from './run-metrics.ts'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MemberToolFilter } from './tool-policies.ts'
 import { FINDING_SEVERITIES, REVIEW_VERDICTS, TASK_KINDS, TERMINAL_TASK_STATUSES, type ReviewFinding, type TaskProgressNote, type TaskStatus, type TeamMember, type TeamMessage, type TeamProfileSnapshot, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts'
@@ -103,6 +104,12 @@ const locks = new Map<string, Promise<unknown>>()
  * @returns the mutation's result.
  */
 export async function withTeamLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  // Only structured mutation scopes carry a root; arbitrary queue names are
+  // still supported. Team ids are path components and cannot contain ':'.
+  const root = key.startsWith('team:') ? key.slice(5, key.lastIndexOf(':'))
+    : key.startsWith('preflight:') ? key.slice(10)
+    : key.startsWith('retired-members:') ? key.slice(16) : undefined
+  if (root) assertStateWriter(root)
   const previous = locks.get(key) ?? Promise.resolve()
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
@@ -110,6 +117,7 @@ export async function withTeamLock<T>(key: string, fn: () => Promise<T>): Promis
   locks.set(key, tail)
   await previous
   try {
+    if (root) assertStateWriter(root)
     return await fn()
   } finally {
     release()
@@ -214,6 +222,7 @@ function clearAttemptResult(task: TeamTask): void {
   task.changedPaths = undefined
   task.acceptanceResults = undefined
   task.commandsRun = undefined
+  task.environmentFailure = undefined
 }
 
 /** Conservatively retain every identity that could have written this task. */
@@ -252,6 +261,7 @@ export function activateTaskAttempt(task: TeamTask, assignee: string): string {
   task.status = 'claimed'
   task.assignee = assignee
   task.attemptId = attemptId
+  delete task.handoffPreparation
   task.handoffId = undefined
   task.reassigning = false
   clearAttemptResult(task)
@@ -289,6 +299,7 @@ export function cancelUnfinishedTask(task: TeamTask, output?: string): void {
       : { state: 'residual-unknown', scope: task.writeBaseline?.scope, baseline: task.writeBaseline?.snapshot, reason: 'Cancellation has not proved the complete writer cohort quiescent and captured a stable final snapshot.' }
   }
   task.attemptId = undefined
+  delete task.handoffPreparation
   task.handoffId = undefined
   task.reassigning = false
   if (output !== undefined) task.output = output
@@ -305,12 +316,14 @@ export function invalidateTaskAttempt(
     // reports from that generation cannot land, but never revive it or discard
     // the verdict/evidence it finished with. Retries open a new task round.
     task.attemptId = undefined
+    delete task.handoffPreparation
     task.handoffId = undefined
     task.reassigning = false
     task.updatedAt = Date.now()
     return
   }
   recordWriteAuthor(task)
+  delete task.handoffPreparation
   task.attemptId = undefined
   task.handoffId = randomUUID()
   task.status = 'pending'
@@ -440,6 +453,7 @@ export function latestProgressNote(task: TeamTask): TaskProgressNote | undefined
  * @param state - the record to create.
  */
 export async function createTeamDir(stateRoot: string, state: TeamState): Promise<void> {
+  assertStateWriter(stateRoot)
   assertWritableTeam(state)
   const dir = join(stateRoot, state.id)
   await mkdir(join(dir, 'inbox'), { recursive: true })
@@ -460,6 +474,7 @@ export function findingEventKey(event: FindingHistoryEvent): string {
 }
 
 export async function reconcileFindingLedger(stateRoot: string, team: TeamState, append: boolean): Promise<string | undefined> {
+  if (append) assertStateWriter(stateRoot)
   const path = findingLedgerPath(stateRoot, team.id)
   let lines: string[] = []
   let ledgerMissing = false
@@ -604,6 +619,7 @@ interface TeamWriteCommit {
  * @param commit - gate and synchronous effect for a cancellation-sensitive replacement.
  */
 export async function writeTeam(stateRoot: string, state: TeamState, commit?: TeamWriteCommit): Promise<void> {
+  assertStateWriter(stateRoot)
   if (state.findingLedgerError !== undefined) throw new Error(`finding ledger integrity error: ${state.findingLedgerError}`)
   if (!validEscalationResolutions(state.escalationResolutions)) throw new Error('invalid escalation resolution audit')
   let priorState: TeamState | undefined
@@ -752,6 +768,7 @@ export async function appendTaskToolPolicyRejections(
   taskId: string,
   rejections: readonly TaskToolPolicyRejection[],
 ): Promise<void> {
+  assertStateWriter(stateRoot)
   if (rejections.length === 0) return
   const lines = rejections.map((rejection) => `${JSON.stringify({
     event: 'task-tool-policy-rejected',
@@ -850,6 +867,7 @@ export async function appendConsultTrace(
   teamId: string,
   records: readonly Omit<ConsultTraceRecord, 'event' | 'teamId'>[],
 ): Promise<void> {
+  assertStateWriter(stateRoot)
   if (records.length === 0) return
   const lines = records.map((record) => `${JSON.stringify({ event: 'consult-trace', teamId, ...record })}\n`).join('')
   const dir = join(stateRoot, teamId)
@@ -986,6 +1004,7 @@ export async function appendMailbox(
   agentKey: string,
   message: TeamMessage,
 ): Promise<void> {
+  assertStateWriter(stateRoot)
   const file = join(stateRoot, teamId, 'inbox', `${sanitizeKey(agentKey)}.jsonl`)
   const serialized = JSON.stringify(message)
   const payloadBytes = Buffer.byteLength(serialized, 'utf8')
@@ -1084,6 +1103,7 @@ async function mutateMailbox(
   messageIds: readonly string[],
   mutate: (message: TeamMessage) => TeamMessage,
 ): Promise<void> {
+  assertStateWriter(stateRoot)
   if (messageIds.length === 0) return
   const file = join(stateRoot, teamId, 'inbox', `${sanitizeKey(agentKey)}.jsonl`)
   let raw: string
@@ -1348,6 +1368,7 @@ export async function readPreflightLedger(stateRoot: string): Promise<PreflightL
 
 /** Atomically replace the durable preflight ledger (Windows-safe rename). */
 export async function writePreflightLedger(stateRoot: string, ledger: PreflightLedger): Promise<void> {
+  assertStateWriter(stateRoot)
   await mkdir(stateRoot, { recursive: true })
   await atomicWriteText(preflightLedgerPath(stateRoot), `${JSON.stringify(ledger, null, 2)}\n`)
 }
@@ -1420,6 +1441,11 @@ function isFiniteNumber(value: unknown): value is number {
  * non-empty list of task ids. A malformed cohort would make the land classifier
  * trust the wrong task set, so it is rejected at the durable boundary instead.
  */
+function validHandoffPreparation(value: unknown): boolean {
+  return value === undefined || (isRecord(value) && value['version'] === 1
+    && nonemptyString(value['handoffId']) && nonemptyString(value['assignee']))
+}
+
 function validLandCohorts(value: unknown): boolean {
   return value === undefined
     || (Array.isArray(value) && value.every((entry) => {
@@ -1662,6 +1688,7 @@ function describeTaskDefect(task: Record<string, unknown>): string | undefined {
   }
   if (!isOptionalString(task['attemptId'])) return 'attemptId must be a string'
   if (!isOptionalString(task['handoffId'])) return 'handoffId must be a string'
+  if (!validHandoffPreparation(task['handoffPreparation'])) return 'handoffPreparation must be a version-1 bound preparation journal'
   if (!isOptionalString(task['handoffFromMemberId'])) return 'handoffFromMemberId must be a string'
   if (task['reassigning'] !== undefined && typeof task['reassigning'] !== 'boolean') return 'reassigning must be a boolean'
   if (!isFiniteNumber(task['createdAt'])) return 'createdAt must be a finite number'
@@ -1721,7 +1748,7 @@ function describeQualityTaskDefect(task: Record<string, unknown>): string | unde
     for (const [index, command] of (commands as unknown[]).entries()) {
       if (!isRecord(command)) return `commandsRun[${index}] must be an object`
       if (!nonemptyString(command['command'])) return `commandsRun[${index}].command must be a non-empty string`
-      if (command['status'] !== 'passed' && command['status'] !== 'failed') return `commandsRun[${index}].status must be "passed" or "failed"`
+      if (!['passed', 'failed', 'not_run', 'blocked'].includes(command['status'] as string)) return `commandsRun[${index}].status must be passed, failed, not_run or blocked`
     }
   }
   if (task['progressNotes'] !== undefined) {
@@ -1802,6 +1829,7 @@ export function isTeamTask(value: unknown): value is TeamTask {
     && isOptionalString(value['attemptId'])
     && isOptionalString(value['handoffId'])
     && isOptionalString(value['handoffFromMemberId'])
+    && validHandoffPreparation(value['handoffPreparation'])
     && (value['reassigning'] === undefined || typeof value['reassigning'] === 'boolean')
     && (value['toolPolicy'] === undefined || typeof value['toolPolicy'] === 'string')
     && (value['toolPolicyRejections'] === undefined || Array.isArray(value['toolPolicyRejections']))
@@ -1900,6 +1928,7 @@ function isTeamMessage(value: unknown): value is TeamMessage {
  * @param teamId - the team id.
  */
 export async function removeTeamDir(stateRoot: string, teamId: string): Promise<void> {
+  assertStateWriter(stateRoot)
   await rm(join(stateRoot, teamId), { recursive: true, force: true })
 }
 
@@ -1927,98 +1956,100 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
-/**
- * Archive a team instead of deleting it: the whole directory (team.json with
- * tasks and dependency graph, plus the mailboxes) moves under
- * `<stateRoot>/archive/<teamId>/` so later sessions can review how tasks were
- * planned and rebuild dependency relationships. The archive directory has no
- * team.json of its own, so the live activity scan skips it naturally.
- * @param stateRoot - resolved absolute state root directory.
- * @param teamId - the team id.
- */
-export async function archiveTeamDir(stateRoot: string, teamId: string): Promise<void> {
-  const archiveRoot = join(stateRoot, 'archive')
-  await mkdir(archiveRoot, { recursive: true })
-  const source = join(stateRoot, teamId)
-  const target = join(archiveRoot, teamId)
-  const previous = join(archiveRoot, `.${teamId}.previous-${randomUUID()}`)
-  let displaced = false
-  try {
-    // The same Windows EPERM-on-rename applies at the directory boundary: a
-    // delete-sharing violation on any file below `target` blocks the move, so
-    // retry the transient-lock case before giving up.
-    await renameWithRetry(target, previous)
-    displaced = true
-  } catch (error: unknown) {
-    // Only ENOENT means there was nothing to displace; any other failure
-    // (including a persistent EPERM lock) surfaces to the caller.
-    if (!(error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')) {
-      throw error
-    }
-  }
-
-  try {
-    await renameWithRetry(source, target)
-  } catch (error: unknown) {
-    if (displaced) {
-      try {
-        await renameWithRetry(previous, target)
-      } catch (restoreError: unknown) {
-        throw new AggregateError(
-          [error, restoreError],
-          `failed to archive team "${teamId}" and restore its previous archive`,
-        )
-      }
-    }
-    throw error
-  }
-
-  // The new generation is authoritative. A failed cleanup only leaves a
-  // hidden recovery directory, which archive discovery deliberately ignores.
-  if (displaced) await rm(previous, { recursive: true, force: true }).catch(() => undefined)
+/** A physical archive location; the team id remains distinct from its generation. */
+export interface ArchiveGeneration {
+  generation: string
+  /** Parent of the archived `<teamId>/` directory, suitable for readTeam/mailbox readers. */
+  stateRoot: string
 }
 
-/**
- * Write a readable digest next to an archived team, so the archive can be
- * understood without parsing `team.json`.
- * @param stateRoot - resolved absolute state root directory.
- * @param teamId - the archived team id.
- * @param text - rendered Markdown.
- * @returns the absolute path of the written summary.
- */
-export async function writeArchivedSummary(stateRoot: string, teamId: string, text: string): Promise<string> {
-  const file = join(stateRoot, 'archive', teamId, 'summary.md')
-  await writeFile(file, text, 'utf8')
+function assertArchiveSegment(value: string): void {
+  if (value === '' || value === '.' || value === '..' || /[\\/:\0]/u.test(value)) throw new Error('invalid archive path component')
+}
+function generationStateRoot(stateRoot: string, teamId: string, generation: string): string {
+  assertArchiveSegment(teamId)
+  if (generation === 'original') return join(stateRoot, 'archive')
+  if (!/^\d{13}-[a-f0-9-]{36}$/u.test(generation)) throw new Error('invalid archive generation')
+  return join(stateRoot, 'archive', '.generations', teamId, generation)
+}
+
+/** Old flat archives stay in place; newer generations have independent directories. */
+export async function listArchiveGenerations(stateRoot: string, teamId: string): Promise<ArchiveGeneration[]> {
+  assertArchiveSegment(teamId)
+  const result: ArchiveGeneration[] = []
+  try { await stat(join(stateRoot, 'archive', teamId, 'team.json')); result.push({ generation: 'original', stateRoot: join(stateRoot, 'archive') }) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  try {
+    const entries = await readdir(join(stateRoot, 'archive', '.generations', teamId), { withFileTypes: true })
+    for (const entry of entries.filter(entry => entry.isDirectory() && /^\d{13}-[a-f0-9-]{36}$/u.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name))) {
+      const root = generationStateRoot(stateRoot, teamId, entry.name)
+      try {
+        const directory = await stat(join(root, teamId))
+        if (!directory.isDirectory()) throw new Error(`invalid archive generation directory: ${entry.name}`)
+        result.push({ generation: entry.name, stateRoot: root })
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  return result
+}
+
+/** Archive without replacing any historical generation. No mutable index is required. */
+export async function archiveTeamDir(stateRoot: string, teamId: string): Promise<ArchiveGeneration> {
+  assertStateWriter(stateRoot)
+  assertArchiveSegment(teamId)
+  return withTeamLock(`archive:${stateRoot}:${teamId}`, async () => {
+    const archiveRoot = join(stateRoot, 'archive')
+    await mkdir(archiveRoot, { recursive: true })
+    const generations = await listArchiveGenerations(stateRoot, teamId)
+    // Retain the original flat layout for the first generation, including old readers.
+    // An occupied but damaged flat directory is never treated as disposable.
+    let flatExists = false
+    try { await stat(join(archiveRoot, teamId)); flatExists = true }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    let location: ArchiveGeneration = { generation: 'original', stateRoot: archiveRoot }
+    if (flatExists || generations.length > 0) {
+      const previous = generations.at(-1)?.generation
+      const previousTime = previous && previous !== 'original' ? Number(previous.slice(0, 13)) : 0
+      const generation = `${Math.max(Date.now(), previousTime + 1)}-${randomUUID()}`
+      location = { generation, stateRoot: generationStateRoot(stateRoot, teamId, generation) }
+      await mkdir(location.stateRoot, { recursive: true })
+    }
+    // A crash before rename leaves the live source in place; a crash after it
+    // leaves the complete archive discoverable, even without a summary/index.
+    try { await renameWithRetry(join(stateRoot, teamId), join(location.stateRoot, teamId)) }
+    catch (error) {
+      if (location.generation !== 'original') await rmdir(location.stateRoot).catch(() => undefined)
+      throw error
+    }
+    return location
+  })
+}
+
+/** A derived summary is written once and bound to the intended generation. */
+export async function writeArchivedSummary(stateRoot: string, teamId: string, text: string, generation?: string): Promise<string> {
+  assertStateWriter(stateRoot)
+  const selected = generation ?? (await listArchiveGenerations(stateRoot, teamId)).at(-1)?.generation ?? 'original'
+  const file = join(generationStateRoot(stateRoot, teamId, selected), teamId, 'summary.md')
+  await writeFile(file, text, { encoding: 'utf8', flag: 'wx' })
   return file
 }
 
-/**
- * Read one archived team (already moved under `archive/`), or undefined when
- * it was never archived.
- * @param stateRoot - resolved absolute state root directory.
- * @param teamId - the team id.
- */
-export async function readArchivedTeam(stateRoot: string, teamId: string): Promise<TeamState | undefined> {
-  return readTeam(join(stateRoot, 'archive'), teamId)
+/** Read latest by default; an explicit generation never falls back to another one. */
+export async function readArchivedTeam(stateRoot: string, teamId: string, generation?: string): Promise<TeamState | undefined> {
+  const selected = generation ?? (await listArchiveGenerations(stateRoot, teamId)).at(-1)?.generation
+  if (selected === undefined) return undefined
+  return readTeam(generationStateRoot(stateRoot, teamId, selected), teamId)
 }
 
-/**
- * List every archived team id under the state root.
- * @param stateRoot - resolved absolute state root directory.
- * @returns the archived team ids, empty when the archive does not exist.
- */
 export async function listArchivedTeamIds(stateRoot: string): Promise<string[]> {
-  try {
-    const entries = await readdir(join(stateRoot, 'archive'), { withFileTypes: true })
-    return entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map((entry) => entry.name)
-  } catch (error: unknown) {
-    if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return []
-    }
-    throw error
+  const ids = new Set<string>()
+  for (const root of [join(stateRoot, 'archive'), join(stateRoot, 'archive', '.generations')]) {
+    try {
+      const entries = await readdir(root, { withFileTypes: true })
+      for (const entry of entries) if (entry.isDirectory() && !entry.name.startsWith('.')) ids.add(entry.name)
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   }
+  return [...ids].sort()
 }
 
 // ── activity snapshot (server-side, like the Claude Code desktop watcher) ──
@@ -2036,10 +2067,12 @@ export function taskVisualState(
   status: string,
   dependencies: readonly string[],
   tasks: readonly TeamTask[],
+  reassigning = false,
 ): VisualTaskState {
   if (status === 'completed') return 'completed'
   if (status === 'failed') return 'failed'
   if (status === 'cancelled') return 'cancelled'
+  if (reassigning) return 'blocked'
   if (status === 'in_progress') return 'running'
   if (status === 'claimed') return 'claimed'
   const byId = new Map(tasks.map((task) => [task.id, task]))

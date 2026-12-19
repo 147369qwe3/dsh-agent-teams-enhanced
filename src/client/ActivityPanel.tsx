@@ -153,7 +153,8 @@ const TASK_STATUS_LABEL: Record<string, AgentTeamsLocaleKey> = {
   cancelled: 'task.status.cancelled',
 }
 
-function taskStatusLabel(status: string, t: AgentTeamsTranslate): string {
+function taskStatusLabel(status: string, t: AgentTeamsTranslate, reassigning = false): string {
+  if (reassigning && !['completed', 'failed', 'cancelled'].includes(status)) return t('task.status.handoff')
   const key = TASK_STATUS_LABEL[status]
   return key === undefined ? status : t(key)
 }
@@ -239,6 +240,7 @@ function memberStatusText(
   const owned = tasks.filter((task) => task.assignee === member.name)
   const current = owned.find((task) => task.id === member.currentTask)
   const blocked = owned.find((task) => task.state === 'blocked')
+  if (current?.reassigning || blocked?.reassigning) return t('task.detail.handoff')
   if (member.activity === 'working' && current !== undefined) {
     const model = taskModelLabel(current, [member])
     return model === ''
@@ -359,7 +361,7 @@ function WorkspaceSummary({ team, t, discarded }: { readonly team: ActivityTeam;
               <span className={css.completionDot} aria-hidden>{task.verdictStale !== undefined ? '!' : !discarded && task.status === 'completed' ? '✓' : '·'}</span>
               <span className={css.completionTaskId}>{task.id}</span>
               <span className={css.completionTaskSubject} title={task.subject}>{task.subject}</span>
-              <span className={css.completionTaskStatus}>{discarded ? t('task.status.notRun') : task.verdictStale !== undefined ? t('workspace.verdictStale') : taskStatusLabel(task.status, t)}</span>
+              <span className={css.completionTaskStatus}>{discarded ? t('task.status.notRun') : task.verdictStale !== undefined ? t('workspace.verdictStale') : taskStatusLabel(task.status, t, task.reassigning)}</span>
             </li>)}
           </ul>}
         </div>
@@ -507,7 +509,7 @@ function DependencyMap({ tasks, members, t, discarded = false, workspace = false
               <span className={css.taskDetailId}>{detailTask.id}</span>
               <span className={css.taskDetailSubject} title={detailTask.subject}>{detailTask.subject.replace(/^开发\s*/u, '')}</span>
               <span className={css.taskDetailBadge} data-state={discarded ? 'cancelled' : taskTone(detailTask.state, detailTask.status)}>
-                {discarded ? t('task.status.notRun') : taskStatusLabel(detailTask.status, t)}
+                {discarded ? t('task.status.notRun') : taskStatusLabel(detailTask.status, t, detailTask.reassigning)}
               </span>
             </span>
             <span className={css.taskDetailLine}>
@@ -519,6 +521,8 @@ function DependencyMap({ tasks, members, t, discarded = false, workspace = false
                   ? t('task.detail.cancelled')
                 : detailTask.status === 'failed'
                   ? t('task.detail.failed')
+                : detailTask.reassigning
+                  ? t('task.detail.handoff')
                 : detailTask.dependencies.length === 0
                 ? t('task.detail.noPrerequisite')
                 : waitingOn.length === 0
@@ -540,8 +544,9 @@ function DependencyMap({ tasks, members, t, discarded = false, workspace = false
   )
 }
 
-export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, onNavigate, t, historic = false, workspace = false }: {
+export function TeamSection({ team: inputTeam, fetchActivity, modelDirectory, onContinuePlanning, onDiscarded, approveStagedPlan, onNavigate, t, historic = false, workspace = false }: {
   readonly team: ActivityTeam
+  readonly fetchActivity?: import('./activity-monitor.ts').ActivityPollingRuntime['fetchState']
   readonly modelDirectory?: ModelDirectory
   readonly onContinuePlanning?: () => void
   readonly onDiscarded?: () => void
@@ -552,6 +557,28 @@ export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscar
   readonly historic?: boolean
   readonly workspace?: boolean
 }) {
+  const [selectedArchive, setSelectedArchive] = useState<ActivityTeam>()
+  const [archiveLoading, setArchiveLoading] = useState(false)
+  const [archiveError, setArchiveError] = useState('')
+  const archiveRequest = useRef<AbortController>()
+  useEffect(() => () => archiveRequest.current?.abort(), [])
+  const team = selectedArchive ?? inputTeam
+  const selectArchive = async (generation: string): Promise<void> => {
+    if (!fetchActivity) return
+    archiveRequest.current?.abort()
+    if (generation === inputTeam.archiveGeneration) { setSelectedArchive(undefined); setArchiveError(''); return }
+    const controller = new AbortController(); archiveRequest.current = controller
+    setArchiveLoading(true); setArchiveError('')
+    try {
+      const response = await fetchActivity(`/plugins/dsh-agent-teams/state?archived=1&session=${encodeURIComponent(inputTeam.captainSessionId)}&generation=${encodeURIComponent(generation)}`, { cache: 'no-store', signal: controller.signal })
+      if (!response.ok) throw new Error(t('workflow.failed'))
+      const body = await response.json() as { teams: ActivityTeam[] }
+      const row = body.teams.find(item => item.teamId === inputTeam.teamId && item.workspace === inputTeam.workspace && item.captainSessionId === inputTeam.captainSessionId && item.archiveGeneration === generation)
+      if (!row) throw new Error(t('workflow.failed'))
+      if (!controller.signal.aborted) setSelectedArchive(row)
+    } catch (error) { if (!controller.signal.aborted) setArchiveError(String(error)) }
+    finally { if (!controller.signal.aborted) setArchiveLoading(false) }
+  }
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const selectedAssignee = team.tasks.find(task => task.id === selectedTaskId)?.assignee
   const [membersOpen, setMembersOpen] = useState(workspace)
@@ -605,6 +632,14 @@ export function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscar
   return (
     <>
       <section className={css.team} data-team-id={team.teamId} data-workspace-team={workspace || undefined}>
+        {historic && team.archiveGeneration && <div data-archive-generation={team.archiveGeneration}>
+          <label>{t('archive.generation')} <select aria-label={t('archive.generation')} value={team.archiveGeneration} disabled={archiveLoading || !fetchActivity} onChange={event => { void selectArchive(event.target.value) }}>
+            {(inputTeam.archiveGenerations ?? [team.archiveGeneration]).slice().reverse().map(generation => <option key={generation} value={generation}>{generation}</option>)}
+          </select></label>
+          {archiveLoading && <span role="status">{t('workflow.loading')}</span>}
+          {archiveError && <span role="alert">{archiveError}</span>}
+        </div>}
+
         <header className={css.teamHead}>
           <span className={css.teamName} title={team.name}>{team.name}</span>
           {historic && <span className={css.historicPill}>{t(discarded ? 'team.discarded' : 'team.ended')}</span>}
@@ -1354,9 +1389,9 @@ export function ActivityPanel({ sessionsList, modelDirectories, openMember, t, f
                     />
                   ))}
                   {visibleArchived.map((team) => (
-                    <div key={`${team.captainSessionId}:${team.teamId}`} data-team-id={team.teamId} data-historic className={css.archivedWrap}>
-                      <span className={css.archiveLabel}>{t(team.phase === 'staged' ? 'archive.discardedLabel' : 'archive.label')}</span>
-                      <TeamSection team={team} onNavigate={navigateToSession} t={t} historic />
+                    <div key={`${team.captainSessionId}:${team.teamId}:${team.archiveGeneration ?? ''}`} data-team-id={team.teamId} data-historic className={css.archivedWrap}>
+                      <span className={css.archiveLabel}>{t(team.phase === 'staged' ? 'archive.discardedLabel' : 'archive.label')}{team.archiveGeneration && ` · ${team.archiveGeneration}`}</span>
+                      <TeamSection team={team} fetchActivity={fetchActivity} onNavigate={navigateToSession} t={t} historic />
                     </div>
                   ))}
                   {visibleHistoric.map(({ data: team, owner }) => {

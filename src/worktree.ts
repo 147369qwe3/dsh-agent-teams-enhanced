@@ -1,3 +1,4 @@
+import { assertStateWriter } from './state-writer.ts'
 /**
  * 阶段四①：worktree 隔离（施工图 docs/worktree-design.md）。
  * 团队 opt-in（isolation:"worktree"）后，成员在独立 git 工作副本里干活；
@@ -7,7 +8,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path'
-import { readdir, access, readFile, readlink, lstat, mkdir, copyFile, symlink, rm } from 'node:fs/promises'
+import { readdir, access, readFile, readlink, lstat, mkdir, copyFile, symlink, rm, realpath } from 'node:fs/promises'
 import type { LandCohort } from './types.ts'
 
 const execFileAsync = promisify(execFile)
@@ -170,6 +171,7 @@ export async function assertGitReady(workspace: string): Promise<void> {
  * `include`; a reused copy keeps whatever it already has.
  */
 export async function ensureWorktree(workspace: string, stateRoot: string, teamId: string, memberName: string, include: readonly string[] = []): Promise<string> {
+  assertStateWriter(stateRoot)
   const path = worktreePath(stateRoot, teamId, memberName)
   const branch = worktreeBranch(teamId, memberName)
   let exists = false
@@ -259,7 +261,7 @@ async function isAncestor(workspace: string, commit: string): Promise<boolean> {
 /** Land merge commits reachable from HEAD for this team+member, newest first. */
 async function landMergeCommits(workspace: string, teamId: string, memberName: string): Promise<string[]> {
   const subject = `agent-teams: land ${memberName} of ${teamId}`
-  const out = await git(workspace, ['log', '--format=%H %s', 'HEAD']).catch(() => '')
+  const out = await git(workspace, ['log', '--format=%H %s', 'HEAD'])
   const commits: string[] = []
   for (const line of out.split('\n')) {
     const trimmed = line.trim()
@@ -390,11 +392,30 @@ export async function inspectLandState(
  * silently drop everything the member has not committed yet.
  */
 export async function landMemberBranch(workspace: string, stateRoot: string, teamId: string, memberName: string): Promise<LandResult> {
+  assertStateWriter(stateRoot)
   const branch = worktreeBranch(teamId, memberName)
   if (await git(workspace, ['branch', '--list', branch]) === '') {
     return { ok: false, reason: `no branch ${branch}: this member has no worktree work to land` }
   }
-  const pending = await uncommittedWork(worktreePath(stateRoot, teamId, memberName)).catch(() => [])
+  const copy = worktreePath(stateRoot, teamId, memberName)
+  let pending: string[]
+  try {
+    // Git searches parents when .git is missing. Prove this is the exact copy
+    // and shared repository before interpreting a clean status as evidence.
+    const [top, current, common, mainCommon] = await Promise.all([
+      git(copy, ['rev-parse', '--show-toplevel']),
+      git(copy, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      git(copy, ['rev-parse', '--git-common-dir']),
+      git(workspace, ['rev-parse', '--git-common-dir']),
+    ])
+    if (current !== branch || await realpath(top) !== await realpath(copy)
+      || await realpath(resolve(copy, common)) !== await realpath(resolve(workspace, mainCommon))) {
+      throw new Error('copy root, branch or shared Git metadata does not match this member')
+    }
+    pending = await uncommittedWork(copy)
+  } catch (error) {
+    return { ok: false, reason: `cannot inspect member copy "${copy}"; no merge attempted: ${error instanceof Error ? error.message : String(error)}` }
+  }
   if (pending.length > 0) {
     return {
       ok: false,
@@ -402,12 +423,39 @@ export async function landMemberBranch(workspace: string, stateRoot: string, tea
     }
   }
   await assertGitReady(workspace)
+  const newCommits = await git(workspace, ['rev-list', '--count', `HEAD..${branch}`])
+  if (newCommits === '0') {
+    return { ok: false, reason: `branch ${branch} has no new commits to land; main already contains its commits, so no merge or new ledger cohort was created` }
+  }
+  const beforeMerge = await gitHead(workspace)
   try {
     await git(workspace, ['merge', '--no-ff', branch, '-m', `agent-teams: land ${memberName} of ${teamId}`])
   } catch (error: unknown) {
-    const conflicts = (await git(workspace, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(line => line !== '')
-    await git(workspace, ['merge', '--abort']).catch(() => undefined)
     const detail = error instanceof Error ? error.message : String(error)
+    const issues: string[] = []
+    let conflicts: string[] = []
+    try {
+      conflicts = (await git(workspace, ['diff', '--name-only', '--diff-filter=U'])).split('\n').filter(line => line !== '')
+    } catch (inspectionError) {
+      issues.push(`conflict inspection failed: ${String(inspectionError)}`)
+    }
+    let abortFailure: string | undefined
+    try { await git(workspace, ['merge', '--abort']) }
+    catch (abortError) { abortFailure = String(abortError) }
+    // An abort command can fail (or a hook can leave changes behind). Only
+    // observable clean state supports "rolled back"; never erase user edits.
+    try {
+      if (await gitHead(workspace) !== beforeMerge) issues.push('HEAD differs from its pre-merge commit')
+      if ((await uncommittedWork(workspace)).length > 0) issues.push('the main workspace still has changes')
+      const marker = resolve(workspace, await git(workspace, ['rev-parse', '--git-path', 'MERGE_HEAD']))
+      try { await lstat(marker); issues.push('MERGE_HEAD still exists') }
+      catch (markerError) { if ((markerError as NodeJS.ErrnoException).code !== 'ENOENT') throw markerError }
+    } catch (inspectionError) {
+      issues.push(`recovery inspection failed: ${String(inspectionError)}`)
+    }
+    if (issues.length > 0) {
+      return { ok: false, conflicts, reason: `land merge failed and rollback is unconfirmed (${issues.join('; ')}). Original failure: ${detail}.${abortFailure === undefined ? '' : ` Abort failure: ${abortFailure}.`} Stop landing and inspect Git status and MERGE_HEAD; preserve user changes and the member branch, and do not reset or stash automatically.` }
+    }
     // A merge can fail before any conflict exists (missing identity, failing
     // hook). Reporting that as a conflict hides the actual fix from the user.
     if (conflicts.length === 0) {
@@ -439,6 +487,7 @@ export interface WorktreeCleanup {
 
 /** Archive-time cleanup: remove merged and clean copies, keep branches with unlanded or uncommitted work. */
 export async function cleanupTeamWorktrees(workspace: string, stateRoot: string, teamId: string): Promise<WorktreeCleanup> {
+  assertStateWriter(stateRoot)
   const root = join(stateRoot, 'worktrees', teamId)
   let names: string[]
   try {
@@ -463,7 +512,11 @@ export async function cleanupTeamWorktrees(workspace: string, stateRoot: string,
     let exists = true
     try {
       await access(copy)
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        kept.push(branch)
+        continue
+      }
       exists = false
     }
     let dirty = exists
@@ -478,9 +531,15 @@ export async function cleanupTeamWorktrees(workspace: string, stateRoot: string,
       kept.push(branch)
       continue
     }
-    await git(workspace, ['worktree', 'remove', '--force', copy]).catch(() => undefined)
-    await git(workspace, ['branch', '-d', branch]).catch(() => undefined)
-    removed.push(name)
+    try {
+      // Git's final safety check must remain authoritative: a lock, new edits
+      // or an unrecognised copy is never overridden by archive cleanup.
+      if (exists) await git(workspace, ['worktree', 'remove', copy])
+      await git(workspace, ['branch', '-d', branch])
+      removed.push(name)
+    } catch {
+      kept.push(branch)
+    }
   }
   return { removed, kept }
 }
@@ -555,22 +614,12 @@ export function classifyWorktreeRootFailure(root: string, error: unknown): Workt
 }
 
 /**
- * Archive-time hard cleanup of the team's worktree root. `cleanupTeamWorktrees`
- * only removes copies it can prove merged and clean; anything it leaves behind
- * (a removal that died partway on a long path, or a copy that lost `.git` when
- * git pruned the worktree record) used to stay on disk forever at 0.5-1.6 GB
- * per team. This reclaims those plain copies.
+ * Archive-time cleanup. Git removes only clean, merged live worktrees without
+ * force; empty leftover directories can then be reclaimed. Missing/unreadable
+ * metadata never proves a nonempty copy disposable. Unknown entries, links and
+ * nonempty plain copies are preserved for explicit human inspection.
  *
- * A copy that still carries `.git` is a live worktree and is never force
- * removed here: `git worktree remove --force` deletes modified and untracked
- * files without a trace, which would undo the very decision cleanupTeamWorktrees
- * just made to keep that copy. Such a copy is skipped — uncommitted work or an
- * unmerged branch both count — and its name is reported back. When anything is
- * preserved the root is left standing, so a preserved copy never takes a plain
- * leftover with it; the human then decides.
- *
- * Total on purpose — it reports deleted / skipped / failed instead of throwing,
- * so a failed cleanup can never block the archive that already succeeded.
+ * Total on purpose: cleanup failure cannot invalidate an already saved archive.
  */
 export async function removeWorktreeTeamDir(
   workspace: string,
@@ -578,6 +627,7 @@ export async function removeWorktreeTeamDir(
   teamId: string,
   remove: (dir: string) => Promise<void> = removeDirectoryTree,
 ): Promise<WorktreeDirRemoval> {
+  assertStateWriter(stateRoot)
   const root = assertRemovalRoot(workspace, stateRoot, teamId)
   let entries: string[]
   try {
@@ -585,11 +635,8 @@ export async function removeWorktreeTeamDir(
   } catch (error: unknown) {
     return classifyWorktreeRootFailure(root, error)
   }
-  // A copy that still carries `.git` is a live worktree: it may hold unlanded
-  // work, so only git may remove it, and only when there is nothing left to
-  // lose. Everything else in here is a plain copy from an earlier removal that
-  // died partway — its commits live on a branch that cleanupTeamWorktrees
-  // already preserved or deleted on purpose.
+  // A copy may contain uncommitted data even when its Git marker is gone.
+  // Only Git-confirmed live copies and empty leftover directories are eligible.
   const merged = (await git(workspace, ['branch', '--merged', 'HEAD']).catch(() => ''))
     // `*` marks the current branch, `+` a branch checked out in another worktree.
     .split('\n').map(line => line.replace(/^[*+]?\s+/, '').trim())
@@ -598,8 +645,22 @@ export async function removeWorktreeTeamDir(
   for (const name of entries) {
     const copy = join(root, name)
     try {
+      const entry = await lstat(copy)
+      if (!entry.isDirectory() || entry.isSymbolicLink()) {
+        preserved.push(`${name}: unexpected entry or symbolic link; contents are unproven`)
+        continue
+      }
       await access(join(copy, '.git'))
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        preserved.push(`${name}: cannot inspect Git metadata (${String(error)})`)
+        continue
+      }
+      try {
+        if ((await readdir(copy)).length > 0) preserved.push(`${name}: nonempty copy without readable Git metadata; contents are unproven`)
+      } catch (inspectionError) {
+        preserved.push(`${name}: cannot inspect leftover contents (${String(inspectionError)})`)
+      }
       continue
     }
     const branch = worktreeBranch(teamId, name)
@@ -626,7 +687,7 @@ export async function removeWorktreeTeamDir(
     return {
       status: 'failed',
       path: root,
-      reason: `${done}live worktree copies kept with their work intact — ${preserved.join('; ')}`,
+      reason: `${done}worktree copies kept with their work intact — ${preserved.join('; ')}`,
     }
   }
   try {

@@ -43,6 +43,7 @@ export interface TeamActivityTask {
     readonly subject: string;
     readonly description?: string;
     readonly status: string;
+    readonly reassigning?: boolean;
     readonly state: VisualTaskState;
     readonly assignee: string;
     readonly model: string;
@@ -68,6 +69,8 @@ export interface TeamActivityMessage {
 export interface TeamActivitySnapshot {
     readonly workspace: string;
     readonly teamId: string;
+    readonly archiveGeneration?: string;
+    readonly archiveGenerations?: readonly string[];
     readonly name: string;
     readonly description?: string;
     readonly captainSessionId: string;
@@ -143,4 +146,4 @@ export declare function collectTeamsActivity(ctx: Context, roots: readonly {
 export declare function collectArchivedTeamsActivity(ctx: Context, roots: readonly {
     workspace: string;
     stateRoot: string;
-}[], captainSessionId?: string): Promise<TeamActivitySnapshot[]>;
+}[], captainSessionId?: string, generation?: string): Promise<TeamActivitySnapshot[]>;

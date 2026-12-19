@@ -16,7 +16,7 @@ import { canDeclareDelivery, describeQualityLoop, verdictAuditNotes } from './qu
 import { metricsSnapshot } from './run-metrics.ts'
 import { workspaceAuditor } from './workspace-audit-service.ts'
 import {
-  CAPTAIN_KEY, listArchivedTeamIds, readArchivedTeam, readUnreadMailbox, readTeam,
+  CAPTAIN_KEY, listArchivedTeamIds, listArchiveGenerations, readArchivedTeam, readUnreadMailbox, readTeam,
   taskDepthsById, taskVisualState,
 } from './state.ts'
 import type { MemberStatus, TeamState, TeamTask } from './types.ts'
@@ -49,6 +49,7 @@ export interface TeamActivityTask {
   readonly subject: string
   readonly description?: string
   readonly status: string
+  readonly reassigning?: boolean
   readonly state: VisualTaskState
   readonly assignee: string
   readonly model: string
@@ -76,6 +77,8 @@ export interface TeamActivityMessage {
 export interface TeamActivitySnapshot {
   readonly workspace: string
   readonly teamId: string
+  readonly archiveGeneration?: string
+  readonly archiveGenerations?: readonly string[]
   readonly name: string
   readonly description?: string
   readonly captainSessionId: string
@@ -225,7 +228,8 @@ export async function assembleTeamSnapshot(
       contract: { scopeSyntax: task.scopeSyntax, objective: task.objective, inScope: task.inScope, outOfScope: task.outOfScope, acceptance: task.acceptance, verify: task.verify, verifyWrites: task.verifyWrites },
       ...includePlanText ? { description: task.description ?? '' } : {},
       status: task.status,
-      state: taskVisualState(task.status, task.dependencies, tasks),
+      state: taskVisualState(task.status, task.dependencies, tasks, task.reassigning),
+      ...task.reassigning === true ? { reassigning: true } : {},
       assignee: task.assignee ?? '',
       model: memberModelRoute(roster.find((member) => member.name === task.assignee)),
       dependencies: task.dependencies,
@@ -300,20 +304,27 @@ export async function collectArchivedTeamsActivity(
   ctx: Context,
   roots: readonly { workspace: string; stateRoot: string }[],
   captainSessionId?: string,
+  generation?: string,
 ): Promise<TeamActivitySnapshot[]> {
   const snapshots: TeamActivitySnapshot[] = []
   for (const root of roots) {
     for (const teamId of await listArchivedTeamIds(root.stateRoot)) {
       try {
-        const state = await readArchivedTeam(root.stateRoot, teamId)
-        if (state === undefined || (captainSessionId !== undefined && state.captainSessionId !== captainSessionId)) continue
-        snapshots.push(await assembleTeamSnapshot(
-          ctx,
-          join(root.stateRoot, 'archive'),
-          root.workspace,
-          state,
-          { includeRemoved: true, historic: true },
-        ))
+        const locations = await listArchiveGenerations(root.stateRoot, teamId)
+        const selected = generation === undefined || generation === 'all' ? locations : locations.filter(item => item.generation === generation)
+        const records: { location: (typeof locations)[number]; state: TeamState }[] = []
+        for (const location of selected.slice().reverse()) {
+          const state = await readArchivedTeam(root.stateRoot, teamId, location.generation)
+          if (state === undefined || (captainSessionId !== undefined && state.captainSessionId !== captainSessionId)) continue
+          records.push({ location, state })
+        }
+        const visible = generation === undefined ? records.slice(0, 1) : records
+        for (const { location, state } of visible) {
+          snapshots.push({ ...await assembleTeamSnapshot(
+            ctx, location.stateRoot, root.workspace, state,
+            { includeRemoved: true, historic: true },
+          ), archiveGeneration: location.generation, archiveGenerations: records.map(item => item.location.generation).reverse() })
+        }
       } catch {
         ctx.logger.warn(`agent-teams: skipped unreadable archived team "${teamId}" in workspace "${root.workspace}"`)
       }

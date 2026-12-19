@@ -179,7 +179,7 @@ function taskEvidenceLines(task: TeamTask): string[] {
  * @param archivedAt - archive timestamp, defaults to now.
  * @returns Markdown text, bounded to `MAX_SUMMARY_CHARS`.
  */
-export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new Date()): string {
+export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new Date(), archive?: { path: string; generation: string }): string {
   const gates = gateSummary(team.tasks)
   const statuses = countBy(team.tasks, (task) => task.status)
   const kinds = countBy(team.tasks, (task) => taskKindOf(task))
@@ -197,13 +197,15 @@ export function archiveSummaryMarkdown(team: TeamState, archivedAt: Date = new D
   // evidence. Name them explicitly so an archive reader never mistakes the
   // digest for the authoritative history.
   lines.push(`- archive id: \`${cell(team.id)}\``)
-  lines.push(`- canonical team record: \`archive/${cell(team.id)}/team.json\` (next to this summary; authoritative)`)
+  if (archive) lines.push(`- archive generation: \`${cell(archive.generation)}\``)
+  const archivePath = archive?.path ?? `archive/${team.id}`
+  lines.push(`- canonical team record: \`${cell(archivePath)}/team.json\` (next to this summary; authoritative)`)
   // A ledger is named only when events were actually committed to it:
   // `findingLedgerHead` is set exactly when `finding-dispositions.jsonl` exists at
   // archive time. Claiming one unconditionally sent readers to a file that is not
   // there — `stage4-t8-formal-close` recorded no findings at all and still promised one.
   if (team.findingLedgerHead !== undefined) {
-    lines.push(`- canonical finding ledger: \`archive/${cell(team.id)}/finding-dispositions.jsonl\` (next to this summary; authoritative)`)
+    lines.push(`- canonical finding ledger: \`${cell(archivePath)}/finding-dispositions.jsonl\` (next to this summary; authoritative)`)
   }
   lines.push('- this summary is bounded and derived — the canonical records above decide what happened')
   lines.push('')

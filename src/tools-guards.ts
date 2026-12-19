@@ -1,3 +1,4 @@
+import { assertStateWriter } from './state-writer.ts'
 /**
  * tools-guards: 由 tools.ts 机械拆分而来（行为逐字保留）。
  */
@@ -165,6 +166,7 @@ export function bindClosingVerdict(workspace: string, team: TeamState, task: Tea
 /** Process-local lock key enforcing one active team per captain session. */
 
 export function captainLockKey(stateRoot: string, captainId: string): string {
+  assertStateWriter(stateRoot)
   return `captain:${stateRoot}:${captainId}`
 }
 

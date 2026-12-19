@@ -8,7 +8,7 @@
 
 | DSH 能力 | AgentTeams 用法 |
 |---|---|
-| `ctx.tools` 注册表 | 注册 15 个业务工具（上游 14 个 + 只读的 `agent_teams_find_expert`）；按会话身份限制模型可见工具 |
+| `ctx.tools` 注册表 | 注册 23 个业务工具（以 `src/tool-names.ts` 为准）；按会话身份限制模型可见工具 |
 | `ctx.subagents.startContinuable()` | 创建成员：durable 可续聊子代理，带成员 persona |
 | `ctx.subagents.followup()` | 唤醒收件成员（消息进入其下一轮次） |
 | 持久化团队成员表 + `ctx.agents` | 前者保存 durable 成员身份，后者提供真实 `running / idle / ready` 活动状态（不依赖易变的子代理目录投影） |
@@ -47,19 +47,30 @@
 ## 工具一览
 
 | 工具 | 作用 |
-|---|---|
-| `agent_teams_create` | 创建团队，调用者成为队长（一个队长同时只带一个团队） |
-| `agent_teams_add_member` | 拉成员入队（spawn 可续聊子代理 + 成员 persona） |
-| `agent_teams_remove_member` | 安全移除成员：撤销 attempt、回收其未完成任务、等待中断收敛后重新调度 |
-| `agent_teams_create_task` | 创建任务，支持合同字段、`dependencies`、`assignee`、`supersedes`（只在替换已取消/失败任务时用）；halted 时默认拒绝，除非显式 `resume` |
-| `agent_teams_reassign_task` | 原子重试/转派任务；`assignee=captain` 表示队长安全接管 |
-| `agent_teams_claim_task` | 领取任务（校验依赖；队长可代领，成员只能领自己的/未指派的） |
-| `agent_teams_update_task` | 携带当前 `attempt_id` 推进任务；质量 kind 按 verdict / acceptanceResults / commandsRun / changedPaths 拒绝非法 completed |
-| `agent_teams_amend_task` | 队长专属：改写非终态质量任务的 objective/acceptance/verify/inScope/outOfScope（合同本身写错导致无法诚实完成时）；写入 revisions ledger，审查通过后冻结。成员不可用 |
-| `agent_teams_send_message` | 任意成员→任意成员/队长：消息直达对方邮箱并唤醒对方（无队长转发；拒绝冒名 `from`） |
-| `agent_teams_status` | 团队全景：kind/round/verdict、coverage matrix、escalated、halt/resume 状态 |
-| `agent_teams_resume` | 显式恢复 halted 团队，必须带非空 reason；不重建已取消任务 |
-| `agent_teams_delete` | 结束团队：打断成员，团队目录**归档保留**（任务与依赖图、邮箱完整留存），并写一份 `summary.md` 可读摘要（返回 `summary_path`） |
+| --- | --- |
+| `agent_teams_list_models` | 查询宿主模型目录与准确标识 |
+| `agent_teams_probe_model` | 经明确触发后探测指定模型，记录用量与结果 |
+| `agent_teams_find_expert` | 只读查询本地专家人设 |
+| `agent_teams_preflight_discuss` | 选择后开展开团前规划讨论 |
+| `agent_teams_create` | 创建团队与计划 |
+| `agent_teams_approve` | 按批准规则批准待执行计划 |
+| `agent_teams_edit_plan` | 编辑待执行计划或允许修改的未启动任务 |
+| `agent_teams_add_member` | 增加成员 |
+| `agent_teams_remove_member` | 撤销旧能力，确认停止后释放任务 |
+| `agent_teams_create_task` | 创建任务、合同及依赖 |
+| `agent_teams_claim_task` | 按依赖和当前交接状态领取任务 |
+| `agent_teams_update_task` | 用当前 attempt_id 报告进展、结果与证据 |
+| `agent_teams_reassign_task` | 转派或由队长接管开放任务 |
+| `agent_teams_amend_task` | 带理由与历史记录修改允许修改的合同 |
+| `agent_teams_send_message` | 持久化消息并尝试投递 |
+| `agent_teams_status` | 读取状态、证据和阻断原因；可能进行调度记账 |
+| `agent_teams_resume` | 明确恢复 halted 团队 |
+| `agent_teams_controller` | 配置持续目标、查看、暂停或停止 |
+| `agent_teams_run_metrics` | 查看已观察到的用量与统计 |
+| `agent_teams_doctor` | 诊断插件和宿主环境 |
+| `agent_teams_land_status` | 只读核对合并和记账 |
+| `agent_teams_land` | 合并成员提交、重跑验证并记账 |
+| `agent_teams_delete` | 结束并归档团队，保留历史代次并报告清理结果 |
 
 `agent_teams_add_member` 默认不需要模型参数：成员沿用队长当前 LLM provider/model 时，会一并快照队长当前思考强度。用户明确要求某个角色使用其他模型时，可以同时传入可选的 `provider` + `model`；只覆盖 `model` 时沿用队长当前 LLM provider。provider 或 model 任一改变时，思考强度自动使用目标模型默认档；用户明确要求某个成员使用特定强度时，可以传入可选的 `reasoning_effort`（目标模型支持的档位 id，或 `"default"` 表示强制使用模型自身默认档）。插件不会为每个成员发起二次选择或弹窗。
 
@@ -165,3 +176,12 @@ profiles:
 - 离线与生命周期：`pnpm build && pnpm typecheck && pnpm verify`。除基础检查外，还包含 8 成员、31 节点多层 DAG（运行中扩展至 38 任务）的故障矩阵：并发接管/移除、50 次迟到写入、4 个开放任务冷重启、7 路认领竞争、40 次终态覆盖、42 条消息突发和最终归档；组合验证 `dsh --profile agent-teams-check --dump-config`
 - 真实 e2e：`dsh plugin --profile headless add <path>` 后 `dsh --profile headless "用 AgentTeams …"`，核对 `.agent-teams-enhanced/` 状态文件与会话日志事件流
 - GUI：独立实例 + ego-browser（详见 `verification-guide.md`）
+
+
+## 同目录单宿主与归档代次
+
+同一状态目录同时只有一个宿主进程可以写；第一次状态操作时取得占用，保持到进程退出。第二个进程的写操作会报占用者与处理提示；插件热重载不释放占用。异常退出不会按超时抢占，先停止旧进程，再使用 `scripts/state-writer.mjs` 检查和显式恢复。不要在旧版本宿主仍运行时混用新版本。本轮支持边界是本机文件系统，网络共享目录及多机器写入未验收。
+
+首次归档沿用 `archive/<teamId>/`；再次归档放入 `archive/.generations/<teamId>/<generation>/<teamId>/`，旧目录保留原位，不自动清理。历史面板默认展示最新代，归档代次下拉框可切换；返回值 `archive_generation` 与摘要明确记录代次。状态接口 `?archived=1&generation=<代次>` 可选代，`generation=all` 可查询全部代次，省略时取最新代。旧平铺归档的代次名是 `original`。摘要为派生材料，写摘要失败不等于原始归档丢失。
+
+任务 `pending` 并不总是可领取：若 `reassigning=true`，界面显示等待交接，确认旧执行者停止之前不能领取。`failed` / `cancelled` 历史不会因此重新打开。详细边界与故障恢复见 [状态占用与归档说明](state-writer-and-archive-generations.md)。

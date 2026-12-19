@@ -6,7 +6,7 @@
 
 这是一个**私有本地构建**。`package.json` 里 `private: true`，`publishConfig.access` 是 `restricted`，`publishConfig.tag` 是 `next`。它不发布到 npm，也不发布到任何镜像站；分发形式是本地 tarball。
 
-代码主体、上游 14 个 `agent_teams_*` 工具、协议文本、状态模型和 Web 面板都来自上游；增强层另加一个只读的 `agent_teams_find_expert`，合计 15 个业务工具。增强层改的是九类事：
+代码主体、协议、状态模型和 Web 面板基于上游持续增强；当前共有 23 个 `agent_teams_*` 业务工具，以 `src/tool-names.ts` 为准，成员可用其中四个协调工具。增强层改的是九类事：
 
 1. 同一个进程里不能同时挂两个 AgentTeams —— `src/activation-guard.ts` 在 `apply()` 首句拒绝。
 2. 用户不必手工粘贴模板 JSON —— `scripts/cordis-patch.mjs` 在构建期合并三套模板。

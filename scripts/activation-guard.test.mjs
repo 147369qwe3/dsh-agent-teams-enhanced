@@ -37,8 +37,10 @@ test('the guard covers every tool name the plugin registers, captain and member 
   // the stage-4 worktree land tool, and the read-only runtime doctor).
   // Pinned so a registry addition cannot ship without a guard update. The
   // structural checks below say *how* the list is wrong when the pin moves;
-  // 18 was the pre-fork count, 22 is the current fork surface.
-  assert.equal(TEAM_TOOL_NAMES.length, 22)
+  // 18 was the pre-fork count; 23 includes the read-only land reconciler.
+  assert.equal(TEAM_TOOL_NAMES.length, 23)
+  assert.ok(CAPTAIN_TOOL_NAMES.includes('agent_teams_land_status'))
+  assert.ok(!MEMBER_TOOL_NAMES.includes('agent_teams_land_status'))
   assert.equal(new Set(TEAM_TOOL_NAMES).size, TEAM_TOOL_NAMES.length, 'tool names must be unique')
   for (const name of MEMBER_TOOL_NAMES) assert.ok(TEAM_TOOL_NAMES.includes(name), `${name} must be a team tool`)
   assert.equal([...CAPTAIN_TOOL_NAMES, ...MEMBER_TOOL_NAMES].length, TEAM_TOOL_NAMES.length)

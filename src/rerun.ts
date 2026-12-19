@@ -17,7 +17,7 @@ import { normalizeRerunDir } from './qg-paths.ts'
 
 export interface RerunClaim {
   command: string
-  status: 'passed' | 'failed'
+  status: 'passed' | 'failed' | 'not_run' | 'blocked'
   exitCode?: number
 }
 
@@ -193,6 +193,10 @@ export async function rerunCommands(
   const budget = runtime.commandTimeoutMs ?? resolveRerunTimeout(timeoutMs)
   const outcomes: RerunOutcome[] = []
   for (const claim of claims) {
+    if (claim.status === 'not_run' || claim.status === 'blocked') {
+      outcomes.push({ command: claim.command, exitCode: null, ok: false })
+      continue
+    }
     const actual = await runOnce(cwd, claim.command, budget, runtime)
     const ok = actual !== null && (
       Number.isSafeInteger(claim.exitCode)

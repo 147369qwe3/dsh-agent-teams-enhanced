@@ -76,6 +76,8 @@ export const zh = {
   'team.discarded': '已放弃',
   'format.listSeparator': '、',
   'task.status.pending': '待领取',
+  'task.status.handoff': '等待交接',
+  'task.detail.handoff': '正在转派或等待旧成员停止，暂不可领取',
   'task.status.claimed': '已认领',
   'task.status.inProgress': '进行中',
   'task.status.completed': '已完成',
@@ -135,7 +137,7 @@ export const zh = {
   'task.runningAria': '运行中',
   'task.model': '{model}',
   'task.detail.cancelled': '任务已取消，不会继续执行',
-  'task.detail.failed': '任务失败，等待明确重试',
+  'task.detail.failed': '任务失败，需明确安排后续任务',
   'task.detail.completed': '已完成并交付',
   'task.detail.noPrerequisite': '无前置，可立即开工',
   'task.detail.ready': '前置已就绪，可开工',
@@ -250,6 +252,7 @@ export const zh = {
   'assignment.discarded': '未执行的计划',
   'assignment.empty': '暂无任务',
   'archive.label': '已结束 · 历史归档',
+  'archive.generation': '归档代次',
   'archive.discardedLabel': '计划已放弃 · 历史归档',
 } satisfies Record<string, string>
 
@@ -329,6 +332,8 @@ export const en = {
   'team.discarded': 'Discarded',
   'format.listSeparator': ', ',
   'task.status.pending': 'Unclaimed',
+  'task.status.handoff': 'Handoff pending',
+  'task.detail.handoff': 'Reassignment or old-member stop confirmation pending; cannot claim yet',
   'task.status.claimed': 'Claimed',
   'task.status.inProgress': 'In progress',
   'task.status.completed': 'Completed',
@@ -388,7 +393,7 @@ export const en = {
   'task.runningAria': 'Running',
   'task.model': '{model}',
   'task.detail.cancelled': 'Cancelled; execution will not continue',
-  'task.detail.failed': 'Failed; awaiting an explicit retry',
+  'task.detail.failed': 'Failed; arrange an explicit follow-up task',
   'task.detail.completed': 'Completed and delivered',
   'task.detail.noPrerequisite': 'No prerequisites; ready to start',
   'task.detail.ready': 'Prerequisites ready; can start',
@@ -503,6 +508,7 @@ export const en = {
   'assignment.discarded': 'Plan not run',
   'assignment.empty': 'No tasks',
   'archive.label': 'Ended · Archived history',
+  'archive.generation': 'Archive generation',
   'archive.discardedLabel': 'Plan discarded · Archived history',
 } satisfies Record<AgentTeamsLocaleKey, string>
 

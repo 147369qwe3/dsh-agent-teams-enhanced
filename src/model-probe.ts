@@ -1,3 +1,4 @@
+import { assertStateWriter } from './state-writer.ts'
 /** Explicit, single-request diagnostics. Discovery never invokes this module. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExactRoute } from './model-directory.ts'
@@ -66,6 +67,7 @@ export async function probeModel(ctx: Context, owner: ProbeOwner, request: Probe
 }
 async function durableProbe(ctx: Context, owner: ProbeOwner, request: ProbeRequest, signal?: AbortSignal): Promise<ModelProbeResult> {
  const store=await probeStore(ctx,owner);if(!store)return memoryProbe(ctx,owner,request,signal)
+ assertStateWriter(store.root)
  return withTeamLock(store.file,async()=>{let rows:DurableProbe[]=[];try{const data=JSON.parse(await readFile(store.file,'utf8')) as {version:number;rows:DurableProbe[]};if(data.version!==1||!Array.isArray(data.rows))throw new Error('Invalid probe ledger');rows=data.rows}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw new WorkflowError('PROBE_LEDGER_UNAVAILABLE','Probe accounting cannot be recovered.',409)}
  const payload=JSON.stringify([request.provider,request.model,request.reasoningEffort]),prior=rows.find(r=>r.result.requestId===request.requestId)
  if(prior){if(prior.payload!==payload)throw new WorkflowError('REQUEST_ID_CONFLICT','Request ID already names another route.',409);if(prior.result.requestStatus==='running'){prior.result.requestStatus='interrupted';prior.result.endedAt=Date.now();prior.result.cleanupStatus='unconfirmed';await saveProbes(store.file,rows)}await accountProbe(ctx,store.root,prior);return prior.result}

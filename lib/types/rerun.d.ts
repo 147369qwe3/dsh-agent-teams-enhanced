@@ -13,7 +13,7 @@
 import { spawn } from 'node:child_process';
 export interface RerunClaim {
     command: string;
-    status: 'passed' | 'failed';
+    status: 'passed' | 'failed' | 'not_run' | 'blocked';
     exitCode?: number;
 }
 export interface RerunOutcome {

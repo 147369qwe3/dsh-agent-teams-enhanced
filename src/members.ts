@@ -21,6 +21,9 @@ import { createUserMessage, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { snapshotWorkspacePaths } from './artifacts.ts'
+import { memberUsesWorktree, worktreePath } from './worktree.ts'
+import { firstTurnWithoutOutput, isEnvironmentFailure, sameCompleteSnapshot, recoveryExecutionDirectory, recoveryBaselineDirectory } from './environment-recovery.ts'
 import { expertBrief, resolveExpert } from './experts.ts'
 import { agentTeamsSource, observedSessionFormatVersion, outputLimitTurn, type SessionFormatBearer, guardSubagentCreation, startMember, usesManagedActivations, memberProviderRejection, memberProviderCapability, hostMemberCreationApi, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, startMemberWithLenientFilter, steerMemberPrompt, sessionOwnEvents, type MemberProviderShape } from './harness-compat.ts'
 import { markMailboxDelivered, appendMailbox, CAPTAIN_KEY, createMessage, readRetiredMemberIds, readTeamSync, readTeam, releaseMailboxDelivery, withTeamLock, writeTeam } from './state.ts'
@@ -205,6 +208,8 @@ interface FailedMemberAttempt {
   readonly memberId: string
   readonly task?: Pick<TeamTask, 'id' | 'attempt' | 'attemptId'>
   readonly openAttemptOnly?: boolean
+  readonly environmentBeforeOutput?: boolean
+  readonly executionDirectory?: string
 }
 
 /** How a final member turn failure relates to the durable record. */
@@ -676,6 +681,30 @@ export function installMemberSelectionRuntime(
           const team = await readTeam(stateRoot, teamId)
           const current = team?.members.find(item => item.id === child.id && item.name === memberName && item.status !== 'removed')
           if (team?.captainSessionId !== parentSessionId || current === undefined || child.status !== 'idle') return
+          const task = team.tasks.find(item => item.id === observed.task?.id)
+          const baseline = task?.writeBaseline
+          const executionDirectory = recoveryExecutionDirectory([childCtx, ctx], child.session)
+          const expectedExecutionDirectory = recoveryBaselineDirectory(memberUsesWorktree(team, current)
+            ? worktreePath(stateRoot, teamId, memberName)
+            : workspace)
+          if (team.halted !== true && current.stopping !== true && task?.reassigning !== true
+            && observed.environmentBeforeOutput === true && isEnvironmentFailure(failure)
+            && task?.status === 'failed' && task.attempt === 1 && task.attemptId === observed.task?.attemptId
+            && task.attemptId !== undefined && task.assignee === memberName
+            && baseline?.attempt === task.attempt && baseline.attemptId === task.attemptId
+            && baseline.owner === memberName && baseline.workspace !== undefined
+            && observed.executionDirectory !== undefined && executionDirectory === observed.executionDirectory
+            && executionDirectory === expectedExecutionDirectory
+            && recoveryBaselineDirectory(baseline.workspace) === executionDirectory
+            && JSON.stringify(baseline.scope) === JSON.stringify(task.inScope)
+            && firstTurnWithoutOutput(sessionOwnEvents(child.session), turn)
+            && sameCompleteSnapshot(baseline.snapshot, snapshotWorkspacePaths(executionDirectory!, baseline.scope, task.scopeSyntax))) {
+            task.environmentFailure = {
+              directoryEvidenceVersion: 1, attempt: task.attempt, attemptId: task.attemptId, memberId: child.id,
+              code: failure.code, message: failure.message, workspace: executionDirectory!, at: Date.now(),
+            }
+            await writeTeam(stateRoot, team)
+          }
           if (current.status !== 'idle') {
             current.status = 'idle'
             await writeTeam(stateRoot, team)
@@ -698,7 +727,12 @@ export function installMemberSelectionRuntime(
         code: 'UNKNOWN',
         message: payload.error instanceof Error ? payload.error.message : String(payload.error),
       }
-      return recordFailure(payload.turn, failure, observed)
+      return recordFailure(payload.turn, failure, {
+        ...observed,
+        executionDirectory: recoveryExecutionDirectory([childCtx, ctx], child.session),
+        environmentBeforeOutput: payload.error instanceof LlmError && isEnvironmentFailure(failure)
+          && firstTurnWithoutOutput(sessionOwnEvents(child.session), payload.turn),
+      })
     })
 
     let cappedAttempt: { turn: number; observed: FailedMemberAttempt } | undefined

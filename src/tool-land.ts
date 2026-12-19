@@ -4,6 +4,7 @@
  * 任何一步失败都不算落地：冲突中止合并，验收失败回滚合并，分支始终保留。
  */
 
+import { taskEvidenceError } from './qg-create-completion.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { resolveRerunCwd, rerunCommands } from './rerun.ts'
 import { withTeamLock, writeTeam } from './state.ts'
@@ -117,9 +118,18 @@ export function registerLandTool(env: ToolEnv): void {
         // to stamp would put code on the mainline that no ledger row records —
         // and an empty cohort, if persisted, is rejected by the durable reader
         // and makes the whole team unreadable.
-        const stampable = fresh.tasks.filter(task => task.assignee === member.name && task.status === 'completed')
+        const stampable = fresh.tasks.filter(task => task.assignee === member.name && task.status === 'completed' && task.landedCommit === undefined)
         if (stampable.length === 0) {
           throw new Error(`land refused for ${member.name}: no completed task is assigned to this member, so the merge would land code that no ledger row records as landed. Complete the implementing task first, then land.`)
+        }
+        for (const verification of verifications) {
+          // RerunOutcome.ok means "matches the claim", including expected
+          // failure. Landing requires positive evidence, not just agreement.
+          const error = taskEvidenceError(verification)
+          if (error !== undefined || verification.commandsRun?.some(command => command.status !== 'passed'
+            || command.exitCode !== undefined && command.exitCode !== 0)) {
+            throw new Error(`land refused for ${member.name}: invalid verification evidence on ${verification.id} (${error ?? 'every verification command must be passed with a zero exit code'}). No merge was attempted.`)
+          }
         }
         const beforeHead = await gitHead(workspace)
         const merge = await landMemberBranch(workspace, stateRoot, fresh.id, member.name)
@@ -153,7 +163,7 @@ export function registerLandTool(env: ToolEnv): void {
             // Resetting it now would race that process, so leave Git for inspection.
             throw new Error(`land for ${member.name} stopped during verification ${task.id}: ${error instanceof Error ? error.message : String(error)}. Main workspace may contain merge ${merge.commit}; stop landing and inspect Git and team state.`)
           }
-          const bad = outcomes.filter(item => !item.ok)
+          const bad = outcomes.filter(item => !item.ok || item.exitCode !== 0)
           if (bad.length > 0) {
             return await rollbackOrThrow(`verification ${task.id} failed in the main workspace (${bad.map(item => `"${item.command}" exit=${item.exitCode ?? 'timeout/spawn-failure'}`).join('; ')})`)
           }
@@ -162,11 +172,12 @@ export function registerLandTool(env: ToolEnv): void {
         let landedTasks = 0
         const landedIds: string[] = []
         for (const task of fresh.tasks) {
+          // Preserve previous landed stamps; each cohort records only newly landed tasks.
           // Only completed work is landed. A failed or cancelled attempt never
           // merged into the main line, so stamping landedAt/landedCommit on it
           // would make downstream status, delivery ledgers and audits believe a
           // dead attempt is on the mainline and would inflate landed_tasks.
-          if (task.assignee === member.name && task.status === 'completed') {
+          if (task.assignee === member.name && task.status === 'completed' && task.landedCommit === undefined) {
             task.landedAt = at
             task.landedCommit = merge.commit
             landedIds.push(task.id)

@@ -1,16 +1,16 @@
-// 归档后 worktree 目录清理：worktree 团队收尾时 agent_teams_delete 必须把
-// .agent-teams/worktrees/<teamId> 下遗留的纯副本删掉（每个团队 0.5-1.6 GB 的
-// node_modules），同时对「还是活 worktree」的副本保持不动、删除失败不阻断归档。
+// 归档只能清理 Git 确认安全的副本和空目录；缺少元数据的非空副本必须保留。
+// 删除失败不阻断已经完成的归档，也不能假报删除成功。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, access, mkdir, readFile } from 'node:fs/promises'
+import fsPromises, { mkdtemp, rm, writeFile, access, mkdir, readFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { registerAgentTeamsTools } from '../lib/tools.js'
 import { createTeamDir } from '../lib/state.js'
-import { worktreePath, worktreeBranch, ensureWorktree, removeWorktreeTeamDir, classifyWorktreeRootFailure, win32LongPath, removeDirectoryTree } from '../lib/worktree.js'
+import { worktreePath, worktreeBranch, ensureWorktree, cleanupTeamWorktrees, removeWorktreeTeamDir, classifyWorktreeRootFailure, win32LongPath, removeDirectoryTree } from '../lib/worktree.js'
 
 const execFileAsync = promisify(execFile)
 const git = async (cwd, args) => (await execFileAsync('git', args, { cwd })).stdout.trim()
@@ -79,7 +79,7 @@ async function fixture(t, { isolation = true } = {}) {
   return { workspace, stateRoot, call, team }
 }
 
-test('deleting a worktree team removes the leftover copy, including paths past MAX_PATH', async (t) => {
+test('archive preserves nonempty plain copies, including paths past MAX_PATH', async (t) => {
   const { stateRoot, call, team } = await fixture(t)
   const copy = worktreePath(stateRoot, team.id, 'worker-a')
   // 真实形态：no .git, 深 node_modules。深度故意超过 260 字符。
@@ -91,11 +91,12 @@ test('deleting a worktree team removes the leftover copy, including paths past M
 
   const result = await call('agent_teams_delete', {})
   assert.equal(result.deleted, true)
-  assert.equal(result.worktree_cleanup, 'deleted')
+  assert.equal(result.worktree_cleanup, 'failed')
+  assert.match(result.worktree_cleanup_reason, /unproven/u)
   // 清的是团队级目录（成员副本都在它下面），不是单个成员副本。
   assert.equal(result.worktree_cleanup_path, join(stateRoot, 'worktrees', team.id))
-  // 深路径上还留着文件，说明浅层删完之后深尾巴没清掉 —— 根目录存在即为失败。
-  await assert.rejects(access(copy), /ENOENT/)
+  // 缺少 Git 元数据时不能证明深路径文件可以丢弃，归档后仍须原样保留。
+  assert.equal(await readFile(longPath(join(deep, 'types.d.ts')), 'utf8'), 'export {}\n')
 })
 
 test('a team without worktree isolation keeps its directory untouched', async (t) => {
@@ -128,7 +129,7 @@ test('a copy that still carries .git is left to git and never force-deleted', as
   const result = await call('agent_teams_delete', {})
   assert.equal(result.deleted, true)
   assert.equal(result.worktree_cleanup, 'failed')
-  assert.match(result.worktree_cleanup_reason, /live worktree copies kept/u)
+  assert.match(result.worktree_cleanup_reason, /worktree copies kept/u)
   await access(live)
 })
 
@@ -143,7 +144,7 @@ test('a dirty live worktree survives the archive cleanup with its uncommitted wo
   const result = await call('agent_teams_delete', {})
   assert.equal(result.deleted, true)
   assert.equal(result.worktree_cleanup, 'failed')
-  assert.match(result.worktree_cleanup_reason, /live worktree copies kept/u)
+  assert.match(result.worktree_cleanup_reason, /worktree copies kept/u)
   assert.match(result.worktree_cleanup_reason, /uncommitted work/u)
   // 文件内容必须原样还在 —— 这就是这条用例要守住的东西。
   assert.equal(await readFile(join(live, 'wip.txt'), 'utf8'), 'never committed\n')
@@ -248,4 +249,69 @@ test('removeDirectoryTree finishes a tree whose depth defeats the first removal'
   assert.ok(resolve(deep).length > 260, 'fixture must exceed the Windows path limit')
   await removeDirectoryTree(base)
   await assert.rejects(access(base), /ENOENT/)
+})
+
+test('archive preserves uncommitted files after the member copy loses its Git marker', async t => {
+  const { workspace, stateRoot, call, team } = await fixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await git(workspace, ['merge', worktreeBranch(team.id, 'worker-a')])
+  await writeFile(join(copy, 'notes.txt'), 'never committed\n')
+  await fsPromises.rename(join(copy, '.git'), join(copy, '.git.saved'))
+  const result = await call('agent_teams_delete', {})
+  assert.equal(await readFile(join(copy, 'notes.txt'), 'utf8'), 'never committed\n')
+  assert.equal(result.deleted, true)
+  assert.equal(result.worktree_cleanup, 'failed')
+})
+
+test('Git marker access errors cannot authorize recursive cleanup', async t => {
+  const { workspace, stateRoot, team } = await fixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await writeFile(join(copy, 'notes.txt'), 'preserve on permission failure\n')
+  const access = fsPromises.access
+  fsPromises.access = async (path, ...args) => {
+    if (path === join(copy, '.git')) throw Object.assign(new Error('injected permission error'), { code: 'EACCES' })
+    return access(path, ...args)
+  }
+  syncBuiltinESMExports()
+  let result
+  try { result = await removeWorktreeTeamDir(workspace, stateRoot, team.id) }
+  finally { fsPromises.access = access; syncBuiltinESMExports() }
+  assert.equal(await readFile(join(copy, 'notes.txt'), 'utf8'), 'preserve on permission failure\n')
+  assert.equal(result.status, 'failed')
+  assert.match(result.reason, /permission|metadata|inspect/)
+})
+
+test('a locked worktree removal failure is kept, not falsely reported removed', async t => {
+  const { workspace, stateRoot, team } = await fixture(t)
+  const copy = await ensureWorktree(workspace, stateRoot, team.id, 'worker-a')
+  await git(workspace, ['worktree', 'lock', copy])
+  const result = await cleanupTeamWorktrees(workspace, stateRoot, team.id)
+  assert.deepEqual(result.removed, [])
+  assert.deepEqual(result.kept, [worktreeBranch(team.id, 'worker-a')])
+  await access(copy)
+})
+
+
+test('empty plain leftover directories can still be removed after archive', async t => {
+  const { stateRoot, call, team } = await fixture(t)
+  const copy = worktreePath(stateRoot, team.id, 'worker-a')
+  await mkdir(copy, { recursive: true })
+  const result = await call('agent_teams_delete', {})
+  assert.equal(result.deleted, true)
+  assert.equal(result.worktree_cleanup, 'deleted')
+  await assert.rejects(access(copy), /ENOENT/)
+})
+
+test('a symbolic link leftover cannot authorize removing its target contents', async t => {
+  const { workspace, stateRoot, team } = await fixture(t)
+  const outside = join(workspace, 'outside-copy')
+  await mkdir(outside)
+  await writeFile(join(outside, 'notes.txt'), 'not a disposable copy\n')
+  const copy = worktreePath(stateRoot, team.id, 'worker-a')
+  await mkdir(join(stateRoot, 'worktrees', team.id), { recursive: true })
+  await fsPromises.symlink(outside, copy, process.platform === 'win32' ? 'junction' : 'dir')
+  const result = await removeWorktreeTeamDir(workspace, stateRoot, team.id)
+  assert.equal(result.status, 'failed')
+  assert.match(result.reason, /symbolic link/)
+  assert.equal(await readFile(join(outside, 'notes.txt'), 'utf8'), 'not a disposable copy\n')
 })

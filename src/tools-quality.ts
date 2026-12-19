@@ -117,8 +117,11 @@ export function parseCommandResults(value: unknown): CommandResult[] | undefined
     if (typeof raw['command'] !== 'string' || raw['command'].trim() === '') {
       throw new Error(`commandsRun[${index}].command is required`)
     }
-    if (raw['status'] !== 'passed' && raw['status'] !== 'failed') {
-      throw new Error(`commandsRun[${index}].status must be passed or failed`)
+    if (raw['status'] !== 'passed' && raw['status'] !== 'failed' && raw['status'] !== 'not_run' && raw['status'] !== 'blocked') {
+      throw new Error(`commandsRun[${index}].status must be passed, failed, not_run or blocked`)
+    }
+    if ((raw['status'] === 'not_run' || raw['status'] === 'blocked') && raw['exitCode'] !== undefined) {
+      throw new Error(`commandsRun[${index}]: unexecuted checks cannot have an exitCode`)
     }
     // Same predicate as `isCommandResult`: an exit code is persisted only when
     // the durable reader will accept it. `1.5`/`1e21` are numbers but not safe

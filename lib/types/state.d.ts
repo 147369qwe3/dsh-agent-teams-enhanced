@@ -1,17 +1,3 @@
-/**
- * Team state persistence and pure team-logic rules.
- *
- * State lives on disk under `<workspace>/<stateDir>/<teamId>/`:
- * - `team.json` — the durable {@link TeamState} record
- * - `inbox/<agentKey>.jsonl` — one JSONL mailbox per agent (`captain` or a
- *   member name), mirroring the Claude Code AgentTeams mailbox layout
- *
- * All mutations run through an in-process per-team queue so read-modify-write
- * stays serial; `fs/promises` is used directly because the plugin owns this
- * bookkeeping (host-plane state, like session persistence) and the abstract
- * `fs` service offers no directory deletion.
- * @module dsh-agent-teams/state
- */
 import { type TaskProgressNote, type TaskStatus, type TeamMessage, type TeamState, type TeamTask, type TaskToolPolicyRejection, type ConsultEnvelope, type WriteLifecycleEvent, type ArtifactSnapshot, type FindingHistoryEvent } from './types.ts';
 import { type LeadIdentity } from './lineage.ts';
 export { amendTaskContract, buildCoverageMatrix, canDeclareDelivery, classifyChangedPath, collectChangedPaths, defaultQualityDeliveryGraph, describeQualityLoop, evaluateQualityCompletion, hasValidQualityTaskFields, isQualityKind, isTaskRevision, isValidFindingLine, normalizeBlankOptionalTaskFields, normalizeSentinelNumericTaskFields, pathMatchesScope, planQualityFollowUp, qualityPlanningPrompt, resumeTeamState, sanitizeReviewAcceptance, sanitizeReviewObjective, taskKindOf, validateCreateTask, } from './quality-gates.ts';
@@ -438,37 +424,20 @@ export declare function isTeamTask(value: unknown): value is TeamTask;
  * @param teamId - the team id.
  */
 export declare function removeTeamDir(stateRoot: string, teamId: string): Promise<void>;
-/**
- * Archive a team instead of deleting it: the whole directory (team.json with
- * tasks and dependency graph, plus the mailboxes) moves under
- * `<stateRoot>/archive/<teamId>/` so later sessions can review how tasks were
- * planned and rebuild dependency relationships. The archive directory has no
- * team.json of its own, so the live activity scan skips it naturally.
- * @param stateRoot - resolved absolute state root directory.
- * @param teamId - the team id.
- */
-export declare function archiveTeamDir(stateRoot: string, teamId: string): Promise<void>;
-/**
- * Write a readable digest next to an archived team, so the archive can be
- * understood without parsing `team.json`.
- * @param stateRoot - resolved absolute state root directory.
- * @param teamId - the archived team id.
- * @param text - rendered Markdown.
- * @returns the absolute path of the written summary.
- */
-export declare function writeArchivedSummary(stateRoot: string, teamId: string, text: string): Promise<string>;
-/**
- * Read one archived team (already moved under `archive/`), or undefined when
- * it was never archived.
- * @param stateRoot - resolved absolute state root directory.
- * @param teamId - the team id.
- */
-export declare function readArchivedTeam(stateRoot: string, teamId: string): Promise<TeamState | undefined>;
-/**
- * List every archived team id under the state root.
- * @param stateRoot - resolved absolute state root directory.
- * @returns the archived team ids, empty when the archive does not exist.
- */
+/** A physical archive location; the team id remains distinct from its generation. */
+export interface ArchiveGeneration {
+    generation: string;
+    /** Parent of the archived `<teamId>/` directory, suitable for readTeam/mailbox readers. */
+    stateRoot: string;
+}
+/** Old flat archives stay in place; newer generations have independent directories. */
+export declare function listArchiveGenerations(stateRoot: string, teamId: string): Promise<ArchiveGeneration[]>;
+/** Archive without replacing any historical generation. No mutable index is required. */
+export declare function archiveTeamDir(stateRoot: string, teamId: string): Promise<ArchiveGeneration>;
+/** A derived summary is written once and bound to the intended generation. */
+export declare function writeArchivedSummary(stateRoot: string, teamId: string, text: string, generation?: string): Promise<string>;
+/** Read latest by default; an explicit generation never falls back to another one. */
+export declare function readArchivedTeam(stateRoot: string, teamId: string, generation?: string): Promise<TeamState | undefined>;
 export declare function listArchivedTeamIds(stateRoot: string): Promise<string[]>;
 /** Visual task state for the activity panel. */
 export type VisualTaskState = 'blocked' | 'open' | 'claimed' | 'running' | 'completed' | 'failed' | 'cancelled';
@@ -478,7 +447,7 @@ export type VisualTaskState = 'blocked' | 'open' | 'claimed' | 'running' | 'comp
  * when done, `failed`/`cancelled` when terminal without success, `blocked`
  * while any dependency is unfinished, else `open`.
  */
-export declare function taskVisualState(status: string, dependencies: readonly string[], tasks: readonly TeamTask[]): VisualTaskState;
+export declare function taskVisualState(status: string, dependencies: readonly string[], tasks: readonly TeamTask[], reassigning?: boolean): VisualTaskState;
 /**
  * Longest dependency path depth per task id (each depth = one lane column).
  */

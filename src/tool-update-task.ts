@@ -98,12 +98,12 @@ export function registerUpdateTaskTool(env: ToolEnv): void {
           additionalProperties: false,
           properties: {
             command: { type: 'string', required: true },
-            status: { type: 'string', enum: ['passed', 'failed'], required: true },
+            status: { type: 'string', enum: ['passed', 'failed', 'not_run', 'blocked'], required: true },
             exitCode: { type: 'number' },
             evidence: { type: 'string' },
           },
         },
-        description: 'Verification evidence in contract order: {command, status:"passed"|"failed", exitCode?, evidence?}. Supply one item per verify command.',
+        description: 'Verification evidence in contract order: {command, status:"passed"|"failed"|"not_run"|"blocked", exitCode?, evidence?}. Supply one item per verify command.',
       },
     },
     output: {
