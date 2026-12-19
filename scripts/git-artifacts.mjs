@@ -135,31 +135,41 @@ function current(root) {
   // "Build: <version> (built <builtAt>)"), so it carries the version and the
   // moment of the build next to the digests.
   //
-  // The stamp file is the only file under `lib/` excluded from the `output`
-  // digest: hashing it would mean hashing the previous build's bytes while
-  // about to replace them, and `builtAt` would rewrite the digest on every
-  // rebuild. `builtAt` stays out of `verifyGitArtifacts()`'s comparison for the
-  // same reason — a rebuild that only moves the clock is not a stale artifact.
+  // Two files under `lib/` are build bookkeeping rather than compiled output,
+  // and both are excluded from the `output` digest:
   //
-  // `lib/source-commit.txt` is not excluded. `writeGitArtifactStamp()` writes
-  // it before calling `current(root)`, so even the first build hashes the file
-  // it just wrote; and a later `git commit` moves HEAD without rewriting the
-  // sidecar, so a plain commit leaves the digest matching. Including it binds
-  // the recorded commit to the stamp, so a hand-edited sidecar fails
-  // verification instead of silently changing what the running plugin reports.
+  // - `lib/git-artifact-stamp.json` (STAMP): hashing it would mean hashing the
+  //   previous build's bytes while about to replace them, and `builtAt` would
+  //   rewrite the digest on every rebuild. `builtAt` stays out of
+  //   `verifyGitArtifacts()`'s comparison for the same reason — a rebuild that
+  //   only moves the clock is not a stale artifact.
+  // - `lib/source-commit.txt` (SOURCE_COMMIT): the commit id the build
+  //   recorded. Excluding it is what makes `output` reproducible. If it were
+  //   included, the digest would be self-referential: every commit moves HEAD,
+  //   the next build rewrites the sidecar, that rewrite changes `output`, and
+  //   moving `output` forces yet another commit to re-record the digest — a
+  //   circular commit loop that can never settle. The sidecar still records the
+  //   build's HEAD as a separate fact (see `writeSourceCommit`), and a
+  //   hand-edited sidecar is still reported by `doctor` as `buildCommit`, but it
+  //   is deliberately not folded into the compiled-output digest.
+  //
+  // With both excluded, `output` covers only the compiled bytes, so it stays
+  // identical across a commit that changes no source — the recorded commit and
+  // the digest no longer chase each other.
+  const OUTPUT_BOOKKEEPING = new Set([STAMP, SOURCE_COMMIT])
   return {
     schema: 1,
     source: digest(root, [...files(root, 'src'), ...CONFIG], settings),
-    output: digest(root, files(root, 'lib').filter(path => path !== STAMP)),
+    output: digest(root, files(root, 'lib').filter(path => !OUTPUT_BOOKKEEPING.has(path))),
     version: pkg.version,
     builtAt: new Date().toISOString(),
   }
 }
 export function writeGitArtifactStamp(root) {
-  // Record the commit before the stamp's digest is computed: the sidecar is
-  // part of `output` and has to exist first. Writing it first also means a
-  // build that fails while writing the stamp still leaves a truthful commit
-  // next to the compiled bytes.
+  // Record the commit before writing the stamp so a build that fails while
+  // writing the stamp still leaves a truthful commit next to the compiled
+  // bytes. The sidecar is no longer part of `output` (see `current`), so this
+  // ordering is for that failure case only, not a digest dependency.
   writeSourceCommit(root)
   writeFileSync(join(root, STAMP), JSON.stringify(current(root), null, 2) + '\n')
 }

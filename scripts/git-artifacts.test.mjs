@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { writeGitArtifactStamp, verifyGitArtifacts } from './git-artifacts.mjs'
@@ -49,4 +50,80 @@ test('missing entry cannot be stamped as a valid build', t => {
 })
 test('a source tree with no build stamp cannot pass', t => {
   const { root } = fixture(t); assert.throws(() => verifyGitArtifacts(root), /Missing Git artifact stamp/)
+})
+
+// The legacy `output` digest hashed every file under lib/ except the stamp
+// itself, so it included lib/source-commit.txt. These helpers reproduce that
+// old digest so a test can prove the self-reference really changed the output
+// digest across a commit; the fixed implementation must NOT.
+function walkLib(root, dir = 'lib') {
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry => {
+    const rel = `${dir}/${entry.name}`
+    return entry.isDirectory() ? walkLib(root, rel) : [rel]
+  }).sort()
+}
+function legacyOutputDigest(root) {
+  const hash = createHash('sha256').update('')
+  for (const rel of walkLib(root)) {
+    if (rel === 'lib/git-artifact-stamp.json') continue
+    hash.update(rel).update('\0').update(readFileSync(join(root, rel))).update('\0')
+  }
+  return hash.digest('hex')
+}
+
+test('clean checkout: standard build records HEAD and two consecutive builds are stable', t => {
+  const { root, put } = fixture(t)
+  const sha = '1'.repeat(40)
+  put('.git/HEAD', 'ref: refs/heads/main\n')
+  put('.git/refs/heads/main', `${sha}\n`)
+
+  writeGitArtifactStamp(root)
+  const first = JSON.parse(readFileSync(join(root, 'lib/git-artifact-stamp.json'), 'utf8'))
+  assert.equal(readFileSync(join(root, 'lib/source-commit.txt'), 'utf8'), sha)
+
+  writeGitArtifactStamp(root)
+  const second = JSON.parse(readFileSync(join(root, 'lib/git-artifact-stamp.json'), 'utf8'))
+
+  // A clean checkout builds to the checkout's own HEAD, and rebuilding the same
+  // bytes lands on the same output digest — no second commit is needed.
+  assert.equal(first.output, second.output)
+  assert.equal(verifyGitArtifacts(root).output, first.output)
+})
+
+test('output digest is independent of the recorded commit (the legacy digest was not)', t => {
+  const { root, put } = fixture(t)
+  const sha1 = '2'.repeat(40)
+  const sha2 = '3'.repeat(40)
+  put('.git/HEAD', 'ref: refs/heads/main\n')
+  put('.git/refs/heads/main', `${sha1}\n`)
+
+  writeGitArtifactStamp(root)
+  const a = JSON.parse(readFileSync(join(root, 'lib/git-artifact-stamp.json'), 'utf8'))
+  const legacyA = legacyOutputDigest(root)
+
+  // A commit that changes no compiled bytes only moves HEAD.
+  put('.git/refs/heads/main', `${sha2}\n`)
+  writeGitArtifactStamp(root)
+  const b = JSON.parse(readFileSync(join(root, 'lib/git-artifact-stamp.json'), 'utf8'))
+  const legacyB = legacyOutputDigest(root)
+
+  // Fixed: the output digest is the same across the commit id change...
+  assert.equal(a.output, b.output)
+  // ...the sidecar tracks the new HEAD...
+  assert.equal(readFileSync(join(root, 'lib/source-commit.txt'), 'utf8'), sha2)
+  // ...and the legacy self-referential digest is exactly the bug: it moved.
+  assert.notEqual(legacyA, legacyB)
+})
+
+test('editing the commit sidecar does not invalidate the compiled-output digest', t => {
+  const { root, put } = fixture(t)
+  const sha = '4'.repeat(40)
+  put('.git/HEAD', 'ref: refs/heads/main\n')
+  put('.git/refs/heads/main', `${sha}\n`)
+  writeGitArtifactStamp(root)
+
+  // The sidecar is build bookkeeping, not compiled output; rewriting it must not
+  // look like a stale build (otherwise every commit after a build would).
+  put('lib/source-commit.txt', '5'.repeat(40))
+  assert.doesNotThrow(() => verifyGitArtifacts(root))
 })
