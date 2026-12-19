@@ -197,7 +197,7 @@ test('ensureWorktree seeds included ignored files and directories into a fresh c
   assert.equal(await readFile(join(path, '.env'), 'utf8'), 'CHANGED\n')
 })
 
-async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD, independent = false } = {}) {  const workspace = await tempDir(t, 'wt-tool-')
+async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false, verificationCmd = OK_CMD, independent = false, tasks } = {}) {  const workspace = await tempDir(t, 'wt-tool-')
   if (gitRepo) {
     await initRepo(workspace)
     if (dirty) await writeFile(join(workspace, 'dirty.txt'), 'uncommitted\n')
@@ -238,7 +238,7 @@ async function toolFixture(t, { isolation = true, gitRepo = true, dirty = false,
       isolation: 'worktree',
       members: [{ id: '', name: 'worker-a', role: 'builder', status: 'idle', joinedAt: Date.now() },
         ...independent ? [{ id: '', name: 'worker-b', role: 'verifier', status: 'idle', joinedAt: Date.now() }] : []],
-      tasks: [...independent ? [{
+      tasks: tasks !== undefined ? tasks : [...independent ? [{
         id: 't0', subject: 'Implement', kind: 'implementation', status: 'completed', assignee: 'worker-a',
         dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
       }] : [], {
@@ -329,6 +329,89 @@ test('land reruns the independent verifier linked to the member work', async (t)
   await commitIn(path, 'file.txt', 'unverified\n')
   await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /verification t1 failed/u)
   assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+})
+
+test('land refuses a member with no verification evidence and leaves HEAD unchanged', async (t) => {
+  // 成员只有实现任务、没有任何 completed verification——零证据不得落地。
+  const tasks = [{
+    id: 't1', subject: 'Implement without verification', kind: 'implementation', status: 'completed', assignee: 'worker-a',
+    dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+  }]
+  const { workspace, stateRoot, call } = await toolFixture(t, { tasks })
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'no evidence work\n')
+  await assert.rejects(
+    call('agent_teams_land', { member: 'worker-a' }),
+    /land refused for worker-a[\s\S]*verification[\s\S]*commandsRun/u,
+  )
+  // 合并未发生：主树 HEAD 与文件均保持原样，分支保留，任务未写 landed。
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]) !== '', true)
+  const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  assert.equal(saved.landedAt, undefined)
+  assert.equal(saved.landedCommit, undefined)
+})
+
+test('land refuses a verification task whose commandsRun is empty', async (t) => {
+  // 有 verification 任务、但没有记录任何 commandsRun——同样属零证据，必须拒绝。
+  const tasks = [{
+    id: 't1', subject: 'Verify without commands', kind: 'verification', status: 'completed', assignee: 'worker-a',
+    acceptance: ['all checks pass'], verify: [OK_CMD],
+    acceptanceResults: [{ criterion: 'all checks pass', status: 'passed' }],
+    commandsRun: [], dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+  }]
+  const { workspace, stateRoot, call } = await toolFixture(t, { tasks })
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'empty commands\n')
+  await assert.rejects(
+    call('agent_teams_land', { member: 'worker-a' }),
+    /land refused for worker-a/u,
+  )
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+  const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  assert.equal(saved.landedAt, undefined)
+  assert.equal(saved.landedCommit, undefined)
+})
+
+test('land does not stamp landed on failed or cancelled tasks', async (t) => {
+  // 成功落地只应标记 completed 的任务；failed / cancelled 的旧尝试不得被打 landed
+  // 标记，也不得计入 landed_tasks。
+  const tasks = [
+    {
+      id: 't1', subject: 'Verify the landable work', kind: 'verification', status: 'completed', assignee: 'worker-a',
+      acceptance: ['all checks pass'], verify: [OK_CMD],
+      acceptanceResults: [{ criterion: 'all checks pass', status: 'passed' }],
+      commandsRun: [{ command: OK_CMD, status: 'passed', exitCode: 0 }],
+      dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+    {
+      id: 't2', subject: 'A failed attempt', kind: 'repair', status: 'failed', assignee: 'worker-a',
+      dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+    {
+      id: 't3', subject: 'A cancelled attempt', kind: 'implementation', status: 'cancelled', assignee: 'worker-a',
+      dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+  ]
+  const { workspace, stateRoot, call } = await toolFixture(t, { tasks })
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'landed work\n')
+  const result = await call('agent_teams_land', { member: 'worker-a' })
+  assert.equal(result.landed_tasks, 1)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'landed work\n')
+  const saved = await readTeam(stateRoot, 'wt-demo')
+  const done = saved.tasks.find((task) => task.id === 't1')
+  assert.ok(Number.isSafeInteger(done.landedAt))
+  assert.equal(done.landedCommit, result.commit)
+  for (const id of ['t2', 't3']) {
+    const task = saved.tasks.find((item) => item.id === id)
+    assert.equal(task.landedAt, undefined)
+    assert.equal(task.landedCommit, undefined)
+  }
 })
 
 test('failed rollback reports unconfirmed state and preserves the merge for inspection', async (t) => {

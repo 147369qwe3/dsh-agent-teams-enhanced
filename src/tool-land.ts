@@ -8,7 +8,6 @@ import { appendTeamEvent, captainSessionOf } from './events.ts'
 import { resolveRerunCwd, rerunCommands } from './rerun.ts'
 import { withTeamLock, writeTeam } from './state.ts'
 import { requireCaptain, requireCaptainTeam, requireFreshCaptainTeam, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
-import { TERMINAL_TASK_STATUSES } from './types.ts'
 import { gitHead, landMemberBranch, rollbackLand } from './worktree.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolEnv } from './tools-types.ts'
@@ -49,7 +48,7 @@ export function registerLandTool(env: ToolEnv): void {
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `Landed ${value.member} at ${value.commit}. Verification re-runs passed: ${value.verified_tasks}${value.verified_tasks === 0 ? ' (no associated command evidence; this is not a verification pass)' : ''}. Tasks marked landed: ${value.landed_tasks}. Downstream copies must merge the main branch before continuing.`,
+        text: `Landed ${value.member} at ${value.commit}. Verification re-runs passed: ${value.verified_tasks}. Tasks marked landed: ${value.landed_tasks}. Downstream copies must merge the main branch before continuing.`,
       }],
     },
     async execute(args, exec) {
@@ -70,6 +69,18 @@ export function registerLandTool(env: ToolEnv): void {
         if (member.worktree === false) {
           throw new Error(`member "${member.name}" runs in the shared main workspace; land is not applicable`)
         }
+        // Fail-closed before merging: landing merges the member's branch into the
+        // main workspace and counts as landed only after that member's verification
+        // commands re-run green there. If no delivered verification evidence exists
+        // — no completed verification task, or one without recorded commandsRun —
+        // there is nothing to re-run, so reject instead of merging unverified work
+        // and writing a landed stamp on top of it.
+        const verifications = fresh.tasks.filter(task => (task.assignee === member.name || verifiesMemberWork(task, fresh.tasks, member.name))
+          && task.kind === 'verification' && task.status === 'completed'
+          && (task.commandsRun?.length ?? 0) > 0)
+        if (verifications.length === 0) {
+          throw new Error(`land refused for ${member.name}: no completed verification task with recorded commandsRun command evidence is associated with this member. There is nothing to re-run in the main workspace, so the merge was not attempted and no task was marked landed. Record the verification commands while completing the verification task, then land again.`)
+        }
         const beforeHead = await gitHead(workspace)
         const merge = await landMemberBranch(workspace, stateRoot, fresh.id, member.name)
         if (!merge.ok || merge.commit === undefined) {
@@ -86,9 +97,6 @@ export function registerLandTool(env: ToolEnv): void {
           }
           throw new Error(`land rolled back for ${member.name}: ${reason}. The main workspace was restored to ${beforeHead}; the branch is preserved.`)
         }
-        const verifications = fresh.tasks.filter(task => (task.assignee === member.name || verifiesMemberWork(task, fresh.tasks, member.name))
-          && task.kind === 'verification' && task.status === 'completed'
-          && (task.commandsRun?.length ?? 0) > 0)
         for (const task of verifications) {
           // The rerun happens in the main tree after the merge, so the cwd is
           // resolved against the main workspace — `base` is 'workspace' here
@@ -113,7 +121,11 @@ export function registerLandTool(env: ToolEnv): void {
         const at = Date.now()
         let landedTasks = 0
         for (const task of fresh.tasks) {
-          if (task.assignee === member.name && TERMINAL_TASK_STATUSES.includes(task.status)) {
+          // Only completed work is landed. A failed or cancelled attempt never
+          // merged into the main line, so stamping landedAt/landedCommit on it
+          // would make downstream status, delivery ledgers and audits believe a
+          // dead attempt is on the mainline and would inflate landed_tasks.
+          if (task.assignee === member.name && task.status === 'completed') {
             task.landedAt = at
             task.landedCommit = merge.commit
             landedTasks += 1
