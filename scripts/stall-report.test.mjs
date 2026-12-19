@@ -75,7 +75,25 @@ test('a member whose session refused a turn shows the refusal, not a pending row
     members: [member('w', { id: 's1', lastDispatchFailure: { at: 1, reason: 'subagent "s1" cannot be resumed' } })],
   })
   assert.equal(report.stalled, true)
-  assert.match(report.diagnostics[0].reason, /could not be woken: subagent "s1" cannot be resumed/u)
+  assert.match(report.diagnostics[0].reason, /could not be dispatched: subagent "s1" cannot be resumed/u)
+})
+
+// D1: a refusal recorded on a member that never acquired a session. Before the
+// fix the `id === ''` branch ran first and reported a healthy "the next dispatch
+// spawns one" wait, so the real reason never reached the captain. A recorded
+// failure must outrank the spawn-pending wait.
+test('a never-spawned member with a recorded refusal is stalled, not a spawn wait', () => {
+  const report = describeStalls({
+    tasks: [{ id: 't', subject: 't', status: 'pending', dependencies: [], attempt: 0, assignee: 'w' }],
+    members: [{
+      name: 'w', status: 'idle', joinedAt: 1, id: '',
+      lastDispatchFailure: { at: 1, reason: 'verdict scope cannot be completely captured before claim: scripts/git-artifacts.mjs' },
+    }],
+  })
+  assert.equal(report.stalled, true)
+  assert.equal(report.diagnostics[0].kind, 'stalled')
+  assert.match(report.diagnostics[0].reason, /could not be dispatched/u)
+  assert.match(report.diagnostics[0].reason, /git-artifacts\.mjs/u)
 })
 
 test('a member that never had a session is waiting for the spawn, not stalled', () => {

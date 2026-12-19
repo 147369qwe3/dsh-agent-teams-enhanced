@@ -8,7 +8,7 @@ import { snapshotWorkspacePaths } from './artifacts.ts'
 import { pendingWriteDependencies, reviewEligibilityError, taskKindOf } from './quality-gates.ts'
 import { WRITE_KINDS } from './qg-kinds.ts'
 import { CAPTAIN_KEY, appendWriteLifecycle, beginTaskAttempt, setWriteBaseline, transitionError, withTeamLock, writeTeam } from './state.ts'
-import { requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, startVerdictBinding, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
+import { recordMemberDispatchFailure, requireCaptain, requireFreshParticipant, requireParticipantTeam, requireTask, startVerdictBinding, stateRootOf, teamLockKey, workspaceOf } from './tools-guards.ts'
 import { memberOpenTask, taskDetails, validateTaskToolPolicyDurably } from './tools-plan.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
@@ -112,18 +112,34 @@ export function registerClaimTaskTool(env: ToolEnv): void {
         if (busy !== undefined) {
           throw new Error(`member "${assignee}" is busy with ${busy.id}; finish or reassign it first`)
         }
-        if (WRITE_KINDS.includes(taskKindOf(task))) {
-          const scope = task.inScope ?? []
-          if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
-          const snapshot = snapshotWorkspacePaths(workspaceOf(caller), scope, task.scopeSyntax)
-          if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
-            throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
+        try {
+          if (WRITE_KINDS.includes(taskKindOf(task))) {
+            const scope = task.inScope ?? []
+            if (scope.length === 0) throw new Error(`task ${task.id} cannot receive a write capability without a declared scope`)
+            const snapshot = snapshotWorkspacePaths(workspaceOf(caller), scope, task.scopeSyntax)
+            if (snapshot.gaps?.length || snapshot.artifacts.some(item => item.unreadable || item.present && !item.sha256)) {
+              throw new Error(`task ${task.id} cannot receive a write capability because its pre-write scope is incomplete`)
+            }
+            setWriteBaseline(task, snapshot, scope, assignee)
+            await writeTeam(stateRoot, fresh)
           }
-          setWriteBaseline(task, snapshot, scope, assignee)
+          startVerdictBinding(workspaceOf(caller), fresh, task)
+        } catch (error) {
+          // A member's own claim can be refused exactly where a scheduler
+          // dispatch is: a write scope that cannot be snapshotted, or a verdict
+          // scope that cannot be bound. Record the refusal on the member row —
+          // the same durable place the scheduler writes one — before rethrowing,
+          // so the captain sees why the task stayed pending instead of an idle
+          // member beside an unexplained pending task.
+          recordMemberDispatchFailure(fresh, assignee, error)
           await writeTeam(stateRoot, fresh)
+          throw error
         }
-        startVerdictBinding(workspaceOf(caller), fresh, task)
         const attemptId = beginTaskAttempt(task, assignee)
+        // A claim that now succeeds clears a refusal from an earlier attempt;
+        // otherwise status keeps describing a failure that already healed.
+        const claimingMember = fresh.members.find(candidate => candidate.name === assignee && candidate.status !== 'removed')
+        if (claimingMember?.lastDispatchFailure !== undefined) delete claimingMember.lastDispatchFailure
         await writeTeam(stateRoot, fresh)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, caller.session), 'agent-teams/task-updated', {
           teamId: fresh.id,

@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path'
 import { readdir, access, readFile, readlink, lstat, mkdir, copyFile, symlink, rm } from 'node:fs/promises'
+import type { LandCohort } from './types.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -207,6 +208,180 @@ export interface LandResult {
 
 export async function gitHead(workspace: string): Promise<string> {
   return await git(workspace, ['rev-parse', 'HEAD'])
+}
+
+/** The reconciliation states a land operation can be in when Git and the ledger are compared. */
+export type LandState =
+  | 'NO_MERGE'
+  | 'LANDED_CONFIRMED'
+  | 'MERGED_UNSTAMPED'
+  | 'MERGED_PARTIAL'
+  | 'HEAD_DIVERGED'
+  | 'LEDGER_UNREADABLE'
+
+/** The subset of a ledger task this read-only classifier needs. */
+export interface LandLedgerTask {
+  readonly id: string
+  readonly assignee?: string
+  readonly status: string
+  readonly landedCommit?: string
+  readonly landedAt?: number
+  /** Present on the durable task record; carried here only so this port stays a
+   * strict subset of it. Cohort classification never reads wall-clock fields. */
+  readonly updatedAt?: number
+}
+
+export interface LandInspection {
+  state: LandState
+  head: string
+  landMerge?: string
+  /** Completed task ids whose landedCommit is recorded and is an ancestor of HEAD. */
+  stamped: string[]
+  /** Completed task ids that carry no landedCommit. */
+  unstamped: string[]
+  detail: string
+}
+
+/**
+ * True when `commit` is reachable from HEAD. Exit code 1 means "no" (not an
+ * ancestor); any other failure (unknown object, not a repo) is also treated as
+ * "not proven to be an ancestor" so the caller never over-claims a landing.
+ */
+async function isAncestor(workspace: string, commit: string): Promise<boolean> {
+  try {
+    await execFileAsync('git', ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd: workspace, windowsHide: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Land merge commits reachable from HEAD for this team+member, newest first. */
+async function landMergeCommits(workspace: string, teamId: string, memberName: string): Promise<string[]> {
+  const subject = `agent-teams: land ${memberName} of ${teamId}`
+  const out = await git(workspace, ['log', '--format=%H %s', 'HEAD']).catch(() => '')
+  const commits: string[] = []
+  for (const line of out.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    const hash = trimmed.slice(0, 40)
+    const rest = trimmed.slice(41)
+    if (/^[0-9a-f]{40}$/u.test(hash) && rest === subject) commits.push(hash)
+  }
+  return commits
+}
+
+/**
+ * Read-only reconciliation: classify the (ledger stamped landings, Git HEAD)
+ * pair for one member without writing anything. HEAD alone proves neither
+ * "landed" nor "not landed": a merge may be on HEAD with its ledger write
+ * interrupted (MERGED_UNSTAMPED / MERGED_PARTIAL), and a ledger stamp may point
+ * at a commit HEAD no longer contains (HEAD_DIVERGED). Callers must never
+ * reset, re-merge, or auto-stamp based on this report.
+ */
+export async function inspectLandState(
+  workspace: string,
+  teamId: string,
+  memberName: string,
+  tasks: readonly LandLedgerTask[],
+  cohorts: readonly LandCohort[],
+): Promise<LandInspection> {
+  const head = await gitHead(workspace)
+  const completed = tasks.filter(task => task.assignee === memberName && task.status === 'completed')
+  const stamped = completed.filter(task => typeof task.landedCommit === 'string' && task.landedCommit !== '')
+  const unstamped = completed.filter(task => !(typeof task.landedCommit === 'string' && task.landedCommit !== ''))
+  const landMerge = (await landMergeCommits(workspace, teamId, memberName))[0]
+  const ancestorFlags = await Promise.all(stamped.map(task => isAncestor(workspace, task.landedCommit as string)))
+  const ancestorStamped = stamped.filter((_task, index) => ancestorFlags[index])
+  const divergedStamped = stamped.filter((_task, index) => !ancestorFlags[index])
+  const stampedIds = ancestorStamped.map(task => task.id)
+  const unstampedIds = unstamped.map(task => task.id)
+
+  if (divergedStamped.length > 0) {
+    const records = divergedStamped.map(task => `${task.id}=${task.landedCommit}`).join(', ')
+    return {
+      state: 'HEAD_DIVERGED',
+      head,
+      landMerge,
+      stamped: stampedIds,
+      unstamped: unstampedIds,
+      detail: `ledger records landed commit(s) ${records} that are not ancestors of HEAD ${head}`,
+    }
+  }
+  if (completed.length > 0 && unstamped.length === 0) {
+    return {
+      state: 'LANDED_CONFIRMED',
+      head,
+      landMerge,
+      stamped: stampedIds,
+      unstamped: unstampedIds,
+      detail: `all ${completed.length} completed task(s) are stamped as landed on HEAD ${head}`,
+    }
+  }
+  if (landMerge !== undefined) {
+    // A successfully stamped merge stays in HEAD history forever. Only tasks
+    // recorded in that landing's explicit cohort belonged to it; later completed
+    // tasks must be allowed to land in a new merge. Cohort membership is read
+    // from the durable record written atomically with the ledger stamps — never
+    // inferred from wall-clock timestamps (which tie, regress, or are rewritten)
+    // or from task-id order (which misreads a real partial write as complete).
+    if (stamped.length === 0) {
+      return {
+        state: 'MERGED_UNSTAMPED',
+        head,
+        landMerge,
+        stamped: stampedIds,
+        unstamped: unstampedIds,
+        detail: `land merge ${landMerge} is on HEAD but no completed task(s) carry a landedCommit`,
+      }
+    }
+    const cohort = cohorts.find(entry => entry.commit === landMerge)
+    if (cohort === undefined) {
+      // Stamps exist for this member, but the merge that produced them was never
+      // recorded (older team file, crash before the durable write, or a
+      // hand-edited ledger). Which completed tasks that merge covered cannot be
+      // proven, so fail closed and require manual reconciliation.
+      return {
+        state: 'MERGED_PARTIAL',
+        head,
+        landMerge,
+        stamped: stampedIds,
+        unstamped: unstampedIds,
+        detail: `land merge ${landMerge} is on HEAD and ${stamped.length} completed task(s) are stamped, but no cohort record exists for that merge; reconcile the ledger manually`,
+      }
+    }
+    const cohortTaskIds = new Set(cohort.taskIds)
+    const cohortUnstamped = unstamped.filter(task => cohortTaskIds.has(task.id))
+    if (cohortUnstamped.length === 0) {
+      return {
+        state: 'NO_MERGE',
+        head,
+        landMerge: undefined,
+        stamped: stampedIds,
+        unstamped: unstampedIds,
+        detail: 'the reachable land merge is already stamped; remaining completed task(s) belong to later work',
+      }
+    }
+    const cohortUnstampedIds = cohortUnstamped.map(task => task.id)
+    return {
+      state: 'MERGED_PARTIAL',
+      head,
+      landMerge,
+      stamped: stampedIds,
+      unstamped: cohortUnstampedIds,
+      detail: `land merge ${landMerge} is on HEAD but ${cohortUnstampedIds.length} completed task(s) in its recorded cohort have no landedCommit (missing: ${cohortUnstampedIds.join(', ')})`,
+    }
+  }
+  return {
+    state: 'NO_MERGE',
+    head,
+    landMerge: undefined,
+    stamped: stampedIds,
+    unstamped: unstampedIds,
+    detail: unstamped.length > 0
+      ? 'completed task(s) exist but no land merge is on HEAD and no landedCommit is stamped'
+      : 'no land merge is on HEAD and no landedCommit is stamped',
+  }
 }
 
 /**

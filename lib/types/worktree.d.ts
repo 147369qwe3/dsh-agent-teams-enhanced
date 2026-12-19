@@ -1,3 +1,4 @@
+import type { LandCohort } from './types.ts';
 /**
  * A member name is a single path component: it must not contain path
  * separators, must not be `.` / `..`, must not be an absolute path, and must
@@ -43,6 +44,38 @@ export interface LandResult {
     reason?: string;
 }
 export declare function gitHead(workspace: string): Promise<string>;
+/** The reconciliation states a land operation can be in when Git and the ledger are compared. */
+export type LandState = 'NO_MERGE' | 'LANDED_CONFIRMED' | 'MERGED_UNSTAMPED' | 'MERGED_PARTIAL' | 'HEAD_DIVERGED' | 'LEDGER_UNREADABLE';
+/** The subset of a ledger task this read-only classifier needs. */
+export interface LandLedgerTask {
+    readonly id: string;
+    readonly assignee?: string;
+    readonly status: string;
+    readonly landedCommit?: string;
+    readonly landedAt?: number;
+    /** Present on the durable task record; carried here only so this port stays a
+     * strict subset of it. Cohort classification never reads wall-clock fields. */
+    readonly updatedAt?: number;
+}
+export interface LandInspection {
+    state: LandState;
+    head: string;
+    landMerge?: string;
+    /** Completed task ids whose landedCommit is recorded and is an ancestor of HEAD. */
+    stamped: string[];
+    /** Completed task ids that carry no landedCommit. */
+    unstamped: string[];
+    detail: string;
+}
+/**
+ * Read-only reconciliation: classify the (ledger stamped landings, Git HEAD)
+ * pair for one member without writing anything. HEAD alone proves neither
+ * "landed" nor "not landed": a merge may be on HEAD with its ledger write
+ * interrupted (MERGED_UNSTAMPED / MERGED_PARTIAL), and a ledger stamp may point
+ * at a commit HEAD no longer contains (HEAD_DIVERGED). Callers must never
+ * reset, re-merge, or auto-stamp based on this report.
+ */
+export declare function inspectLandState(workspace: string, teamId: string, memberName: string, tasks: readonly LandLedgerTask[], cohorts: readonly LandCohort[]): Promise<LandInspection>;
 /**
  * Merge the member branch into the main workspace. Conflicts abort the merge and keep the branch.
  * A copy with uncommitted changes is refused: merging the branch would land only its commits and

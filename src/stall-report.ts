@@ -77,18 +77,25 @@ export function describeStalls(team: Pick<TeamState, 'tasks' | 'members'>, capta
       diagnostics.push({ task: task.id, reason: `assignee "${assignee}" is not an active member`, kind: 'stalled' })
       continue
     }
-    if (member.id === '') {
-      // Never spawned: the next dispatch creates the session, so this is a
-      // scheduling gap rather than a broken member.
-      diagnostics.push({ task: task.id, reason: `member "${assignee}" has no session yet; the next dispatch spawns one`, kind: 'waiting' })
-      continue
-    }
+    // A recorded refusal outranks "no session yet". A member can have no session
+    // (`id === ''`, never spawned) and still carry a dispatch that was refused —
+    // for example a ticket-build/scope rejection recorded by the scheduler, or a
+    // member's own refused claim. Testing `id === ''` first reported that as a
+    // healthy "the next dispatch spawns one" wait and silently dropped the real
+    // reason. The reason may be a wake refusal *or* a claim/ticket refusal, so the
+    // wording stays neutral instead of claiming the member "could not be woken".
     if (member.lastDispatchFailure !== undefined) {
       diagnostics.push({
         task: task.id,
-        reason: `member "${assignee}" could not be woken: ${member.lastDispatchFailure.reason}`,
+        reason: `member "${assignee}" could not be dispatched: ${member.lastDispatchFailure.reason}`,
         kind: 'stalled',
       })
+      continue
+    }
+    if (member.id === '') {
+      // Never spawned and no recorded failure: the next dispatch creates the
+      // session, so this is a scheduling gap rather than a broken member.
+      diagnostics.push({ task: task.id, reason: `member "${assignee}" has no session yet; the next dispatch spawns one`, kind: 'waiting' })
       continue
     }
     diagnostics.push({ task: task.id, reason: `ready, not dispatched to "${assignee}" yet`, kind: 'waiting' })

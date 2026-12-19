@@ -1416,6 +1416,22 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 /**
+ * Validate persisted land cohorts: each pairs a non-blank merge commit with a
+ * non-empty list of task ids. A malformed cohort would make the land classifier
+ * trust the wrong task set, so it is rejected at the durable boundary instead.
+ */
+function validLandCohorts(value: unknown): boolean {
+  return value === undefined
+    || (Array.isArray(value) && value.every((entry) => {
+      if (!isRecord(entry)) return false
+      return nonemptyString(entry['commit'])
+        && Array.isArray(entry['taskIds'])
+        && entry['taskIds'].length > 0
+        && entry['taskIds'].every(id => typeof id === 'string' && id !== '')
+    }))
+}
+
+/**
  * Whether a persisted `rerunTimeoutMs` is inside the range the rerun accepts.
  * Out-of-range values are rejected at load instead of being silently clamped, so
  * a hand-edited team file cannot quietly widen or disable the rerun budget.
@@ -1622,6 +1638,9 @@ export function describeTeamStateDefect(raw: unknown, expectedId: string): strin
   if (raw['halted'] !== undefined && typeof raw['halted'] !== 'boolean') return 'halted must be a boolean'
   if (raw['reviewPolicy'] !== undefined && !isReviewPolicy(raw['reviewPolicy'])) return 'reviewPolicy is invalid'
   if (raw['escalated'] !== undefined && typeof raw['escalated'] !== 'boolean') return 'escalated must be a boolean'
+  if (!validLandCohorts(raw['landCohorts'])) {
+    return 'landCohorts must be an array of { commit: non-empty string, taskIds: non-empty string[] }'
+  }
   return 'record does not satisfy the durable team contract'
 }
 
@@ -1832,6 +1851,7 @@ function isTeamState(value: unknown, expectedId: string): value is TeamState {
     && (value['isolationInclude'] === undefined
       || (Array.isArray(value['isolationInclude'])
         && value['isolationInclude'].every(item => typeof item === 'string' && item.trim() !== '')))
+    && validLandCohorts(value['landCohorts'])
   if (!validShape) return false
 
   const members = value['members'] as TeamMember[]

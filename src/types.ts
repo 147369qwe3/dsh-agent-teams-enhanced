@@ -706,6 +706,22 @@ export interface EscalationResolution {
   after: false
 }
 
+/**
+ * One successful landing and exactly the tasks it stamped.
+ *
+ * Git history alone cannot answer "which completed tasks belonged to this
+ * merge", and wall-clock/sequence inference kept producing wrong classifications
+ * at ties and clock rollbacks. The land tool therefore records the stamped task
+ * ids together with the merge commit in the same durable write, giving the
+ * read-only classifier an unambiguous cohort identity.
+ */
+export interface LandCohort {
+  /** Merge commit recorded by agent_teams_land. */
+  commit: string
+  /** Task ids this merge stamped as landed. */
+  taskIds: string[]
+}
+
 /** The full durable team record. */
 export interface TeamState {
   escalationResolutions?: EscalationResolution[]
@@ -788,6 +804,13 @@ export interface TeamState {
    * existing copies. Missing means none.
    */
   isolationInclude?: string[]
+  /**
+   * Durable land cohorts, oldest first. Each entry pairs one successful land
+   * merge with the exact tasks it stamped, so `inspectLandState` can tell
+   * already-landed history from work that still needs to land without relying on
+   * timestamps or task-id ordering. Missing means none (older teams).
+   */
+  landCohorts?: LandCohort[]
 }
 
 /** Consult Envelope 版本。 */

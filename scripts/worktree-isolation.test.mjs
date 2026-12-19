@@ -9,10 +9,10 @@ import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { registerAgentTeamsTools } from '../lib/tools.js'
-import { createTeamDir, readTeam } from '../lib/state.js'
+import { createTeamDir, readTeam, writeTeam } from '../lib/state.js'
 import { hasValidQualityTaskFields } from '../lib/qg-guards.js'
 import { renderStatus } from '../lib/tools-profile.js'
-import { ensureWorktree, memberUsesWorktree, worktreeBranch, worktreePath, landMemberBranch, cleanupTeamWorktrees, normalizeWorktreeInclude, parseWorktreeInclude } from '../lib/worktree.js'
+import { ensureWorktree, memberUsesWorktree, worktreeBranch, worktreePath, landMemberBranch, inspectLandState, cleanupTeamWorktrees, normalizeWorktreeInclude, parseWorktreeInclude } from '../lib/worktree.js'
 
 const execFileAsync = promisify(execFile)
 const git = async (cwd, args) => (await execFileAsync('git', args, { cwd })).stdout.trim()
@@ -307,6 +307,40 @@ test('land tool marks tasks landed only after main-tree verification passes', as
   assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'landed work\n')
 })
 
+test('a member can land newly completed work after an earlier successful land despite tied or backdated updatedAt', async (t) => {
+  for (const updatedAtOffset of [0, -1]) {
+    await t.test(`updatedAt offset ${updatedAtOffset}`, async (t) => {
+      const { workspace, stateRoot, call } = await toolFixture(t)
+      const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+      await commitIn(path, 'file.txt', 'first landing\n')
+      const first = await call('agent_teams_land', { member: 'worker-a' })
+      assert.equal(first.landed_tasks, 1)
+
+      const team = await readTeam(stateRoot, 'wt-demo')
+      const landedAt = team.tasks[0].landedAt
+      // A task id is the stable cohort boundary. Its timestamps may tie or be
+      // backdated relative to the previous landing and must not block a new land.
+      const later = landedAt - 1
+      team.tasks.push({
+        id: 't2', subject: 'Complete later work', kind: 'implementation', status: 'completed', assignee: 'worker-a',
+        dependencies: [], createdAt: later, updatedAt: landedAt + updatedAtOffset,
+      })
+      await writeTeam(stateRoot, team)
+      await commitIn(path, 'later.txt', 'second landing\n')
+
+      const beforeSecondLand = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+      assert.equal(beforeSecondLand.state, 'NO_MERGE')
+      assert.deepEqual(beforeSecondLand.unstamped, ['t2'])
+      const second = await call('agent_teams_land', { member: 'worker-a' })
+      assert.equal(second.landed_tasks, 2)
+      assert.notEqual(second.commit, first.commit)
+      const afterSecondLand = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+      assert.equal(afterSecondLand.state, 'LANDED_CONFIRMED')
+      assert.equal((await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't2').landedCommit, second.commit)
+    })
+  }
+})
+
 test('land tool rolls the merge back when main-tree verification fails', async (t) => {
   // 成员自报通过但命令实际失败（rerun_checks 关着时交活放行）——落地重跑抓现行
   const { workspace, stateRoot, call } = await toolFixture(t, { verificationCmd: FAIL_CMD })
@@ -352,6 +386,39 @@ test('land refuses a member with no verification evidence and leaves HEAD unchan
   const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
   assert.equal(saved.landedAt, undefined)
   assert.equal(saved.landedCommit, undefined)
+})
+
+test('land refuses a member with no completed task and never writes an empty cohort (REV-1)', async (t) => {
+  // 复核 REV-1：验证证据来自他人持有的 verification（sourceTaskId 指向成员实现任务），
+  // 但成员自己的任务仍未 completed，故无可盖章任务。修复前会写入 taskIds: [] 的 cohort，
+  // 该记录被耐久读取器拒绝，团队状态从此永久不可读（LEDGER_UNREADABLE）。
+  const tasks = [
+    {
+      id: 't0', subject: 'Implement in progress', kind: 'implementation', status: 'in_progress', assignee: 'worker-a',
+      dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+    {
+      id: 't1', subject: 'Verify the thing', kind: 'verification', status: 'completed', assignee: 'worker-b',
+      acceptance: ['all checks pass'], verify: [OK_CMD],
+      acceptanceResults: [{ criterion: 'all checks pass', status: 'passed' }],
+      commandsRun: [{ command: OK_CMD, status: 'passed', exitCode: 0 }],
+      sourceTaskId: 't0', dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+  ]
+  const { workspace, stateRoot, call } = await toolFixture(t, { tasks, independent: true })
+  const before = await git(workspace, ['rev-parse', 'HEAD'])
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'work in progress\n')
+  // 合并前拒绝：不得把没有任何账目行的代码合进主线。
+  await assert.rejects(
+    call('agent_teams_land', { member: 'worker-a' }),
+    /land refused for worker-a[\s\S]*no completed task/u,
+  )
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), before)
+  // 关键断言：状态仍可读，且没有写入空 cohort。
+  const team = await readTeam(stateRoot, 'wt-demo')
+  assert.equal(team.landCohorts, undefined)
+  assert.equal(team.tasks.find((task) => task.id === 't0').landedCommit, undefined)
 })
 
 test('land refuses a verification task whose commandsRun is empty', async (t) => {
@@ -545,4 +612,154 @@ test('state validation accepts a boolean worktree flag and rejects other types',
     }),
   )
   await assert.rejects(readTeam(stateRoot, 'wt-state'), /invalid AgentTeams state/u)
+})
+
+test('inspectLandState classifies NO_MERGE before landing and LANDED_CONFIRMED after', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'landed work\n')
+  const before = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+  assert.equal(before.state, 'NO_MERGE')
+  const result = await call('agent_teams_land', { member: 'worker-a' })
+  const after = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+  assert.equal(after.state, 'LANDED_CONFIRMED')
+  assert.equal(after.landMerge, result.commit)
+  assert.deepEqual(after.unstamped, [])
+})
+
+test('land refuses to re-land an already landed member and keeps HEAD, stamps and branch', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'landed work\n')
+  const first = await call('agent_teams_land', { member: 'worker-a' })
+  assert.equal(first.landed_tasks, 1)
+  const headAfter = await git(workspace, ['rev-parse', 'HEAD'])
+  const stampBefore = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /already landed/u)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), headAfter)
+  const stampAfter = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  assert.equal(stampAfter.landedCommit, stampBefore.landedCommit)
+  assert.equal(stampAfter.landedAt, stampBefore.landedAt)
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]) !== '', true)
+})
+
+test('land refuses a merge that reached HEAD without a ledger stamp (MERGED_UNSTAMPED)', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'merged but unstamped\n')
+  // Simulate a crash between the Git merge and the ledger write: merge the branch
+  // directly, leaving no landedCommit stamped anywhere.
+  const merged = await landMemberBranch(workspace, stateRoot, 'wt-demo', 'worker-a')
+  assert.equal(merged.ok, true)
+  const headAfterMerge = await git(workspace, ['rev-parse', 'HEAD'])
+  const inspection = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+  assert.equal(inspection.state, 'MERGED_UNSTAMPED')
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /reconciliation required/u)
+  // No reset, no second merge, no automatic stamp.
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), headAfterMerge)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'merged but unstamped\n')
+  const saved = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't1')
+  assert.equal(saved.landedAt, undefined)
+  assert.equal(await git(workspace, ['branch', '--list', worktreeBranch('wt-demo', 'worker-a')]) !== '', true)
+})
+
+test('land refuses a partially stamped ledger (MERGED_PARTIAL) and writes no second stamp', async (t) => {
+  const tasks = [
+    {
+      id: 't1', subject: 'Verify', kind: 'verification', status: 'completed', assignee: 'worker-a',
+      acceptance: ['ok'], verify: [OK_CMD], acceptanceResults: [{ criterion: 'ok', status: 'passed' }],
+      commandsRun: [{ command: OK_CMD, status: 'passed', exitCode: 0 }],
+      dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+    {
+      id: 't2', subject: 'Implement', kind: 'implementation', status: 'completed', assignee: 'worker-a',
+      dependencies: [], createdAt: Date.now(), updatedAt: Date.now(),
+    },
+  ]
+  const { workspace, stateRoot, call } = await toolFixture(t, { tasks })
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'partial\n')
+  const merged = await landMemberBranch(workspace, stateRoot, 'wt-demo', 'worker-a')
+  assert.equal(merged.ok, true)
+  // Only one of the two completed tasks got stamped before the write was cut off.
+  const team = await readTeam(stateRoot, 'wt-demo')
+  const t1 = team.tasks.find((task) => task.id === 't1')
+  t1.landedAt = Date.now()
+  t1.landedCommit = merged.commit
+  await writeTeam(stateRoot, team)
+  const inspection = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+  assert.equal(inspection.state, 'MERGED_PARTIAL')
+  const headAfterMerge = await git(workspace, ['rev-parse', 'HEAD'])
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /reconciliation required/u)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), headAfterMerge)
+  const t2 = (await readTeam(stateRoot, 'wt-demo')).tasks.find((task) => task.id === 't2')
+  assert.equal(t2.landedAt, undefined)
+  assert.equal(t2.landedCommit, undefined)
+})
+
+test('a real partial write inside a recorded cohort stays MERGED_PARTIAL (cohort is the boundary, not id order)', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const path = await ensureWorktree(workspace, stateRoot, 'wt-demo', 'worker-a')
+  await commitIn(path, 'file.txt', 'first\n')
+  const first = await call('agent_teams_land', { member: 'worker-a' })
+  assert.equal(first.landed_tasks, 1)
+
+  // Simulate a crash mid-landing of a *second* cohort: t2 is added to the same
+  // recorded cohort but never stamped. The classifier must read the cohort
+  // membership (t2 belongs) and refuse, not compare task-id order.
+  const team = await readTeam(stateRoot, 'wt-demo')
+  team.tasks.push({
+    id: 't2', subject: 'Second batch', kind: 'implementation', status: 'completed', assignee: 'worker-a',
+    dependencies: [], createdAt: team.tasks[0].landedAt, updatedAt: team.tasks[0].landedAt,
+  })
+  team.landCohorts = team.landCohorts.map((cohort) => cohort.commit === first.commit
+    ? { ...cohort, taskIds: [...cohort.taskIds, 't2'] }
+    : cohort)
+  await writeTeam(stateRoot, team)
+
+  const inspection = await inspectLandState(
+    workspace, 'wt-demo', 'worker-a',
+    (await readTeam(stateRoot, 'wt-demo')).tasks,
+    (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [],
+  )
+  assert.equal(inspection.state, 'MERGED_PARTIAL')
+  assert.deepEqual(inspection.unstamped, ['t2'])
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /reconciliation required/u)
+})
+
+test('land refuses a ledger stamp HEAD does not contain (HEAD_DIVERGED) without resetting', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const headBefore = await git(workspace, ['rev-parse', 'HEAD'])
+  // Create a real commit on a side line, then move main back so that commit is a
+  // valid object HEAD no longer contains.
+  await commitIn(workspace, 'side.txt', 'side\n')
+  const sideCommit = await git(workspace, ['rev-parse', 'HEAD'])
+  await git(workspace, ['reset', '--hard', headBefore])
+  const team = await readTeam(stateRoot, 'wt-demo')
+  const t1 = team.tasks.find((task) => task.id === 't1')
+  t1.landedAt = Date.now()
+  t1.landedCommit = sideCommit
+  await writeTeam(stateRoot, team)
+  const inspection = await inspectLandState(workspace, 'wt-demo', 'worker-a', (await readTeam(stateRoot, 'wt-demo')).tasks, (await readTeam(stateRoot, 'wt-demo')).landCohorts ?? [])
+  assert.equal(inspection.state, 'HEAD_DIVERGED')
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /reconciliation required/u)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), headBefore)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
+})
+
+test('land_status reports LEDGER_UNREADABLE and land fails closed on corrupt state', async (t) => {
+  const { workspace, stateRoot, call } = await toolFixture(t)
+  const headBefore = await git(workspace, ['rev-parse', 'HEAD'])
+  const saved = await readTeam(stateRoot, 'wt-demo')
+  // Corrupt the ledger with a value the state validator rejects.
+  await writeFile(join(stateRoot, 'wt-demo', 'team.json'), JSON.stringify({
+    ...saved,
+    members: saved.members.map((member) => ({ ...member, worktree: 'no' })),
+  }))
+  const status = await call('agent_teams_land_status', { member: 'worker-a' })
+  assert.equal(status.state, 'LEDGER_UNREADABLE')
+  assert.match(status.report, /LEDGER_UNREADABLE/u)
+  await assert.rejects(call('agent_teams_land', { member: 'worker-a' }), /invalid AgentTeams state/u)
+  assert.equal(await git(workspace, ['rev-parse', 'HEAD']), headBefore)
+  assert.equal(await readFile(join(workspace, 'file.txt'), 'utf8'), 'base\n')
 })

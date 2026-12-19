@@ -1,3 +1,16 @@
+/**
+ * 阶段四②：零信任验收重跑（学 goal-loop 的门控自检，只搬这一个机制）。
+ * 团队开启 rerun_checks 后，verification 任务交活时插件自己在工作区
+ * 重跑 commandsRun，实际结果与成员自报对不上即打回。默认关闭，行为不变。
+ *
+ * The commands do not have to run at the workspace root: `rerun_cwd` (team
+ * default, per-task override) names a workspace-relative directory such as a
+ * monorepo package. The directory is resolved against whichever base the stage
+ * is bound to (the shared workspace, or the member worktree before landing) and
+ * must stay inside it — a symlink that escapes the base is refused rather than
+ * silently reading files outside the team's tree.
+ */
+import { spawn } from 'node:child_process';
 export interface RerunClaim {
     command: string;
     status: 'passed' | 'failed';
@@ -45,6 +58,14 @@ export declare function resolveRerunCwd(baseDir: string, base: RerunBase, raw: s
 /** A failed tree cleanup must stop the caller before another command can run. */
 export declare class RerunCleanupError extends Error {
 }
+/** @internal Test-only process hooks keep timeout cleanup failures deterministic. */
+export interface RerunRuntime {
+    platform: NodeJS.Platform;
+    spawn: typeof spawn;
+    kill: typeof process.kill;
+    commandTimeoutMs?: number;
+    cleanupTimeoutMs?: number;
+}
 /**
  * Clamp a caller-supplied per-command budget. Slow but honest checks (a full
  * `node --test` spawns a verifier per negative case and can legitimately take
@@ -53,4 +74,4 @@ export declare class RerunCleanupError extends Error {
  */
 export declare function resolveRerunTimeout(timeoutMs: number | undefined): number;
 /** Re-run every claimed command sequentially in `cwd` (resolved by {@link resolveRerunCwd}). */
-export declare function rerunCommands(cwd: string, claims: readonly RerunClaim[], timeoutMs?: number): Promise<RerunOutcome[]>;
+export declare function rerunCommands(cwd: string, claims: readonly RerunClaim[], timeoutMs?: number, runtime?: RerunRuntime): Promise<RerunOutcome[]>;

@@ -12,6 +12,8 @@ import { MAX_EXPANDED_ARTIFACTS } from '../lib/artifacts.js'
 import { canDeclareDelivery } from '../lib/quality-gates.js'
 import { startVerdictBinding } from '../lib/tools-guards.js'
 import { registerClaimTaskTool } from '../lib/tool-claim-task.js'
+import { installTeamScheduler } from '../lib/scheduler.js'
+import { describeStalls } from '../lib/stall-report.js'
 import { registerUpdateTaskTool } from '../lib/tool-update-task.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -246,14 +248,14 @@ const inheritedPaths = ['lib/client/activity-monitor.js', 'lib/types/qg-findings
 const reqTools = createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))
 const { createScope } = await import(pathToFileURL(reqTools.resolve('@deepseek-ai/dsh-scope')).href)
 
-async function inheritedRuntime() {
+async function inheritedRuntime(reviewPatch = {}) {
   const workspace = await mkdtemp(join(tmpdir(), 'inherited-binding-')), root = join(workspace, '.agent-teams'), host = new Context()
   const prompt = host.plugin(SystemPrompt, { includeHarnessIdentity: false }); await prompt.await()
   const tools = host.plugin(ToolRuntime, { mode: 'native' }); await tools.await()
   for (const path of ['a.js', ...inheritedPaths]) { await mkdir(dirname(join(workspace, path)), { recursive: true }); await writeFile(join(workspace, path), 'export const fixture = 1\n') }
   const write = { id: 'i', subject: 'write', kind: 'implementation', status: 'completed', dependencies: [], assignee: 'writer', writeAuthors: ['writer'], writeAuthorsComplete: true, attempt: 1, createdAt: 1, updatedAt: 2, objective: 'write', acceptance: ['done'], verify: ['node --check a.js'], acceptanceResults: [{ criterion: 'done', status: 'passed' }], commandsRun: [{ command: 'node --check a.js', status: 'passed', exitCode: 0 }], inScope: ['a.js'], changedPaths: ['a.js'] }
   const repair = { ...write, id: 'p', kind: 'repair', sourceTaskId: 'i', dependencies: ['i'], createdAt: 3, updatedAt: 4, scopeSyntax: 'exact-v1', inScope: ['a.js', ...inheritedPaths] }
-  const review = { id: 'r', subject: 'review inherited artifacts', kind: 'review', status: 'pending', dependencies: ['p'], reviewedTaskId: 'p', assignee: 'checker', attempt: 0, createdAt: 5, updatedAt: 5, objective: 'Review full explicit scope', acceptance: ['good'], strictBinding: true, scopeSyntax: 'exact-v1', inScope: ['a.js', ...inheritedPaths] }
+  const review = { id: 'r', subject: 'review inherited artifacts', kind: 'review', status: 'pending', dependencies: ['p'], reviewedTaskId: 'p', assignee: 'checker', attempt: 0, createdAt: 5, updatedAt: 5, objective: 'Review full explicit scope', acceptance: ['good'], strictBinding: true, scopeSyntax: 'exact-v1', inScope: ['a.js', ...inheritedPaths], ...reviewPatch }
   await createTeamDir(root, { id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 1, taskSeq: 3, members: [{ id: 'checker', name: 'checker', status: 'idle', joinedAt: 1 }, { id: 'writer', name: 'writer', status: 'idle', joinedAt: 1 }], tasks: [write, repair, review] })
   let owner; const checker = { id: 'checker', session: { header: { cwd: workspace, version: 4, seedLength: 0 }, append() {}, requestHeader() { return { config: { provider: 'fake', model: 'fake' } } } } }
   const plugin = host.plugin({ inject: ['tools'], apply(ctx) { owner = ctx; const view = { tools: ctx.tools, effect: setup => ctx.effect(setup), on: () => () => {}, agents: { get: id => id === checker.id ? checker : undefined, list: () => [] }, logger: { debug() {}, warn() {} } }; const env = { ctx: view, config: { stateDir: '.agent-teams', profiles: {}, toolPolicies: {} }, scheduler: { kickTeam: async () => {} } }; registerClaimTaskTool(env); registerUpdateTaskTool(env) } }); await plugin.await()
@@ -295,4 +297,66 @@ test('explicit scope preserves no sibling inference and refuses exclusions, glob
   await mkdir(join(f.workspace, 'many')); for (let i = 0; i < MAX_EXPANDED_ARTIFACTS + 1; i++) await writeFile(join(f.workspace, 'many', `${i}.js`), 'x')
     assert.throws(() => startVerdictBinding(f.workspace, team, { ...review, inScope: ['many/'] }), /completely captured/)
   } finally { await f.close() }
+})
+
+// A scheduler dispatch that cannot build a capability used to vanish into a log
+// line: the task stayed pending and the captain saw an idle member. The refusal
+// is now a durable member record that status/stall can name. This drives the
+// scheduler's own recorder, the same one kickMember's catch calls.
+test('scheduler dispatch refusal is recorded durably and reported as a stall', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dispatch-refusal-'))
+  const root = join(workspace, '.agent-teams')
+  try {
+    await createTeamDir(root, {
+      id: 'd', name: 'd', captainSessionId: 'captain', createdAt: 0, taskSeq: 1,
+      members: [{ id: 's1', name: 'w', status: 'idle', joinedAt: 1 }],
+      tasks: [{ id: 't1', subject: 't1', status: 'pending', dependencies: [], attempt: 0, assignee: 'w', createdAt: 0, updatedAt: 0 }],
+    })
+    const scheduler = installTeamScheduler({ logger: { warn() {}, debug() {} }, on: () => () => {} }, { stateDir: '.agent-teams' })
+    await scheduler.recordDispatchFailure(root, 'd', 'w', new Error('verdict scope cannot be completely captured before claim: scripts/git-artifacts.mjs'))
+    const team = await readTeam(root, 'd')
+    const member = team.members.find(candidate => candidate.name === 'w')
+    assert.ok(member.lastDispatchFailure, 'the refusal must be persisted on the member row')
+    assert.equal(typeof member.lastDispatchFailure.at, 'number')
+    assert.match(member.lastDispatchFailure.reason, /completely captured[^]*git-artifacts\.mjs/u)
+    const stall = describeStalls(team)
+    assert.equal(stall.stalled, true)
+    assert.equal(stall.diagnostics[0].kind, 'stalled')
+    assert.match(stall.diagnostics[0].reason, /could not be dispatched/u)
+    assert.match(stall.diagnostics[0].reason, /git-artifacts\.mjs/u)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+// A member claiming its own task can be refused where a scheduler dispatch is:
+// a verdict whose scope cannot be bound. The rejection must reach the caller AND
+// leave the same durable member record, or the captain cannot tell the failed
+// claim from a normal dependency wait.
+test('member self-claim refusal is recorded durably and stays discoverable', async () => {
+  const f = await inheritedRuntime({ inScope: ['a.js', 'lib/**'] })
+  try {
+    let claim
+    try {
+      claim = await f.call('claim_task', { task_id: 'r' })
+    } catch (error) {
+      claim = { isError: true, error: String(error) }
+    }
+    assert.equal(claim.isError, true, JSON.stringify(claim))
+    assert.match(JSON.stringify(claim), /verdict scope invalid/u)
+    const team = await f.read()
+    const checker = team.members.find(candidate => candidate.name === 'checker')
+    assert.ok(checker.lastDispatchFailure, 'the refused claim must be recorded on the member row')
+    assert.match(checker.lastDispatchFailure.reason, /verdict scope invalid: lib\/\*\*/u)
+    // The valid claim behaviour is unchanged: the task is still pending and no
+    // attempt was opened by the refused claim.
+    assert.equal(team.tasks[2].status, 'pending')
+    assert.equal(team.tasks[2].attemptId, undefined)
+    const stall = describeStalls(team)
+    assert.equal(stall.stalled, true)
+    assert.match(stall.diagnostics[0].reason, /could not be dispatched/u)
+    assert.match(stall.diagnostics[0].reason, /verdict scope invalid: lib\/\*\*/u)
+  } finally {
+    await f.close()
+  }
 })

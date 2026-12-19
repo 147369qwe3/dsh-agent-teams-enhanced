@@ -17,6 +17,21 @@ export declare function preflightStateRootOf(exec: ToolRunContext, config: Tools
 /** Process-local lock key scoped by workspace state root and team id. */
 export declare function teamLockKey(stateRoot: string, teamId: string): string;
 /**
+ * Record a refused dispatch/claim on the member row.
+ *
+ * The scheduler path and a member's own claim both fail in the same places — a
+ * write scope that cannot be snapshotted, or a verdict whose scope cannot be
+ * bound — and both must leave the same durable trace, or `agent_teams_status`
+ * shows an idle member beside a pending task with no reason. One helper keeps
+ * the shape and the truncation identical across both callers.
+ *
+ * @param team - fresh team state, mutated in place (caller persists it).
+ * @param memberName - the member whose dispatch/claim was refused.
+ * @param error - the thrown refusal.
+ * @returns the stored reason, or `undefined` when no active member matched.
+ */
+export declare function recordMemberDispatchFailure(team: TeamState, memberName: string, error: unknown): string | undefined;
+/**
  * Bind a closing verdict to the revision it judged, using the snapshot taken
  * when its attempt started (if any) to notice that the workspace changed while
  * the gate was being formed. A verdict that ran over a moving workspace binds

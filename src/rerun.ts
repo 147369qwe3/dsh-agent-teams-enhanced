@@ -98,7 +98,22 @@ export function resolveRerunCwd(
 /** A failed tree cleanup must stop the caller before another command can run. */
 export class RerunCleanupError extends Error {}
 
-function runOnce(cwd: string, command: string, timeoutMs: number): Promise<number | null> {
+/** @internal Test-only process hooks keep timeout cleanup failures deterministic. */
+export interface RerunRuntime {
+  platform: NodeJS.Platform
+  spawn: typeof spawn
+  kill: typeof process.kill
+  commandTimeoutMs?: number
+  cleanupTimeoutMs?: number
+}
+
+const defaultRerunRuntime: RerunRuntime = {
+  platform: process.platform,
+  spawn,
+  kill: process.kill.bind(process),
+}
+
+function runOnce(cwd: string, command: string, timeoutMs: number, runtime: RerunRuntime): Promise<number | null> {
   return new Promise((resolve, reject) => {
     let settled = false
     let cleaning = false
@@ -111,7 +126,7 @@ function runOnce(cwd: string, command: string, timeoutMs: number): Promise<numbe
     }
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(command, { shell: true, cwd, windowsHide: true, stdio: 'ignore', detached: process.platform !== 'win32' })
+      child = runtime.spawn(command, { shell: true, cwd, windowsHide: true, stdio: 'ignore', detached: runtime.platform !== 'win32' })
     } catch {
       resolve(null)
       return
@@ -122,10 +137,11 @@ function runOnce(cwd: string, command: string, timeoutMs: number): Promise<numbe
       void (async () => {
         try {
           if (child.pid === undefined) throw new Error('the command has no process id')
-          if (process.platform === 'win32') {
+          const cleanupTimeoutMs = runtime.cleanupTimeoutMs ?? 5_000
+          if (runtime.platform === 'win32') {
             await new Promise<void>((done, fail) => {
-              const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-              const limit = setTimeout(() => { killer.kill(); fail(new Error('taskkill did not finish')) }, 5_000)
+              const killer = runtime.spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+              const limit = setTimeout(() => { killer.kill(); fail(new Error('taskkill did not finish')) }, cleanupTimeoutMs)
               killer.once('error', error => { clearTimeout(limit); fail(error) })
               killer.once('close', code => {
                 clearTimeout(limit)
@@ -135,11 +151,11 @@ function runOnce(cwd: string, command: string, timeoutMs: number): Promise<numbe
             })
           } else {
             // The shell and descendants share a fresh process group.
-            process.kill(-child.pid, 'SIGKILL')
+            runtime.kill(-child.pid!, 'SIGKILL')
           }
           await new Promise<void>((done, fail) => {
             if (child.exitCode !== null || child.signalCode !== null) { done(); return }
-            const limit = setTimeout(() => fail(new Error('command did not exit after tree cleanup')), 5_000)
+            const limit = setTimeout(() => fail(new Error('command did not exit after tree cleanup')), cleanupTimeoutMs)
             child.once('close', () => { clearTimeout(limit); done() })
           })
           settled = true
@@ -168,11 +184,16 @@ export function resolveRerunTimeout(timeoutMs: number | undefined): number {
 }
 
 /** Re-run every claimed command sequentially in `cwd` (resolved by {@link resolveRerunCwd}). */
-export async function rerunCommands(cwd: string, claims: readonly RerunClaim[], timeoutMs?: number): Promise<RerunOutcome[]> {
-  const budget = resolveRerunTimeout(timeoutMs)
+export async function rerunCommands(
+  cwd: string,
+  claims: readonly RerunClaim[],
+  timeoutMs?: number,
+  runtime: RerunRuntime = defaultRerunRuntime,
+): Promise<RerunOutcome[]> {
+  const budget = runtime.commandTimeoutMs ?? resolveRerunTimeout(timeoutMs)
   const outcomes: RerunOutcome[] = []
   for (const claim of claims) {
-    const actual = await runOnce(cwd, claim.command, budget)
+    const actual = await runOnce(cwd, claim.command, budget, runtime)
     const ok = actual !== null && (
       Number.isSafeInteger(claim.exitCode)
         ? actual === claim.exitCode
