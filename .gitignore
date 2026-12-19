@@ -7,3 +7,7 @@ node_modules/
 /artifacts/harness-0.2.1-rc.1/
 
 *.log
+
+# Local diagnosis evidence produced by closeout sessions.
+/reports/
+/t1b-artifacts/

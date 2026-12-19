@@ -1,11 +1,12 @@
 # worktree 隔离落地设计（阶段三①设计，阶段四①已实施）
 
-状态：**已实施**（阶段四①，测试 scripts/worktree-isolation.test.mjs 21 项）。
+状态：**已实施**（阶段四①，测试 scripts/worktree-isolation.test.mjs 37 项）。
 实施与设计的差异：
 1. 副本默认对**所有新派成员**开启；成员可用 `worktree:false` 显式留在共享主工作区
    （见差异 5，替代设计里"按工具策略判定只读成员"的自动方案）。
-2. 落地验收失败时**回滚合并**（主树合并前已验证干净，reset --hard ORIG_HEAD 无损），
-   比设计更严格地满足"通过才算落地"。
+2. 落地验收失败时**回滚合并**：`rollbackLand` 仅在 HEAD 仍等于本次合并提交、且主树干净时
+   执行 `git reset --hard <落地前 beforeHead>`（见 `src/worktree.ts`），不是 `ORIG_HEAD`；
+   任何前提不满足都拒绝回滚，留给人工检查。比设计更严格地满足"通过才算落地"。
 3. 状态目录（.agent-teams）必须被 gitignore，否则干净树检查会被状态文件本身挡下；
    测试与真实用法均如此配置。
 4. 下游副本刷新靠协议提示队长转告成员手动 merge，不做自动刷新（与设计一致）。
@@ -89,6 +90,37 @@ worktree 的思路：给每个写成员一份**独立的 git 工作副本**，�
 - 不做自动合并/自动 rebase（冲突必须人来裁决）。
 - 不改 UI、不做效率优化。
 - 不动 goal-loop。
+
+### 4.6 落地中断的对账（只读分类 + 合并前失败即停）
+
+Git 合并与账本落章是两步写。合并成功但账本写未确认时，**不能只看 HEAD 就断言"已落地"或
+"未落地"**：HEAD 有合并提交、账本却没章（中断窗口），或账本指向 HEAD 已不含的提交，都是
+真实会出现的状态。为此新增两个只读事实源与一条策略：
+
+- `inspectLandState(workspace, teamId, memberName, tasks, cohorts)`（`src/worktree.ts`，零写入）：
+  读 `git rev-parse HEAD`、`git log` 找本团队本成员的落章提交、`git merge-base --is-ancestor`
+  判祖先，返回 `{ state, head, landMerge?, stamped[], unstamped[], detail }`。归属判定只按
+  落盘时记录的 cohort（`{ commit, taskIds }`，与落章写在同一次团队状态写入里），不读
+  `landedAt`/`updatedAt` 墙钟，也不按任务号顺序推断边界。
+- `agent_teams_land_status`（captain 权限，零写入）：调用上面的分类器并渲染指引，不取锁、不落盘。
+- 状态模型（按优先级判定）：
+
+| 状态 | 判定 | 含义 | 操作员该做什么 |
+|---|---|---|---|
+| `NO_MERGE` | 无落章提交，且无任何 landedCommit 章 | 从未合并（或已回滚） | 修好分支后按正常流程 land |
+| `LANDED_CONFIRMED` | 所有 completed 任务的 landedCommit 都是 HEAD 祖先（或等于落章提交） | 合并与账本一致 | 视为已落地；`agent_teams_land` 拒绝再次合并（幂等） |
+| `MERGED_UNSTAMPED` / `MERGED_PARTIAL` | HEAD 有落章提交，但 completed 任务全部无章 / 该 merge 的 cohort 内只有部分有章；该 merge 无 cohort 记录也按 `MERGED_PARTIAL`（fail closed） | 中断窗口 | 停止：不得 reset/重合并/自动补章；人工 `git show`、`git status --short` 核对 |
+| `HEAD_DIVERGED` | 某些 landedCommit 不是 HEAD 祖先 | 账本与 HEAD 矛盾 | 停止：不得 reset/stash/checkout；人工 `git reflog` + 账本核对 |
+| `LEDGER_UNREADABLE` | `readTeam` 抛错/校验失败 | 无法判定 | 只读报告；禁止 land/对账；先修团队状态 |
+
+- `agent_teams_land` 在 `landMemberBranch` **之前**先分类：`LANDED_CONFIRMED` 直接拒绝
+  （报 already landed，不产生第二次合并）；`MERGED_UNSTAMPED`/`MERGED_PARTIAL`/`HEAD_DIVERGED`
+  直接拒绝（报 reconciliation required，不动 Git）；只有 `NO_MERGE` 走原落地流程。
+  账本不可读在读取阶段（`requireFreshCaptainTeam`）就失败即停，不会进入合并。
+
+永不做的清单：① 只凭 HEAD 推断已/未落地；② 对账时执行 `reset --hard` / `merge --abort` /
+`stash` / `checkout` / `commit` / `merge`；③ 自动写 `landedAt`/`landedCommit`；④ 删除成员分支；
+⑤ 在 MERGED 不确定态再次 land；⑥ 触碰与本次落地无关的工作区改动。
 
 ## 5. 实施验收标准（将来动手时逐条过）
 

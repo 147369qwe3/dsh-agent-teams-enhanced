@@ -1,56 +1,60 @@
-# 工作交接
-
 ## 目标
 
-修掉 AgentTeams 质量门禁两处会卡死流程的缺陷：验证任务因自己声明的 write-style `outOfScope` 被拒绝派发；终态死链上从未开工的 review/verification 永久 pending、锁住 `edit_plan`。代码已落地并推送，剩下的是「重启宿主后按真机核对」。
+让已合并、已升到 `.28`、已推送的 AgentTeams 增强插件真正被运行中的 DSH 加载并核对；质量门禁欠账是另一条可选线，本轮没动。
 
 ## 现在到哪了
 
-- 代码、回归、文档、构建、候选包同步、提交与推送全部完成：`5b32cf2`（修复）、`efcb1e8`（`PROGRESS.md`）。工作区干净，候选包 297 文件 `byte-identical`。
-- 关键落点：`src/tools-guards.ts:55-84`、`src/qg-review-chain.ts:313`、`src/tool-update-task.ts:277-311`；新回归 `scripts/quality-gates-orphan-convergence.test.mjs`（7 例）。
-- 明细与决策已在 `PROGRESS.md` 与两个 commit 里，这里不复述。
-- 卡点：宿主重启这一步必须由使用者做；重启前所有「真机派发」结论都是未验证。
+- 代码已 ff-only 合并 `aea78af`，版本升到 `0.1.30-enhanced.28`，HEAD 与 `origin/main` 都是 `8d09b97`；已推送。
+- 构建与候选已对齐：候选目录 298 文件 `--check` byte-identical；`agent_teams_doctor`（读磁盘）报 `versionMatch: true`、`buildCommit: 8d09b97`。
+- 运行中的 DSH 在最终同步后没有重启；按启动时间推断仍加载旧 `.27` 字节（未验证它当前具体报哪个 build），页面/状态可能仍是旧代码。
+- 工作区只剩两个构建标识文件 dirty：`lib/git-artifact-stamp.json`、`lib/source-commit.txt`；其它干净。
+- 质量门禁欠账未清：`.26` 发布说明记录 14 条交付阻断；Case A「claim 成功、verdict 绑定字段未验证」仍在 `docs/followup-2026-12-17-upstream-contract-fixes.md` 里。本轮没改。
 
 ## 试过什么
 
-- 让旧的 running 团队直接改成员模型 → 被拒（`a running team only permits update_task edits to pending, never-started tasks`）→ 改为「移除同名成员→用新路由重建→`reassign_task` 交回任务」才成功；下次改成员模型照这个走，别指望 `edit_plan`。
-- 用 `amend_task` 传空数组清空 `outOfScope` → 静默没生效（只改了 objective/acceptance/verify）→ 换成非空且与被判定产物不相交的路径（本次用了 `reports/`）才真的改掉；清空列表别用空数组。
-- 想用 t2 自己那条 write-style `outOfScope` 当「修复后能派发」的活证据 → 宿主加载的仍是修复前的插件（`0.1.30-enhanced.27`，2026-12-17 构建），派发时直接报 `verdict scope excluded or conflicting: src/tools-guards.ts` → 放弃真机证明，改契约让它能开工，真机证据留到重启后；这条失败本身就是缺陷复现，值得记住。
-- 在 PowerShell 里 `pnpm verify | Select-Object` 看退出码 → 偶发假 `EXIT=1`（管道截断）→ 落盘复跑才准；以后验退出码先写日志再判。
-- 派发失败时以为任务在跑 → 实际成员行上记着 `dispatch refused: ...`，任务仍是 pending → 以后先看成员行的 `dispatch` 字段，别数 attempt。
+- 只同步候选目录 + 刷新页面，不重启 DSH → 宿主进程仍跑启动时加载的旧字节；刷新只换 UI。结论：必须重启。
+- 用版本号判断新旧 → `.27` 同时对应 `4b90d41` 和 `aea78af` 两次不同构建；版本号分不清。结论：看 `buildCommit`/stamp，`.28` 只是给合并后构建贴的标签。
+- 用 `agent_teams_doctor` 判断运行中代码 → 它读磁盘副本的 stamp；同步完立即跑会报新版本，但进程里仍是旧 JS。结论：重启后再用 `status`/`doctor` 交叉核对。
+- 把 `builtAt`、同步文件数写死在 release note → 每次 amend/rebuild 都过期，改了三次；最后改成「以 stamp 为准」。结论：不要再把会变的构建数字写死。
+- 提交后再提交两个构建标识文件来「清干净」→ 会让 HEAD 前进而 stamp 仍指旧提交，哈希再次错位。结论：保留 dirty 是正常的，不要为干净而提交。
+- 后台跑 `pnpm verify` 看首个 exit code 1 就判失败 → 是 PowerShell 把 pnpm 的 stderr 警告当错误；干净重跑 exit 0。结论：看末尾 `all checks passed` 和最终状态。
+- 在主线仓库找 `aea78af` → 对象库没有，它只在 `D:\codex-dsh-teams`；fetch 后 ff-only 合并成功。结论：已合入，不要重复 merge/cherry-pick。
+- 把 `claim_task` 成功当成 verdict 已绑定 → 返回里没有 `verdictStartScope` 字段；只能记「claim 成功、绑定未验证」。结论：要独立 reviewer 再取证，别宣称质量门通过。
 
 ## 关键决策
 
-- 自动收敛同时覆盖 review 与 verification（使用者明确要求「评审和验证一起处理，不要只做评审」），不是只做 review。
-- 扫描挂在 `update_task` 终态更新与自动跟随后、`writeTeam` 之前，一次写入；只取消 pending、attempt 0、非 reassigning，且判定/核验链已被终态事实判死的任务；不碰运行中/已尝试/修复待做或已完成/上游仍运行；不自动改下游依赖。
-- 继承路径只按 `inScope` 校验，任务自身 `inScope`/`outOfScope` 冲突照旧拒绝；不动既有的冲突拒绝语义。
-- 团队结束即归档（`.agent-teams\archive\verdict-gate-fixes\`），不为了补一条账本边重开。
+- 升 `.28` 而不是继续叫 `.27`：两次构建同版本无法区分；`.28` 只给 `aea78af` 合并后的构建贴标签，代码行为不变。
+- 从 Codex 克隆 `D:\codex-dsh-teams` fetch 后 ff-only 合并，不 cherry-pick/rebase：保留原提交 `aea78af`，历史线性且无冲突。
+- 先构建、再提交、再重建、再同步；不把提交后的两个构建标识文件再提交：避免 stamp 指向旧 HEAD。
+- release note 不锁 `builtAt`/文件数，指向 `lib/git-artifact-stamp.json`：构建会重写这些值，写死必过期。
+- 只推提交，不打 tag、不发布 npm：这是 `private: true` 的本地增强 fork；用户只授权了 push。
 
 ## 证据与数字
 
-- `pnpm ship` exit 0：`pnpm build` + `pnpm verify` + `sync-candidate`（297 文件）；`sync-candidate --check` 输出 `byte-identical`。
-- `pnpm verify:quality-gates`：190 测试 / 187 通过 / 3 跳过 / 0 失败；新回归 7/7；既有范围测试 22/22。
-- 独立验证者把 HEAD 的旧 `lib` 解包到临时目录跑同样用例，两缺陷都复现（抛 `excluded or conflicting`、claim 被拒、孤儿仍 pending），说明测试不是贴着新代码写的。
-- 取证包 `[evt 4166]` 记录的运行期限制、`[evt 3942]` 的「不属于任何活动团队」都是过程噪音，不是遗留缺陷。
-- 构建时间戳与提交：HEAD 为 `efcb1e8`；`lib/source-commit.txt` 随构建更新，重启后应以 `agent_teams_doctor` 输出为准。
+- `git ls-remote origin refs/heads/main` = `8d09b973689ce8544c552ac17068baf3ca7189d4`；push 输出 `efcb1e8..8d09b97 main -> main`；本地 `git status -sb` 无 ahead/behind。
+- HEAD `8d09b97`；stamp：`version 0.1.30-enhanced.28`、`builtAt 2026-12-18T15:22:53.233Z`、`source 1ffc27...`、`output d68e0d...`；`lib/source-commit.txt` = `8d09b97...`。
+- 候选同步 298 文件，`--check` 报 `matches 0.1.30-enhanced.28 (byte-identical)`；`agent_teams_doctor` 报 `versionMatch: true`、`buildCommit: 8d09b97`、state dir readable、0 teams。
+- 全量 `pnpm verify` 在 `1551aa3` 上 exit 0、`all checks passed`；最终 `8d09b97` 只改发布说明、源码摘要未变，补跑 `verify:git-artifact`、`verify:readme`、`verify:release`、`test:build-identity`、`verify:doctor` 全过；没有在 `8d09b97` 上重跑全量。
+- 取证包 `session-0ab2bfbb-c679-486d-bd68-de200dd5cf4f` 的「最后请求」是「那就推送吧…」，与最后一句一致；它的「未完成」段多是合并前/Case A 的旧状态，已被后续提交覆盖，别照抄。
 
 ## 你的偏好
 
-- 中文大白话，结论前置；不复述规则、不贴大段代码或测试输出。
-- 改动类任务会要求「先只读核查，再出计划」；计划阶段停在暂存、由你在 Web 上批准，我不在计划那一轮自己批。
-- 独立审查要只读取证、不改文件，逐条带文件行号或报告字段。
-- 大段纯文字吞吐交给免费模型（`tools\fish.mjs`，sensenova），不要在主对话硬读。
-- 中文写作按 `humanizer-zh`：保留事实与确定程度，只在要求时写回，只改散文正文。
-- 不为了稳就上付费模型；先把指令写对。
-- 任务量大时你自己看着决定要不要组队，不必每次都问。
+- 中文、大白话、先结论；不要长报告、术语堆砌。
+- 简单问题直接答；说「不用深入」就停，不要扩大调查。
+- 改动前先分析；不确定就问，一题一问；能自己判断就别反复确认。
+- 不要自动开团；要组队先说清能力、人数和理由，文件所有权切干净。
+- 长任务写 `PROGRESS.md`/`HANDOFF.md`；整份覆盖，不建时间戳副本。
+- 已授权的事不重复确认；但 push/发布这类远端动作，要用户明确说「推」再做。
+- 升版本要同步所有活引用；旧版本只留在历史文档、旧发布说明和测试里。
+- 交付分清「验证过」和「未验证」，不要把没跑的说成通过。
 
 ## 下一步
 
-1. **重启 DSH**，然后跑 `agent_teams_doctor`：看到 `buildCommit` 与 `gitCommit` 都不为 `unknown` 且与 `efcb1e8` 一致，算成；若 `buildCommit` 为空说明宿主没加载新字节，先查 `node scripts/sync-candidate.mjs --check`。
-2. 真机验缺陷一：建一条 verification 任务，`outOfScope` 写成覆盖被验证实现改过的目录（例如 `src/`），派发时应能领取 attempt；报 `verdict scope excluded or conflicting` 就是没生效。
-3. 真机验缺陷二：造一个失败的 implementation，其后的 pending review 与 verification 应自动变 `cancelled`，出现一条队长通知，`edit_plan` 随后能改下游依赖；注意事件本身可能看不见（下条）。
-4. 可选清理：`src/tools-guards.ts:66` 在无 `outOfScope` 时恒假的分支可删；`agent-teams/task-updated` 不在本机 `KNOWN_SESSION_EVENT_TYPES`（`lib/events.js:35` 会静默丢弃），要么接受「靠持久化+通知可见」，要么改类型；两件都**未验证**影响面。
-5. 若使用者要求继续扩展：自动收敛目前只覆盖 `update_task` 终态路径，成员运行错误回调、consult 拒绝、`stop` 路径要再补一轮，改动点是 `src/qg-review-chain.ts` 的调用方，不是扫描函数本身。
+- 先确认用户是否已重启；没重启就请用户重启。然后跑 `agent_teams_doctor`，确认 `version 0.1.30-enhanced.28`、`buildCommit 8d09b97`；再跑 `agent_teams_status` 看 `Build:` 行，两处一致才算加载成功。
+- 跑 `git status -sb` 和 `git ls-remote origin refs/heads/main`：两边都应是 `8d09b97`，工作区只允许两个构建标识文件 dirty；若用户问 CI，去 GitHub Actions 看（未验证），不要用本地全量 verify 代替。
+- 不要提交 `lib/git-artifact-stamp.json` / `lib/source-commit.txt`；它们记录的是 `8d09b97` 的构建。要清工作树先问用户，且提交后必须再 build 一次。
+- 若用户要接质量门禁线：先读 `docs/followup-2026-12-17-upstream-contract-fixes.md` 和 `release-notes/v0.1.30-enhanced.26.md` 的「已知边界」，复算 14 条交付阻断；先别改代码、别开团。
+- 不要重跑 fetch/merge、不要重新升版；这些已落地。新需求再开新线。
 
 ## 起手命令
 
