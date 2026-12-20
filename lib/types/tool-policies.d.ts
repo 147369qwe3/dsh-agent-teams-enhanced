@@ -8,10 +8,12 @@
  * invent one at runtime.
  *
  * One pure resolver turns the selection into the immutable effective filter
- * that is persisted on the member (`toolPolicy` + `toolFilter`) and handed to
- * the existing `startContinuable({ toolFilter })` seam, which hides the named
- * tools from the child's schemas and rejects their execution. This is tool
- * visibility / invocation policy for global tools, not an OS sandbox.
+ * that is persisted on the member (`toolPolicy` + `toolFilter`). The host's
+ * `tools.restrict()` seam hides the named global tools from the child's
+ * schemas; an additional scoped `tools.guard()` enforces the same filter for
+ * tools registered on the member's own layer, which the host deliberately
+ * leaves outside `tools.restrict()`. This is a tool visibility / invocation
+ * policy for model tools, not an OS sandbox.
  *
  * Invariants (issue #59):
  * 1. the captain-only deny list always applies and cannot be undone by a
@@ -44,6 +46,15 @@ export interface MemberToolFilter {
     allow?: string[];
     /** Removed global tools; never empty (the captain-only deny list is always included). */
     deny: string[];
+}
+/**
+ * The host's general restriction shape. It is also the shape of historical
+ * subagent descriptor filters, where `allow` and `deny` are readonly and may
+ * each be absent.
+ */
+export interface GuardedToolFilter {
+    readonly allow?: readonly string[];
+    readonly deny?: readonly string[];
 }
 /** How the running host resolves the depth entries; both fields are optional. */
 export interface ToolPolicyContext {
@@ -142,3 +153,23 @@ export declare function resolveTaskToolPolicy(memberPolicy: MemberToolPolicy | u
  * @returns the effective filter handed to `startContinuable`.
  */
 export declare function resolveMemberToolFilter(policy: MemberToolPolicy | undefined, context?: ToolPolicyContext): MemberToolFilter;
+/**
+ * Why the member execution guard must reject one tool call, or undefined when
+ * it may proceed. An explicit deny wins; an allow-list denies anything outside
+ * it except the runtime mechanics that keep PTC and subagent completion usable.
+ */
+export declare function memberToolPolicyGuardReason(filter: GuardedToolFilter, toolName: string): string | undefined;
+/**
+ * Install the monotonic execution guard for one member scope.
+ *
+ * `tools.restrict()` only filters inherited/global tools and intentionally
+ * leaves scoped registrations (for example `cua_run_code`) callable. The host
+ * runs model calls through every guard on the agent's layer chain, so this
+ * check closes that gap for fresh activations and cold resumes. Returns
+ * undefined when the running host has no scoped guard capability; callers
+ * with an allow-list must fail closed instead of assuming visibility was
+ * enforcement.
+ */
+export declare function installMemberToolPolicyGuard(agent: {
+    readonly ctx: unknown;
+}, filter: GuardedToolFilter): (() => void) | undefined;
