@@ -3,9 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { Context } from '@deepseek-ai/cordis'
+import { ToolRuntime } from '@deepseek-ai/dsh-tools'
+import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import {
   BUILTIN_DENY_TOOLS,
   dedupeToolNames,
+  installMemberToolPolicyGuard,
+  memberToolPolicyGuardReason,
   memberSpawnRelaxableDeny,
   normalizeToolPolicy,
   optionalToolPolicy,
@@ -288,5 +295,112 @@ test('team.json round-trips the policy id and the resolved filter', async () => 
     assert.deepEqual(restored?.members[0]?.toolFilter, filter)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the execution guard checks only the effective filter and keeps runtime mechanics callable', () => {
+  const allow = { allow: ['read'], deny: ['write'] }
+  assert.equal(memberToolPolicyGuardReason(allow, 'read'), undefined)
+  assert.match(memberToolPolicyGuardReason(allow, 'write'), /denies tool "write"/)
+  assert.match(memberToolPolicyGuardReason(allow, 'cua_run_code'), /does not allow tool "cua_run_code"/)
+  assert.equal(memberToolPolicyGuardReason({ allow: ['read'] }, 'run_code'), undefined)
+  assert.equal(memberToolPolicyGuardReason({ allow: ['read'] }, 'structured_output'), undefined)
+  assert.match(memberToolPolicyGuardReason({ allow: ['read'], deny: ['run_code'] }, 'run_code'), /denies tool "run_code"/)
+  assert.equal(memberToolPolicyGuardReason({ deny: ['write'] }, 'cua_run_code'), undefined)
+  assert.equal(memberToolPolicyGuardReason({ deny: ['write'] }, 'other'), undefined, 'an unrelated tool stays allowed')
+
+  let installed
+  const dispose = installMemberToolPolicyGuard({
+    ctx: { tools: { guard(fn) { installed = fn; return () => { installed = undefined } } } },
+  }, { allow: ['read'], deny: ['write'] })
+  assert.equal(typeof installed, 'function')
+  assert.equal(installed({ name: 'read' }), undefined)
+  assert.match(installed({ name: 'cua_run_code' }), /does not allow/)
+  assert.match(installed({ name: 'write' }), /denies/)
+  dispose()
+  assert.equal(installed, undefined)
+  assert.equal(installMemberToolPolicyGuard({ ctx: {} }, { allow: ['read'] }), undefined)
+})
+
+test('an allow-list blocks own-layer scoped tools through the real tool runtime', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-policy-runtime-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const requireTools = createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))
+  const { createScope } = await import(pathToFileURL(requireTools.resolve('@deepseek-ai/dsh-scope')).href)
+
+  const host = new Context()
+  const prompt = host.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await prompt.await()
+  const runtime = host.plugin(ToolRuntime, { mode: 'native' })
+  await runtime.await()
+  let owner
+  const plugin = host.plugin({
+    inject: ['tools'],
+    apply(ctx) {
+      owner = ctx
+      for (const name of ['read_global', 'write_global']) {
+        ctx.tools.register({
+          name,
+          description: `Policy runtime fixture ${name}`,
+          parameters: {},
+          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+          async execute() { return `${name}-called` },
+        })
+      }
+    },
+  })
+  await plugin.await()
+  const agent = { id: 'policy-member', session: { header: { version: 4, cwd: workspace }, events: [] } }
+  const scope = createScope(owner, agent)
+  agent.ctx = scope.ctx
+  const called = []
+  let stopScoped
+  let stopFilter
+  let stopGuard
+  try {
+    stopScoped = agent.ctx.tools.register({
+      name: 'cua_run_code',
+      description: 'Own-layer end-capability fixture',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute() { called.push('cua_run_code'); return 'scoped-tool-ran' },
+    })
+    const filter = { allow: ['read_global'], deny: [] }
+    stopFilter = agent.ctx.tools.restrict(filter)
+    assert.equal(agent.ctx.tools.get('read_global', agent)?.name, 'read_global')
+    assert.equal(agent.ctx.tools.get('write_global', agent), undefined, 'visibility still filters inherited tools')
+    assert.equal(agent.ctx.tools.get('cua_run_code', agent)?.name, 'cua_run_code',
+      'the host intentionally leaves scoped tools outside tools.restrict()')
+
+    stopGuard = installMemberToolPolicyGuard(agent, filter)
+    assert.equal(typeof stopGuard, 'function')
+    const denied = await agent.ctx.tools.execute({
+      name: 'cua_run_code', arguments: {}, callId: 'policy-denied', agent, signal: new AbortController().signal,
+    })
+    assert.equal(denied.isError, true)
+    assert.match(denied.error?.message ?? '', /does not allow tool "cua_run_code"/)
+    assert.deepEqual(called, [], 'the denied scoped tool body must never execute')
+
+    const allowed = await agent.ctx.tools.execute({
+      name: 'read_global', arguments: {}, callId: 'policy-allowed', agent, signal: new AbortController().signal,
+    })
+    assert.equal(allowed.isError, false, JSON.stringify(allowed))
+    assert.match(JSON.stringify(allowed), /read_global-called/)
+
+    stopGuard()
+    stopGuard = undefined
+    const afterDispose = await agent.ctx.tools.execute({
+      name: 'cua_run_code', arguments: {}, callId: 'policy-restored', agent, signal: new AbortController().signal,
+    })
+    assert.equal(afterDispose.isError, false, JSON.stringify(afterDispose))
+    assert.deepEqual(called, ['cua_run_code'])
+  } finally {
+    stopGuard?.()
+    stopFilter?.()
+    stopScoped?.()
+    scope.dispose()
+    await plugin.dispose()
+    await runtime.dispose()
+    await prompt.dispose()
   }
 })

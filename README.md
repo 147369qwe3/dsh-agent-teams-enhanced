@@ -213,14 +213,15 @@ Defaults work without extra setup; the generated patch already supplies the fork
 
 `toolPolicies` is owner configuration: reusable per-member tool policies keyed by id. A member *selects* one by id — `tool_policy` on `agent_teams_add_member`, a member row of an inline `plan`, or a profile member row. The Captain model can select a declared policy but can never submit raw allow/deny lists or invent one at runtime.
 
-- `deny` hides the named global tools from that member's schemas and rejects their invocation.
-- `allow` keeps only the named global tools. The four coordination tools (`agent_teams_claim_task`, `agent_teams_update_task`, `agent_teams_send_message`, `agent_teams_status`) are always added to an allow list.
+- `deny` hides the named global tools from that member's schemas and rejects their invocation. The execution guard applies the same deny name to tools registered in the member's own layer.
+- `allow` keeps only the named global tools and permits them through the execution guard. The four coordination tools (`agent_teams_claim_task`, `agent_teams_update_task`, `agent_teams_send_message`, `agent_teams_status`) are always added to an allow list. Other tools registered in the member's own layer are denied at execution; the reserved `run_code` PTC transport remains usable because its nested tool calls pass through the same guard.
 - The captain-only tool list is always denied and cannot be reopened by a policy; a policy may not deny a required coordination tool.
 - Unknown ids, empty policies, and empty lists fail at mount or before a member is persisted.
 - `agent_teams_status` shows the selected policy id per member; the complete resolved filter is kept in `team.json` for audit, and the child's durable descriptor reapplies it after a restart.
+- An allow-list member fails setup on a host that does not provide `tools.guard`; inheriting a policy through a legacy member descriptor does not bypass the guard.
 - Teams and members created without a policy keep their previous tool set and record shape. An empty `tool_policy` on `agent_teams_edit_plan` clears a staged member's policy.
 
-This is model tool visibility and invocation policy for global tools, not an OS sandbox or an authorization boundary.
+This is tool visibility and invocation policy for the member session, including plugin-scoped tools. It is not an OS sandbox or an authorization boundary.
 
 `memberProvider` is the sub-agent runtime backend (`spawn` / `fork`), not an LLM provider. Cross-LLM-provider routing uses the optional `provider` + `model` fields of `agent_teams_add_member`; `memberModel` is only a model default for all members. A member on the captain's current provider/model inherits the captain's reasoning effort, while a changed provider or model automatically uses the target model's default. To request a particular effort, pass the optional `reasoning_effort` field — one of the target model's supported effort ids, or `"default"` to force the model's own default.
 

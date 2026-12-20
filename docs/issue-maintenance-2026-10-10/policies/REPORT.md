@@ -164,3 +164,7 @@ profile 路径（candidate 独有，baseline 无此配置键）：第二个 capt
 - `agent_teams_edit_plan` 的 `update_member.tool_policy`（暂存期改选策略 / 空串清除）只有源码与纯测试覆盖，未跑真实模型 leg；Web 计划编辑器不发送该字段。
 - 未跑 `pnpm verify` 全链路中的 harness-contract 多宿主矩阵（`--modern-harness`/`--delivery-harness`）与 git-install/source-runner 等与本改动无关的子系统；已跑与本改动直接相关的 TDD、状态边界与生命周期回归（见上表）。
 - 未推送、未发布、未关闭 issue、未在 GitHub 评论；未合并回 main，等待主管独立核验。
+
+## 7. 2026-12-20 补记：自身层工具的执行 guard
+
+本报告第 6 节“只是全局工具的模型可见性与调用限制”记录的是 2026-10-10 的实现。2026-12-20 的真实成员测试发现，宿主的 `tools.restrict` 只过滤继承来的全局工具层；agent 自身层注册的委派工具仍可见，allow-list 成员可以调用 `cua_run_code` 并把子进程 shell 作为绕过路径。修复不是扩大宿主 restriction 的承诺：插件在 `src/tool-policies.ts` 增加按每次工具调用执行的 guard，并在 `src/members.ts` 的 managed activation 和旧 descriptor 恢复路径安装 / 撤销。allow 未列出的自身层工具（包括普通 deny 名称）现在会被明确拒绝；`run_code` 仅作为保留的 PTC 传输放行，其嵌套调用仍逐个受 guard 约束；`structured_output` 是子代理协议完成工具。宿主没有 `tools.guard` 时，allow-list 成员 fail closed。实现与回归见 `scripts/tool-policies.test.mjs`、`scripts/harness-compat-tdd.mjs`；这仍不是 OS 沙箱。

@@ -167,14 +167,15 @@ dsh --version
 
 `toolPolicies` 是部署方配置：按 id 复用的成员工具策略。成员只能“按 id 选择”——`agent_teams_add_member` 的 `tool_policy`、内联 `plan` 的成员行，或 profile 成员行的 `tool_policy`。队长模型只能选择已声明的策略，不能提交原始 allow/deny 列表，也不能在运行时新建策略。
 
-- `deny` 让指定全局工具从该成员的 schema 中消失，并拒绝其调用。
-- `allow` 只保留列出的全局工具；四个协调工具（`agent_teams_claim_task`、`agent_teams_update_task`、`agent_teams_send_message`、`agent_teams_status`）始终会被加入 allow 列表。
+- `deny` 让指定全局工具从该成员的 schema 中消失，并拒绝其调用；执行 guard 会按同一名称拦截成员自身层注册的工具。
+- `allow` 只保留列出的全局工具，并由执行 guard 放行；四个协调工具（`agent_teams_claim_task`、`agent_teams_update_task`、`agent_teams_send_message`、`agent_teams_status`）始终会被加入 allow 列表。成员自身层注册的其他工具在执行时拒绝；保留的 `run_code` PTC 传输仍可使用，但它发起的嵌套工具调用也要经过同一 guard。
 - 队长专属工具始终被拒绝，策略无法重新打开；策略也不允许拒绝必须保留的协调工具。
 - 未知 id、空策略、空列表会在挂载时或写入成员前直接失败。
 - `agent_teams_status` 会显示每个成员选择的策略 id；完整生效过滤器保存在 `team.json` 供审计，重启后由子会话的持久 descriptor 重新应用。
+- 宿主没有 `tools.guard` 时，allow-list 成员的安装会直接失败；沿用旧成员 descriptor 的策略不会绕过 guard。
 - 未配置策略的团队与成员保持原有工具集和记录结构；`agent_teams_edit_plan` 传空 `tool_policy` 可清除暂存成员的策略。
 
-这是全局工具的模型可见性与调用限制，不是 OS 沙箱，也不是授权边界。
+这是成员会话（含插件自身层注册工具）的工具可见性与调用限制，不是 OS 沙箱，也不是授权边界。
 
 普通调研、仓库审计可用 `agent_teams_create({name, description, approval:"required", plan:{members:[{name:"researcher"}], tasks:[{id:"audit", subject:"审计现有实现", assignee:"researcher"}]}})` 一次创建完整草案。任务的 `dependencies` 引用同一批中的 `id`，支持前向引用并校验环；结果返回实际任务 ID。`kind=review` 专用于对既有 implementation/repair 任务的质量复审，普通仓库审计使用默认的 `kind=work`。
 

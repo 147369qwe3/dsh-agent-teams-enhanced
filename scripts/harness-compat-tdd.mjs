@@ -492,13 +492,18 @@ await test('managed activations restore scoped persona and tools before fresh an
     const bridge = installMemberSelectionRuntime(ctx, '.agent-teams')
     const agent = child({ workspace })
     const installed = new Map()
-    agent.ctx.tools = { restrict(filter) { installed.set('filter', filter); return () => installed.delete('filter') } }
+    agent.ctx.tools = {
+      restrict(filter) { installed.set('filter', filter); return () => installed.delete('filter') },
+      guard(fn) { installed.set('guard', fn); return () => installed.delete('guard') },
+    }
     agent.ctx.systemPrompt = { getSectionOrder: () => 1, section(section) {
       installed.set('persona', section.text); return () => installed.delete('persona')
     } }
     const admit = async () => {
       ctx.emit('agent/created', { agent, source: cold ? 'resume' : 'create' })
       assert.deepEqual(installed.get('filter'), setup.toolFilter)
+      assert.equal(typeof installed.get('guard'), 'function')
+      assert.match(installed.get('guard')({ name: 'captain_only' }), /denies tool "captain_only"/)
       assert.equal(installed.get('persona'), setup.persona)
       assert.equal((await selection(agent)).provider, 'primary')
     }
@@ -507,6 +512,27 @@ await test('managed activations restore scoped persona and tools before fresh an
     ctx.dispose()
     assert.equal(installed.size, 0)
   }
+})
+
+await test('managed allow-list fails closed when the host cannot install a scoped guard', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'agent-teams-managed-guard-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const ctx = scope({ subagents: { ...modernRuntime(), startActivation() {} } })
+  const bridge = installMemberSelectionRuntime(ctx, '.agent-teams')
+  const fresh = child({ workspace })
+  let restricted = false
+  let disposedFilter = 0
+  fresh.ctx.tools = {
+    restrict() { restricted = true; return () => { restricted = false; disposedFilter++ } },
+  }
+  await assert.rejects(bridge.withPending('captain', 'agent-teams:team:worker', { provider: 'primary', model: 'model' }, async () => {
+    ctx.emit('agent/created', { agent: fresh, source: 'create' })
+  }, { persona: 'role', toolFilter: { allow: ['read'], deny: [] } }), /tools\.guard is unavailable/)
+  assert.equal(restricted, false)
+  assert.equal(disposedFilter, 1)
+  assert.equal(fresh.ctx.listeners.get('agent/pre-step').size, 0)
+  assert.equal(bridge.isPendingMember(fresh), false)
+  ctx.dispose()
 })
 
 await test('managed start strips retired options and guards native activation creation', async () => {

@@ -30,7 +30,7 @@ import { markMailboxDelivered, appendMailbox, CAPTAIN_KEY, createMessage, readRe
 import { mailboxPrompt } from './mailbox.ts'
 import { nearestLiveLead } from './lineage.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
-import type { MemberToolFilter } from './tool-policies.ts'
+import { installMemberToolPolicyGuard, type MemberToolFilter } from './tool-policies.ts'
 import { briefForKind } from './persona-briefs.ts'
 import { selectTaskForMemberPersona } from './scheduler-selection.ts'
 import { TERMINAL_TASK_STATUSES, type TaskKind, type TeamMember, type TeamState, type TeamTask } from './types.ts'
@@ -611,7 +611,8 @@ export function installMemberSelectionRuntime(
     })
     // New activations no longer persist persona/toolFilter in host descriptors.
     // Install them before the first request, and restore the exact saved values
-    // after a cold resume. Historical descriptors remain owned by Harness.
+    // after a cold resume. Historical descriptors remain owned by Harness, but
+    // their filter still needs the scoped execution guard below.
     const savedTeam = pending.has(key) ? undefined : readTeamSync(stateRoot, teamId)
     const savedMember = savedTeam?.captainSessionId === parentSessionId
       ? savedTeam.members.find(member => member.id === child.id && member.name === memberName)
@@ -623,18 +624,37 @@ export function installMemberSelectionRuntime(
       throw new Error('agent-teams: saved member runtime setup is missing; refusing an unrestricted resume')
     }
     let disposeSetup = (): void => undefined
-    if (usesManagedActivations(ctx.subagents) && setup !== undefined) {
-      try {
-        const stopFilter = childCtx.tools.restrict(setup.toolFilter)
+    if (usesManagedActivations(ctx.subagents)) {
+      const filter = setup?.toolFilter ?? descriptor.toolFilter
+      if (filter !== undefined) {
+        let stopFilter: (() => void) | undefined
+        let stopGuard: (() => void) | undefined
         try {
-          const stopPersona = childCtx.systemPrompt.section({
-            name: 'deployment:persona-prefix',
-            order: childCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
-            text: setup.persona,
-          })
-          disposeSetup = () => { stopPersona(); stopFilter() }
-        } catch (error) { stopFilter(); throw error }
-      } catch (error) { disposeAdmission(); throw error }
+          if (setup !== undefined) stopFilter = childCtx.tools.restrict(setup.toolFilter)
+          // tools.restrict() filters inherited/global tools only; own-layer
+          // tools (such as cua_run_code) must be stopped by the host's
+          // monotonic guard, after visibility filtering and before execution.
+          stopGuard = installMemberToolPolicyGuard({ ctx: childCtx }, filter)
+          if (stopGuard === undefined && filter.allow !== undefined) {
+            throw new Error('agent-teams: this Harness cannot enforce an allow-list member tool policy on scoped tools (tools.guard is unavailable)')
+          }
+          if (setup === undefined) {
+            disposeSetup = () => { stopGuard?.() }
+          } else {
+            const stopPersona = childCtx.systemPrompt.section({
+              name: 'deployment:persona-prefix',
+              order: childCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+              text: setup.persona,
+            })
+            disposeSetup = () => { stopPersona(); stopGuard?.(); stopFilter?.() }
+          }
+        } catch (error) {
+          stopGuard?.()
+          stopFilter?.()
+          disposeAdmission()
+          throw error
+        }
+      }
     }
     const cleanupAdmission = (): void => { disposeSetup(); disposeAdmission() }
     let selection = pending.get(key)
